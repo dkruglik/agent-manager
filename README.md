@@ -15,7 +15,7 @@ short_description: Private cloud manager for AI coding CLI sessions
 
 **Your coding agents, together in one private workspace.**
 
-Run Claude Code, Codex, Antigravity CLI, Cursor CLI, opencode, Hermes, OpenClaw and fx from
+Run Claude Code, Codex, Antigravity CLI, Cursor CLI, Vibe CLI, opencode, Hermes, OpenClaw and fx from
 your browser. Follow several tasks side by side, read the conversation or open
 the terminal, and pick up from another device while your Space stays running.
 
@@ -149,6 +149,7 @@ saved, see [state checkpoints](docs/agent-state-checkpoints.md) and
 | Run prompts on a schedule | [Scheduled prompts](docs/cron-jobs.md) |
 | Connect an agent on another machine | [Remote agents](docs/remote-agents.md) |
 | Run Cursor's agent | [Cursor CLI](docs/cursor-agent.md) |
+| Run Mistral Vibe | [Vibe CLI](docs/vibe-agent.md) |
 | Set permission rules for every agent of a CLI | [Agent permissions](docs/agent-permissions.md) |
 | Answer agents from Slack | [Messengers](docs/messengers.md) |
 | Upload files and follow file links | [Uploads](docs/workspace-file-uploads.md) · [File previews](docs/file-links.md) |

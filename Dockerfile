@@ -172,7 +172,11 @@ RUN (m=/tmp/agy-manifest.json \
 # not written.
 RUN . /opt/agent-manager/cli-allowlist.sh \
     && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \
-    && if am_cli_install cursor 1; then am_install_cursor; fi
+    && if am_cli_install cursor 1; then am_install_cursor; fi \n# Vibe CLI (`vibe`) installs as a uv tool (am_install_vibe in
+# scripts/cli-allowlist.sh), best-effort like cursor. The result sits in the
+# root-owned /opt; entrypoint.sh puts a wrapper for it ahead of any hand
+# install in the durable HOME.
+RUN . /opt/agent-manager/cli-allowlist.sh \n    && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \n    && if am_cli_install vibe 1; then am_install_vibe; fi
 # ccusage powers the Usage page (token/cost aggregation across agents). Its
 # platform binary ships without an execute bit and the package tries to chmod
 # itself on first run — which fails with EPERM at runtime as the non-root user.
@@ -291,7 +295,7 @@ RUN . /opt/agent-manager/cli-allowlist.sh \
     fi; \
     echo "  ----------------------------------------------------------"; \
     missing=""; \
-    for c in claude codex gemini agy cursor-agent opencode openclaw hermes fx ccusage uv hf; do \
+    for c in claude codex gemini agy cursor-agent opencode openclaw hermes fx vibe ccusage uv hf; do \
       case "$c" in \
         agy) id=antigravity ;; \
         cursor-agent) id=cursor ;; \

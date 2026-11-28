@@ -14,7 +14,7 @@
 #      `#` comments are ignored. An empty or missing file is not a list.
 #   3. Otherwise the caller's historical default. For the local script that is
 #      claude, codex, gemini, opencode and openclaw. For the image it is those
-#      five plus cursor, hermes, fx and antigravity.
+#      five plus cursor, hermes, fx, antigravity and vibe.
 #
 # Ids are the catalog ids from server/src/config.js. `agy` is antigravity and
 # `cursor-agent` is cursor. Anything else is an error, so a typo fails the
@@ -28,12 +28,12 @@ set -eu
 
 # Catalog order is the install order. am_cli_ids prints it space-separated.
 am_cli_ids() {
-  printf '%s\n' 'claude codex gemini opencode openclaw cursor hermes fx antigravity'
+  printf '%s\n' 'claude codex gemini opencode openclaw cursor hermes fx antigravity vibe'
 }
 
 am_cli_canon() {
   case "$1" in
-    claude|codex|gemini|opencode|openclaw|cursor|hermes|fx|antigravity)
+    claude|codex|gemini|opencode|openclaw|cursor|hermes|fx|antigravity|vibe)
       printf '%s\n' "$1" ;;
     agy) printf '%s\n' antigravity ;;
     cursor-agent) printf '%s\n' cursor ;;
@@ -65,6 +65,7 @@ am_cli_binary() {
     hermes) printf '%s\n' hermes ;;
     fx) printf '%s\n' fx ;;
     antigravity) printf '%s\n' agy ;;
+    vibe) printf '%s\n' vibe ;;
     *) return 1 ;;
   esac
 }
@@ -209,6 +210,25 @@ am_install_cursor() {
   fi
   echo "cursor-agent install failed"
   rm -f "$tarball"
+  return 0
+}
+
+# Vibe CLI (`vibe`) ships as the `mistral-vibe` uv tool. Install the newest
+# release into a dedicated tool dir (/opt/vibe) and link the binary into the
+# bin dir, then verify it runs `--version`. Best-effort like cursor: a failed
+# install does not fail the build, and a missing binary is reported as
+# unavailable. Overrides: AM_VIBE_DEST, AM_CLI_BINDIR, AM_CLI_TMP.
+am_install_vibe() {
+  dest=${AM_VIBE_DEST:-/opt/vibe}
+  bindir=${AM_CLI_BINDIR:-/usr/local/bin}
+  tmp=${AM_CLI_TMP:-${TMPDIR:-/tmp}}
+  mkdir -p "$tmp" "$bindir"
+  if uv tool install --python 3.14 --tool-dir "$dest" mistral-vibe \
+    && ln -sf "$dest/bin/vibe" "$bindir/vibe" \
+    && "$bindir/vibe" --version; then
+    return 0
+  fi
+  echo "vibe install failed"
   return 0
 }
 

@@ -88,13 +88,17 @@ export ANTIGRAVITY_DURABLE="$DATA_DIR/state/antigravity"
 # paths are linked into one local tree instead. Chats are WAL-mode SQLite.
 export CURSOR_LIVE="$AM_LOCAL/cursor-home"
 export CURSOR_DURABLE="$DATA_DIR/state/cursor"
+# Vibe CLI keeps everything in ~/.vibe (config, sessions, journals);
+# agent-state.sh checkpoints it, minus .env (the API key never crosses).
+export VIBE_LIVE="$AM_LOCAL/vibe-home"
+export VIBE_DURABLE="$DATA_DIR/state/vibe"
 
 mkdir -p "$CODEX_HOME" "$CODEX_DURABLE/sessions" "$CODEX_DURABLE/db-backups" \
   "$CLAUDE_CONFIG_DIR" "$CLAUDE_DURABLE" "$GEMINI_LIVE" "$GEMINI_DURABLE" \
   "$OPENCLAW_STATE_DIR" "$OPENCLAW_DURABLE" "$OPENCODE_LIVE" \
   "$OPENCODE_DURABLE" "$HERMES_LIVE" "$HERMES_DURABLE" "$FX_LIVE" "$FX_DURABLE" \
   "$ANTIGRAVITY_LIVE/antigravity-cli" "$ANTIGRAVITY_LIVE/config" "$ANTIGRAVITY_DURABLE" \
-  "$CURSOR_LIVE/dot-cursor" "$CURSOR_LIVE/config" "$CURSOR_DURABLE/dot-cursor" "$CURSOR_DURABLE/config"
+  "$CURSOR_LIVE/dot-cursor" "$CURSOR_LIVE/config" "$CURSOR_DURABLE/dot-cursor" "$CURSOR_DURABLE/config" \n  "$VIBE_LIVE" "$VIBE_DURABLE"
 
 # Heal the old Codex layout on hot/dev restarts. Only unlink the known local
 # sessions symlink; never recursively remove its durable target.
@@ -154,10 +158,12 @@ AGY_LINK="$HOME/.gemini/antigravity-cli"
 AGY_CONFIG_LINK="$HOME/.gemini/config"
 CURSOR_LINK="$HOME/.cursor"
 CURSOR_CONFIG_LINK="$HOME/.config/cursor"
+VIBE_LINK="$HOME/.vibe"
 migrate_tree() {
   case "$1" in
     */.gemini/antigravity-cli|*/.gemini/config) sh "$AGENT_STATE_SCRIPT" migrate-antigravity "$1" ;;
     */.cursor|*/.config/cursor) sh "$AGENT_STATE_SCRIPT" migrate-cursor "$1" ;;
+    */.vibe) sh "$AGENT_STATE_SCRIPT" migrate-vibe "$1" ;;
     *) rsync -a --update "$1/" "$2/" ;;
   esac
 }
@@ -165,7 +171,7 @@ for home_root in "$LEGACY_HOME" "$HOME"; do
   for pair in ".local/share/opencode|$OPENCODE_DURABLE" ".hermes|$HERMES_DURABLE" \
     ".fx|$FX_DURABLE" ".gemini/antigravity-cli|$ANTIGRAVITY_DURABLE/antigravity-cli" \
     ".gemini/config|$ANTIGRAVITY_DURABLE/config" \
-    ".cursor|$CURSOR_DURABLE/dot-cursor" ".config/cursor|$CURSOR_DURABLE/config"; do
+    ".cursor|$CURSOR_DURABLE/dot-cursor" ".config/cursor|$CURSOR_DURABLE/config" \n    ".vibe|$VIBE_DURABLE"; do
     rel="${pair%%|*}"; dur="${pair##*|}"
     lnk="$home_root/$rel"
     if [ -e "$lnk" ] && [ ! -L "$lnk" ]; then
@@ -195,6 +201,7 @@ ln -sfn "$ANTIGRAVITY_LIVE/antigravity-cli" "$AGY_LINK"
 ln -sfn "$ANTIGRAVITY_LIVE/config" "$AGY_CONFIG_LINK"
 ln -sfn "$CURSOR_LIVE/dot-cursor" "$CURSOR_LINK"
 ln -sfn "$CURSOR_LIVE/config" "$CURSOR_CONFIG_LINK"
+ln -sfn "$VIBE_LIVE" "$VIBE_LINK"
 
 # The image installs cursor-agent (/opt/cursor-agent, see the Dockerfile). A hand
 # install in the durable HOME (~/.local/bin) would otherwise win on PATH after
@@ -212,6 +219,21 @@ if [ -x /usr/local/bin/cursor-agent ] && [ -d /opt/cursor-agent ]; then
   done
   if [ -e "$HOME/.local/bin/cursor-agent" ] || [ -L "$HOME/.local/bin/cursor-agent" ]; then
     boot "cursor-agent: the hand install in $HOME/.local/bin is shadowed by the image pin in /opt/cursor-agent"
+  fi
+fi
+
+# Same pin for Vibe: the image installs the mistral-vibe uv tool into
+# /opt/vibe (see the Dockerfile); a wrapper in $AM_LOCAL/bin, ahead of
+# ~/.local/bin on PATH, runs the pinned build and keeps uv's cache on
+# local disk instead of ~/.cache on the bucket.
+if [ -x /usr/local/bin/vibe ] && [ -d /opt/vibe ]; then
+  mkdir -p "$AM_LOCAL/bin"
+  printf '%s\n' '#!/bin/sh' \
+    ': "\${UV_CACHE_DIR:=$AM_LOCAL/vibe-uv-cache}"; export UV_CACHE_DIR' \
+    'exec /usr/local/bin/vibe "$@"' > "$AM_LOCAL/bin/vibe"
+  chmod 0755 "$AM_LOCAL/bin/vibe"
+  if [ -e "$HOME/.local/bin/vibe" ] || [ -L "$HOME/.local/bin/vibe" ]; then
+    boot "vibe: the hand install in $HOME/.local/bin is shadowed by the image pin in /opt/vibe"
   fi
 fi
 

@@ -45,6 +45,16 @@ copied is named and stays in the rollback copy, and the migration still
 succeeds; a database listing that fails exits 1 before anything is renamed) and
 kept as `<dir>.pre-agent-state`.
 
+Vibe CLI keeps everything in `~/.vibe`, symlinked to `$AM_LOCAL/vibe-home` and
+checkpointed as adapter `vibe` to `$DATA_DIR/state/vibe`. `~/.vibe/.env` (the
+MISTRAL_API_KEY) is excluded on checkpoint, restore, prune and `migrate-vibe`,
+so the key never reaches the bucket; `*.lock`, `*-wal` and `*-shm` stay local.
+A real `~/.vibe` left in HOME by a hand-run vibe is migrated by
+`agent-state.sh migrate-vibe` and kept as `.vibe.pre-agent-state`. The image
+installs the CLI as a uv tool at `/opt/vibe` (`am_install_vibe` in
+`scripts/cli-allowlist.sh`, run by the Dockerfile; `entrypoint.sh` puts a
+wrapper for it in `$AM_LOCAL/bin`).
+
 On a hot restart a valid live Antigravity or Cursor database is kept as it is,
 because its WAL can hold rows newer than its checkpoint. A live database is
 moved aside to `$AM_LOCAL/agent-state-invalid/` (and its checkpoint restored)

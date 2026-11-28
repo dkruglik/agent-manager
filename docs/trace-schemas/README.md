@@ -18,6 +18,7 @@ One page per CLI:
 | OpenClaw | [openclaw.md](openclaw.md) | 2026.10.8 |
 | fx | [fx.md](fx.md) | 0.0.5 |
 | Antigravity `agy` | [agy.md](agy.md) | branch `feat/antigravity-cli` (PR #227) at `8c287ea`, reader at `5004047`; not installed |
+| Vibe CLI | [vibe.md](vibe.md) | 3.1.5 |
 
 Related: [reader-architecture.md](../reader-architecture.md) (reader transport
 contracts), [conversation-adapter.md](../conversation-adapter.md),

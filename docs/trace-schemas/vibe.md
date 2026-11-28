@@ -1,0 +1,45 @@
+# Vibe CLI
+
+Version checked: `vibe --version` → `vibe 3.1.5`, observed through the live
+session journal under `~/.vibe/logs/session/unified/<id>/journal/` on
+2026-11-28. See [../vibe-agent.md](../vibe-agent.md) for the AM integration.
+
+## On-disk shape
+
+| what | path |
+|---|---|
+| session | `~/.vibe/logs/session/unified/<uuid>/` (`meta.json`, `journal/*.jsonl`, `chunks/*.json`) |
+| live lock | `~/.vibe/logs/session/active/<id>.lock.json` = `{process_id, session_id, acquired_at}` |
+| config / secrets | `~/.vibe/config.toml`, `~/.vibe/.env` (never read by AM) |
+
+## Journal records (append-only jsonl, rotates within the session dir)
+
+Every record: `{type, payload, sequence, record_sha256, previous_record_sha256, recovery_journal_record_version}`.
+No per-record timestamp; prompt times come from `chunks/*.json` (`createdAt`,
+entry `id` = the `vibe_client_message_id` a `core_input` references).
+
+| type | meaning |
+|---|---|
+| `core_input` | a user turn: `payload.input = {type:'user_message', turn_id, mode, content:[{type:'text', text, _meta:{vibe_client_message_id}}]}` |
+| `action_intent` | a model step was requested: `payload = {action_id, kind, request, …}` |
+| `action_result` | that step's result: `payload.result.result = {finish_reason, parts:[{content:[{type:'text',text} \| {type:'tool_call', name, input}]}]}` |
+| `projection_delta` | UI projection (not conversation) |
+| `command_reserved`, `receipt_succeeded` | internal |
+
+`finish_reason`: `'tool_call'` = the turn is still working; `'stop'` = the
+turn ended; anything else = the turn failed.
+
+## Reader mapping (server/src/traces.js)
+
+- harness sniff: `core_input` / `action_result` / `projection_delta` records
+  sniff as `vibe` (checked before Codex's bare-`payload` rule).
+- digest (`parseVibe`): `core_input` → prompt (+turn, +timestamp via chunks);
+  each `action_result` part → assistant text / tool call. `running` = last
+  record is a `core_input` or the last `action_result` is still `tool_call`.
+- trace panel (`normalizeVibe`): same records → `{role, blocks[]}`; activity
+  `working`/`waiting` from the last record.
+- delegations (`delegations.js`): user match = `core_input` whose trimmed text
+  hashes to the job's `expectedHash`; completion = `action_result` with
+  `finish_reason:'stop'` (answer accumulated across parts) and
+  `'harness-<reason>'` failures. `scanVibe` re-reads a 4 MB tail of the newest
+  journal with fresh evidence each tick; rotation is followed by file name.

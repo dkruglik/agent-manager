@@ -105,6 +105,20 @@ install_one() {
       skipped="$skipped $cli"
       return 0
       ;;
+    vibe)
+      am_rc=0
+      am_install_vibe || am_rc=$?
+      if [ "$am_rc" -ne 0 ]; then
+        return "$am_rc"
+      fi
+      if command -v vibe >/dev/null 2>&1; then
+        echo "Installed vibe: $(vibe --version 2>/dev/null | head -n 1)"
+        return 0
+      fi
+      echo "vibe did not install — Agent Manager will show it as unavailable" >&2
+      skipped="$skipped vibe"
+      return 0
+      ;;
     hermes)
       am_install_hermes
       am_link_hermes

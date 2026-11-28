@@ -19,8 +19,8 @@ set -u
 
 MODE="${1:-}"
 case "$MODE" in
-  restore|checkpoint|checkpoint-final|prune|stop-prune|migrate-antigravity|migrate-cursor|_part|_adapter) ;;
-  *) echo "usage: $0 restore|checkpoint|checkpoint-final|prune|stop-prune|migrate-antigravity|migrate-cursor <dir>" >&2; exit 2 ;;
+  restore|checkpoint|checkpoint-final|prune|stop-prune|migrate-antigravity|migrate-cursor|migrate-vibe|_part|_adapter) ;;
+  *) echo "usage: $0 restore|checkpoint|checkpoint-final|prune|stop-prune|migrate-antigravity|migrate-cursor|migrate-vibe <dir>" >&2; exit 2 ;;
 esac
 SELF="$0"
 START=$(date +%s)
@@ -68,6 +68,12 @@ ANTIGRAVITY_DURABLE="${ANTIGRAVITY_DURABLE:-$DATA_DIR/state/antigravity}"
 CURSOR_LIVE="${CURSOR_LIVE:-$AM_LOCAL/cursor-home}"
 CURSOR_DURABLE="${CURSOR_DURABLE:-$DATA_DIR/state/cursor}"
 CURSOR_DB_MIN_INTERVAL="${CURSOR_DB_MIN_INTERVAL:-120}"
+# Vibe CLI keeps everything in ~/.vibe (config, sessions, journals, caches);
+# entrypoint.sh links it into this one local tree. ~/.vibe/.env holds the API
+# key, so it NEVER crosses to the bucket — not on checkpoint, restore, prune
+# or migration. Locks and SQLite sidecars stay local.
+VIBE_LIVE="${VIBE_LIVE:-$AM_LOCAL/vibe-home}"
+VIBE_DURABLE="${VIBE_DURABLE:-$DATA_DIR/state/vibe}"
 # Ordinary user dotfiles and skills in live $HOME ($AM_LOCAL/home) restore from
 # and checkpoint to $AM_DURABLE_HOME ($DATA_DIR/home) when AM_DURABLE_HOME is
 # set and distinct from HOME. Leaving AM_DURABLE_HOME unset keeps the adapter
@@ -140,7 +146,7 @@ else
       echo "agent-state: restore: out of time — a checkpoint still held the lock after ${BUDGET}s (AGENT_STATE_BUDGET)" >&2
       exit 1
     }
-  elif [ "$MODE" = checkpoint-final ] || [ "$MODE" = migrate-antigravity ] || [ "$MODE" = migrate-cursor ]; then
+  elif [ "$MODE" = checkpoint-final ] || [ "$MODE" = migrate-antigravity ] || [ "$MODE" = migrate-cursor ] || [ "$MODE" = migrate-vibe ]; then
     # The migration must run: the entrypoint moves the legacy tree aside after it.
     flock 9
   else
@@ -410,6 +416,9 @@ rsync_adapter() {
       rsync_tree --exclude '*-wal' --exclude '*-shm' --exclude '*.lock' --exclude '*.sock' \
         --exclude 'worker.log' --exclude 'statsig-cache.json' \
         --exclude '/dot-cursor/worktrees/***' "$@" ;;
+    vibe)
+      rsync_tree --exclude '/.env' --exclude '/.env.*' --exclude '*.lock' \
+        --exclude '*-wal' --exclude '*-shm' "$@" ;;
     home)
       # User dotfiles and skills only. Managed harnesses use their own adapters
       # and local symlinks; rollback/bucket-relink dirs, ephemeral caches,
@@ -421,6 +430,7 @@ rsync_adapter() {
         --exclude '/.local/share/opencode/***' \
         --exclude '/.hermes/***' \
         --exclude '/.fx/***' --exclude '/.cursor/***' --exclude '/.config/cursor/***' \
+        --exclude '/.vibe/***' \
         --exclude '/*.pre-agent-state*' --exclude '/*.pre-agent-state*/***' \
         --exclude '**/*.pre-agent-state*' --exclude '**/*.pre-agent-state*/***' \
         --exclude '/*.bucket-*' --exclude '/*.bucket-*/***' \
@@ -1183,6 +1193,7 @@ restore_keeping_live_databases() {
 
 restore_antigravity() { restore_keeping_live_databases antigravity "$1" "$ANTIGRAVITY_LIVE" agy_databases; }
 restore_cursor() { restore_keeping_live_databases cursor "$1" "$CURSOR_LIVE" cursor_databases; }
+restore_vibe() { restore_tree vibe "$1" "$VIBE_LIVE"; }
 
 # ---------- restore source: the bucket API, not the mount ----------
 #
@@ -1271,12 +1282,15 @@ mirror_filters() {
     cursor)
       printf '%s\n' '- *-wal' '- *-shm' '- *.lock' '- *.sock' '- *worker.log' '- *statsig-cache.json' \
         '- dot-cursor/worktrees/*' ;;
+    vibe)
+      printf '%s
+' '- .env' '- .env.*' '- *.lock' '- *-wal' '- *-shm' ;;
     antigravity)
       printf '%s\n' '- *-wal' '- *-shm' '- *.lock' '- antigravity-cli/bin/*' '- antigravity-cli/log/*' \
         '- antigravity-cli/crashes/*' '- antigravity-cli/updater/*' '- antigravity-cli/presence/*' ;;
     home)
       printf '%s\n' '- .gemini/*' '- .openclaw/*' '- .openclaw.pre-symlink/*' \
-        '- .local/share/opencode/*' '- .hermes/*' '- .fx/*' \
+        '- .local/share/opencode/*' '- .hermes/*' '- .fx/*' '- .vibe/*' \
         '- *.pre-agent-state*' '- *.pre-agent-state*/*' '- */*.pre-agent-state*' '- */*.pre-agent-state*/*' \
         '- *.bucket-*' '- *.bucket-*/*' '- */*.bucket-*' '- */*.bucket-*/*' \
         '- .cache/*' '- .npm/*' '- .local/share/uv/*' \
@@ -1446,20 +1460,20 @@ checkpoint_home() {
   checkpoint_tree home "$1" "$2"
 }
 
-ADAPTERS="codex claude gemini openclaw opencode hermes fx antigravity cursor"
+ADAPTERS="codex claude gemini openclaw opencode hermes fx antigravity cursor vibe"
 [ "$HOME_ENABLED" = 1 ] && ADAPTERS="$ADAPTERS home"
 live_of() {
   case "$1" in
     codex) echo "$CODEX_HOME" ;; claude) echo "$CLAUDE_CONFIG_DIR" ;; gemini) echo "$GEMINI_LIVE" ;;
     openclaw) echo "$OPENCLAW_STATE_DIR" ;; opencode) echo "$OPENCODE_LIVE" ;; hermes) echo "$HERMES_LIVE" ;;
-    fx) echo "$FX_LIVE" ;; antigravity) echo "$ANTIGRAVITY_LIVE" ;; cursor) echo "$CURSOR_LIVE" ;; home) echo "$HOME_LIVE" ;;
+    fx) echo "$FX_LIVE" ;; antigravity) echo "$ANTIGRAVITY_LIVE" ;; cursor) echo "$CURSOR_LIVE" ;; vibe) echo "$VIBE_LIVE" ;; home) echo "$HOME_LIVE" ;;
   esac
 }
 durable_of() {
   case "$1" in
     codex) echo "$CODEX_DURABLE" ;; claude) echo "$CLAUDE_DURABLE" ;; gemini) echo "$GEMINI_DURABLE" ;;
     openclaw) echo "$OPENCLAW_DURABLE" ;; opencode) echo "$OPENCODE_DURABLE" ;; hermes) echo "$HERMES_DURABLE" ;;
-    fx) echo "$FX_DURABLE" ;; antigravity) echo "$ANTIGRAVITY_DURABLE" ;; cursor) echo "$CURSOR_DURABLE" ;; home) echo "$HOME_DURABLE" ;;
+    fx) echo "$FX_DURABLE" ;; antigravity) echo "$ANTIGRAVITY_DURABLE" ;; cursor) echo "$CURSOR_DURABLE" ;; vibe) echo "$VIBE_DURABLE" ;; home) echo "$HOME_DURABLE" ;;
   esac
 }
 
@@ -1775,7 +1789,7 @@ fi
 # (whose environment exports these very paths) orphaned six open Codex
 # rollouts. At boot no agent runs yet, so the check costs nothing there.
 open_in_live_roots() {
-  ls -l /proc/[0-9]*/fd 2>/dev/null | awk -v roots="$CODEX_HOME|$CLAUDE_CONFIG_DIR|$GEMINI_LIVE|$OPENCLAW_STATE_DIR|$OPENCODE_LIVE|$HERMES_LIVE|$FX_LIVE|$ANTIGRAVITY_LIVE|$CURSOR_LIVE" '
+  ls -l /proc/[0-9]*/fd 2>/dev/null | awk -v roots="$CODEX_HOME|$CLAUDE_CONFIG_DIR|$GEMINI_LIVE|$OPENCLAW_STATE_DIR|$OPENCODE_LIVE|$HERMES_LIVE|$FX_LIVE|$ANTIGRAVITY_LIVE|$CURSOR_LIVE|$VIBE_LIVE" '
     BEGIN { n = split(roots, r, "|") }
     /^\/proc\/[0-9]+\/fd:$/ { pid = $0; sub(/^\/proc\//, "", pid); sub(/\/fd:$/, "", pid); next }
     / -> / { t = $0; sub(/^.* -> /, "", t)
@@ -1906,6 +1920,7 @@ else
   run_checkpoint antigravity checkpoint_antigravity "$ANTIGRAVITY_LIVE" "$ANTIGRAVITY_DURABLE"
   # Cursor: its own adapter (checkpoint_cursor), kept alongside the home adapter.
   run_checkpoint cursor checkpoint_cursor "$CURSOR_LIVE" "$CURSOR_DURABLE"
+  run_checkpoint vibe checkpoint_tree vibe "$VIBE_LIVE" "$VIBE_DURABLE"
   if [ "$HOME_ENABLED" = 1 ]; then
     run_checkpoint home checkpoint_home "$HOME_LIVE" "$HOME_DURABLE"
   fi
@@ -1917,3 +1932,20 @@ fi
   echo "agent-state: $MODE completed with $failures failed adapter(s)" >&2
   exit 1
 }
+# ---------- migrate-vibe: a legacy ~/.vibe ----------
+# The entrypoint's one-time move of a real ~/.vibe that a vibe run before the
+# link existed left in HOME. Same adapter filters as the vibe checkpoint, so
+# .env (the API key) is never copied; it stays in the rollback copy the
+# entrypoint keeps.
+if [ "$MODE" = migrate-vibe ]; then
+  legacy="${2:-}"; legacy="${legacy%/}"
+  name="${legacy##*/}"
+  [ "$name" = .vibe ] || { echo "usage: $0 migrate-vibe <dir named .vibe>" >&2; exit 2; }
+  [ -d "$legacy" ] || { echo "agent-state: $legacy is not a directory" >&2; exit 2; }
+  mkdir -p "$VIBE_DURABLE"
+  if ! rsync_adapter checkpoint vibe -a --update "$legacy/" "$VIBE_DURABLE/"; then
+    echo "agent-state: could not migrate $legacy" >&2; exit 1
+  fi
+  log "migrate: $legacy: copied to $VIBE_DURABLE (.env excluded)"
+  exit 0
+fi
