@@ -45,7 +45,9 @@ import {
   attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, pasteInput, isRunning,
   waitForInputReady, promptReady, hasPromptDetector, runIdOf, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
+  refreshVibePin, adoptVibeSession,
 } from './runner.js';
+import { vibeTranscriptPath, vibeTranscriptWithMarker } from './vibe-conversation.js';
 
 // Control frames ride the terminal socket behind a leading NUL pair, which real
 // PTY output never begins with. Same sentinel the old copy-mode hint used, so the
@@ -522,12 +524,18 @@ try {
     dir:path.join(DATA_DIR,'delegations'),
     identity:id=>JSON.stringify(codexInput.agentSource(id)),
     state:delegationState,
-    locate:chat=>cursorTranscriptPath(chat),
-    // Live: re-read the chat the pane holds open rather than wait for the 20 s watcher.
+    locate:async (cli,id)=>cli==='vibe' ? vibeTranscriptPath(id) : cursorTranscriptPath(id),
+    // Live: re-read the chat/session the pane holds open rather than wait for the 20 s watcher.
     cursorChat:id=>refreshCursorPin(id) ?? null,
-    // The pane can be on a chat its fds do not reveal (cursor-agent is non-dumpable):
-    // the delivered turn ends with its marker, so find the transcript holding it.
+    vibeChat:id=>refreshVibePin(id) ?? null,
+    // The pane can be on a chat/session its process tree does not reveal (a
+    // non-dumpable cursor-agent, an unreadable /proc): the delivered turn ends
+    // with its marker, so find the transcript holding it.
     findTurn:async job=>{
+      if(job.cli==='vibe'){
+        const hit=await vibeTranscriptWithMarker({marker:`[AM delegation ${job.id}]`,since:job.createdAt-5000,exclude:job.vibe?.file||null});
+        return hit && adoptVibeSession(job.targetId,hit.session) ? {...hit,chat:hit.session} : null;
+      }
       const hit=await cursorTranscriptWithMarker({marker:`[AM delegation ${job.id}]`,since:job.createdAt-5000,exclude:job.cursor?.file||null});
       return hit && adoptCursorChat(job.targetId,hit.chat) ? hit : null;
     },
@@ -535,20 +543,25 @@ try {
     prepare:async(parentId,targetId,payload)=>{
       const parent=store.get(parentId),target=store.get(targetId);
       if(!delegationSupported(parent,target,session=>sessionRuntime.shared(session)))
-        throw new ApiError(409,'delegation-unsupported','Follow-up requires a shared Codex parent with a Claude, Cursor, or shared Codex target, or a Claude parent with an existing Cursor target.');
+        throw new ApiError(409,'delegation-unsupported','Follow-up requires a shared Codex parent with a Claude, Cursor, Vibe, or shared Codex target, or a Claude parent with an existing Cursor or Vibe target.');
       if(sessionRuntime.shared(parent))codexInput.context(parentId);
       if(!['waiting','idle','stopped','unloaded'].includes(await delegationState(targetId)))
         throw new ApiError(409,'delegation-busy','The target is already working or needs input.');
       const shared=sessionRuntime.shared(target),source=codexInput.agentSource(parentId);
-      // A /clear moves a Cursor pane to a new chat, and the 20 s pin watcher may not have run yet.
+      // A /clear moves a Cursor pane to a new chat (and /clear a Vibe pane to a
+      // new session), and the 20 s pin watcher may not have run yet.
       if(!shared&&target.cli==='cursor')refreshCursorPin(targetId);
+      if(!shared&&target.cli==='vibe')refreshVibePin(targetId);
       const chat=!shared&&target.cli==='cursor' ? store.get(targetId)?.sessionUuid : null;
-      // A fresh Cursor chat (after /clear) has no transcript until its first message; follow it by chat id.
-      const file=shared ? await sharedCodexRollout(target) : chat ? await cursorTranscriptPath(chat) : (await traceLocation(store.get(targetId)))?.path;
-      if(!file&&!chat)throw new ApiError(409,'delegation-trace','A pinned existing native trace is required before delegation.');
+      const vibe=!shared&&target.cli==='vibe' ? store.get(targetId)?.sessionUuid : null;
+      // A fresh Cursor chat or Vibe session (after /clear) has no transcript until its first message; follow it by id.
+      const file=shared ? await sharedCodexRollout(target) : chat ? await cursorTranscriptPath(chat) : vibe ? await vibeTranscriptPath(vibe) : (await traceLocation(store.get(targetId)))?.path;
+      if(!file&&!chat&&!vibe)throw new ApiError(409,'delegation-trace','A pinned existing native trace is required before delegation.');
       const name=String(source.name||source.id).replace(/[\x00-\x1f\x7f\[\]]/g,' ');
       const expectedText=shared ? `[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${payload}` : `[message from ${parent.name}:] ${payload}`;
-      return {cli:target.cli,expectedText,cursor:chat ? {...(file ? traceCheckpoint(file) : {file:null}),chat} : traceCheckpoint(file)};
+      return {cli:target.cli,expectedText,
+        cursor:chat ? {...(file ? traceCheckpoint(file) : {file:null}),chat} : (!vibe ? traceCheckpoint(file) : undefined),
+        vibe:vibe ? {...(file ? traceCheckpoint(file) : {file:null}),session:vibe,chat:vibe} : undefined};
     },
     dispatch:async(job,payload)=>{
       const target=store.get(job.targetId),parent=store.get(job.parentId);

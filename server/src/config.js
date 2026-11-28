@@ -422,6 +422,25 @@ export const CLIS = [
     noUpdate: 'a prebuilt build in the image (/opt/cursor-agent, see the Dockerfile), not an npm package; it updates with an image rebuild',
     secrets: ['CURSOR_API_KEY'],
     setup: 'Add CURSOR_API_KEY as a Space secret. Signing in from the pane (cursor-agent login) has not been checked from a Space.' },
+  // Vibe CLI (`vibe`, the mistral-vibe uv tool). `--trust` grants trust for the
+  // invocation only and persists nothing, so a pane can never mark a folder
+  // trusted for later runs; --auto-approve/--yolo are never passed. No `cont`:
+  // -c/--continue is folder-scoped and would resume a sibling pane's session;
+  // a restart resumes the pane's own session by id (runner.commandFor checks
+  // the session dir on disk). promptDetector/confirmSubmit: no screen capture
+  // exists yet, so automatic input is not sent to a booting pane
+  // (docs/vibe-agent.md). Model and thinking level are launch flags; the model
+  // list comes from Vibe's own catalog cache (model-catalog.js).
+  { id: 'vibe',     label: 'Vibe CLI',    bin: 'vibe',     color: '#f7b955', resizeMode: 'repaint',
+    run: (f) => withFlags('vibe --trust', f),
+    resume: (id, f) => withFlags(`vibe --trust --resume ${shq(id)}`, f),
+    // Only the unpinned fallback: runner.commandFor's vibe branch builds the
+    // pinned line itself. `--`: a prompt reading `--yolo` is text, not a flag.
+    withPrompt: (q, _images, f) => `${withFlags('vibe --trust', f)} -- ${q}`,
+    launch: { model: true, efforts: 'per-model',
+      flags: ({ model, effort }) => join(model && `--model ${shq(model)}`, effort && `--thinking ${shq(effort)}`) },
+    noUpdate: 'a uv tool (mistral-vibe) installed into the image at build time; update with an image rebuild or `uv tool upgrade mistral-vibe`',
+    secrets: ['MISTRAL_API_KEY'], setup: setupHint('MISTRAL_API_KEY') },
   // Model only. `--variant` exists on `opencode run` but not on the TUI, and
   // the TUI ignores `agent.build.variant` from OPENCODE_CONFIG_CONTENT (checked
   // on 1.19.5 with a fresh HOME): it keeps its own saved per-model variant.
@@ -528,6 +547,11 @@ function isConfigured(id) {
     case 'cursor':
       return hasEnv('CURSOR_API_KEY')
         || fileOk(path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'cursor', 'auth.json'));
+    case 'vibe':
+      // MISTRAL_API_KEY in the environment, or a ~/.vibe/.env holding it. The
+      // file is never read — only its presence — so its contents stay secret.
+      return hasEnv('MISTRAL_API_KEY')
+        || fileOk(path.join(env.VIBE_HOME || path.join(home, '.vibe'), '.env'));
     case 'antigravity':
       // Only the key is detected. A Google sign-in made inside the pane is not
       // (its credential location is unconfirmed), so it may still show "set up".

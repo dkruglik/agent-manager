@@ -12,6 +12,7 @@ import { mark, tracked, PHASE } from './watchdog.js';
 // The trace panel reader (bottom of this file) locates its file with the same
 // resolver sharing uses. share.js does not import traces.js, so no cycle.
 import { findTrace, HARNESS_LABEL, cursorTranscriptPath } from './share.js';
+import { vibeTranscriptPath, vibeUserText, vibeUserMessageId, vibeActionResult, vibePartText, vibePartTool, vibeChunkTimesIn } from './vibe-conversation.js';
 import { cachedTrace, traceRevision } from './trace-revision.js';
 import { outputHash } from './output-id.js';
 import { continuationChain, liveTranscript } from './claude-continuation.js';
@@ -652,6 +653,66 @@ function parseCursor(txt, dg = emptyDigest()) {
   dg.running = lines.some(Boolean) && !cursorDone(lines);
   return { stats: st, digest: dg };
 }
+
+// ---------- Vibe CLI (~/.vibe/logs/session/unified/<id>/journal/*.jsonl) ----------
+// The journal is an append-only record stream. User turns are `core_input`
+// records (payload.input = {type:'user_message', content:[{type:'text',…}]});
+// each model step is an `action_result` record (payload.result.result =
+// {finish_reason, parts:[{content:[text | tool_call]}]}). Records carry no
+// timestamp; prompt times come from the session's chunks (vibeChunkTimes),
+// keyed by the core_input's vibe_client_message_id. A turn is running while
+// the last record is a core_input, or the last action_result's finish_reason
+// is still 'tool_call' — 'stop' ends the turn.
+function parseVibe(txt, dg = emptyDigest(), times = null) {
+  const st = emptyStats();
+  st.files = 1;
+  let lastUserIso = '';
+  let lastKind = null;
+  let lastFinish = null;
+  for (const line of String(txt).split('\n')) {
+    if (!line.trim()) continue;
+    let j;
+    try { j = JSON.parse(line); } catch { continue; }
+    if (!j || typeof j !== 'object') continue;
+    const user = vibeUserText(j);
+    if (user !== null) {
+      lastKind = 'user';
+      const id = vibeUserMessageId(j);
+      const ms = id && times ? times.get(id) : null;
+      const iso = Number.isFinite(ms) ? new Date(ms).toISOString() : '';
+      // Every prompt resets it: a reply after an untimed prompt must not
+      // borrow an older prompt's time.
+      lastUserIso = iso;
+      addTs(st, iso);
+      st.prompts++; st.turns++;
+      digestPrompt(dg, user, iso);
+      continue;
+    }
+    const res = vibeActionResult(j);
+    if (res) {
+      lastKind = 'result';
+      lastFinish = res.finish_reason || null;
+      dg.sinceTurns++;
+      for (const part of res.parts || []) {
+        const text = vibePartText(part);
+        if (text.trim()) digestAssistant(dg, text, lastUserIso);
+        const tool = vibePartTool(part);
+        if (tool) {
+          st.toolCalls++;
+          st.tools[tool.name] = (st.tools[tool.name] || 0) + 1;
+          if (/^web[_-]?(search|fetch)$/i.test(tool.name)) st.web++;
+          const file = typeof tool.input?.path === 'string' ? tool.input.path
+            : typeof tool.input?.file_path === 'string' ? tool.input.file_path : null;
+          digestTool(dg, tool.name, file);
+        }
+      }
+    }
+  }
+  dg.running = lastKind === 'user' || lastFinish === 'tool_call';
+  return { stats: st, digest: dg };
+}
+
+
 
 // ---------- opencode (SQLite: ~/.local/share/opencode/opencode.db) ----------
 // v1.x keeps conversations in SQLite (session/message/part with JSON payloads).
@@ -1309,7 +1370,7 @@ async function statsFor(p, parser, quietMs = 0) {
   return parsed;
 }
 
-const PARSERS = { claude: parseClaude, codex: parseCodex, openclaw: parseOpenClaw, fx: parseFx, cursor: parseCursor };
+const PARSERS = { claude: parseClaude, codex: parseCodex, openclaw: parseOpenClaw, fx: parseFx, cursor: parseCursor, vibe: parseVibe };
 const PARSER_KIND = new Map(Object.entries(PARSERS).map(([k, fn]) => [fn, k]));
 
 /** Read and parse one transcript, start to finish. Runs on a trace-parse
@@ -1697,6 +1758,16 @@ async function buildImpl() {
     await yieldLoop();
   }
 
+  // Vibe: same shape as Cursor — every pane has its own session id, and only
+  // the pin (the active lock file) locates its journal.
+  for (const s of sessions.filter((x) => x.cli === 'vibe' && x.sessionUuid)) {
+    const p = await vibeTranscriptPath(s.sessionUuid);
+    if (!p) continue;
+    seenFiles.add(p);
+    attribute(s, await statsFor(p, parseVibe));
+    await yieldLoop();
+  }
+
   // OpenClaw: every pane shares the ONE embedded agent (agent "main"), so its
   // traces belong to the single OpenClaw session when unambiguous, else other.
   const ocSessions = sessions.filter((s) => s.cli === 'openclaw');
@@ -1797,6 +1868,8 @@ function memoized(force = false) {
 // hand-built digest object would exercise none of them.
 export const __parseClaudeForTest = parseClaude;
 export const __parseCodexForTest = parseCodex;
+export const __parseVibeForTest = parseVibe;
+export const __sniffHarnessForTest = (file) => sniffHarness(file);
 export const __readOpencodeForTest = () => readOpencode();
 
 export async function buildTraces() {
@@ -1872,6 +1945,11 @@ export async function digestFor(s) {
       const parsed = p && await statsFor(p, parseCursor);
       if (parsed) return parsed.digest;
     }
+    if (s.cli === 'vibe') {
+      const p = await vibeTranscriptPath(s.sessionUuid);
+      const parsed = p && await statsFor(p, parseVibe);
+      if (parsed) return parsed.digest;
+    }
     if (s.cli === 'antigravity' && agyConversationExists(s.antigravityConversationId)) {
       const parsed = agyParsedFor(agyConversationPath(s.antigravityConversationId), true);
       if (parsed) return parsed.digest;
@@ -1904,6 +1982,10 @@ export async function traceLocation(s) {
     }
     if (s.cli === 'cursor') {
       const p = await cursorTranscriptPath(s.sessionUuid);
+      if (p) return { format: 'jsonl', path: p };
+    }
+    if (s.cli === 'vibe') {
+      const p = await vibeTranscriptPath(s.sessionUuid);
       if (p) return { format: 'jsonl', path: p };
     }
     if (s.cli === 'antigravity' && agyConversationExists(s.antigravityConversationId)) {
@@ -2794,6 +2876,56 @@ async function normalizeCursor(file, out) {
   if (last) out.activity = last.type === 'turn_ended' ? 'waiting' : 'working';
 }
 
+// ---------- Vibe CLI (journal: core_input / action_result records) ----------
+// Same record shapes as parseVibe: core_input carries the user text,
+// action_result carries {finish_reason, parts}. Prompt timestamps come from
+// the session's chunks when they are next to the journal.
+async function normalizeVibe(file, out) {
+  const sessionDir = path.dirname(path.dirname(file));
+  const root = path.dirname(sessionDir);
+  let times = null;
+  try { times = vibeChunkTimesIn(root, path.basename(sessionDir)); } catch { times = null; }
+  let last = null;
+  for await (const j of jsonLines(file)) {
+    last = j;
+    const user = vibeUserText(j);
+    if (user !== null) {
+      const id = vibeUserMessageId(j);
+      const ms = id && times ? times.get(id) : null;
+      out.push({ role: 'user', ts: Number.isFinite(ms) ? ms : undefined, blocks: [textBlock('text', user)] });
+      continue;
+    }
+    const res = vibeActionResult(j);
+    if (!res) continue;
+    const blocks = [];
+    for (const part of res.parts || []) {
+      const text = vibePartText(part);
+      if (text.trim()) blocks.push(textBlock('text', text));
+      const tool = vibePartTool(part);
+      if (tool) blocks.push({ type: 'tool_use', name: tool.name, ...capText(vibeToolText(tool.name, tool.input)) });
+    }
+    if (blocks.length) out.push({ role: 'assistant', blocks });
+  }
+  if (last) {
+    const res = vibeActionResult(last);
+    const running = vibeUserText(last) !== null || (res && res.finish_reason === 'tool_call');
+    out.activity = running ? 'working' : 'waiting';
+  }
+}
+
+/** What a Vibe tool call shows: the command, path or pattern, else its input. */
+function vibeToolText(name, input) {
+  const i = input && typeof input === 'object' ? input : {};
+  const str = (v) => (typeof v === 'string' && v ? v : null);
+  switch (name) {
+    case 'bash': case 'shell': return str(i.command) ?? str(i.cmd) ?? i;
+    case 'read_file': case 'write_file': case 'edit': return str(i.path) ?? str(i.file_path) ?? i;
+    case 'glob': return str(i.pattern) ?? i;
+    case 'grep': return str(i.pattern) ? (str(i.path) ? `${i.pattern}  ${i.path}` : i.pattern) : i;
+    default: return input ?? '';
+  }
+}
+
 // ---------- SQLite harnesses ----------
 // One conversation, selected by id. NEVER copy the db: opencode's holds
 // account.access_token / refresh_token (spec §6). Read-only, off the hot path.
@@ -2948,6 +3080,9 @@ async function sniffHarnessUncached(file) {
   let n = 0;
   for await (const j of jsonLines(file)) {
     if (j.type === 'session' && j.harness) return 'sts';
+    // Vibe journal records all carry `payload` too, so they must be recognised
+    // before codex's bare-payload test claims them.
+    if (j.type === 'core_input' || j.type === 'action_result' || j.type === 'projection_delta') return 'vibe';
     // Every fx event has a `payload`, so it must be recognised before codex's
     // bare-payload test claims it. `log_generation` + `event_id` are fx's own.
     if (j.kind && j.event_id && j.log_generation !== undefined) return 'fx';
@@ -3020,6 +3155,7 @@ async function parseTraceFile(harness, file, sessionId, range = null, allowSubag
     case 'openclaw': await normalizeOpenClaw(file, out, range); break;
     case 'fx': await normalizeFx(file, out, range); break;
     case 'cursor': await normalizeCursor(file, out); break;
+    case 'vibe': await normalizeVibe(file, out); break;
     case 'sts': await normalizeSts(file, out, range); break;
     case 'opencode': normalizeOpencodeDb(file, sessionId, out); break;
     case 'hermes': normalizeHermesDb(file, sessionId, out); break;

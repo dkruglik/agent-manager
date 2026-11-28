@@ -1,0 +1,98 @@
+// The Vibe CLI journal reader: harness sniffing, digest stats, and transcript
+// location by the pane's session id. Fixture: fixtures/vibe-journal.jsonl
+// (shapes captured from a live vibe 3.1.5 session journal, 2026-11-28).
+// Run with: node test/vibe-reader.test.mjs
+import fs from 'node:fs';
+
+import path from 'node:path';
+
+import os from 'node:os';
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-reader-'));
+
+process.env.HOME = path.join(TMP, 'home');
+
+process.env.DATA_DIR = path.join(TMP, 'data');
+
+process.env.CLAUDE_CONFIG_DIR = path.join(TMP, 'no-claude');
+
+process.env.CODEX_HOME = path.join(TMP, 'no-codex');
+
+process.env.AM_TRACE_WORKERS = '0';
+
+fs.mkdirSync(process.env.DATA_DIR, { recursive: true });
+
+let pass = 0, fail = 0;
+
+const check = (name, got, want) => {
+  const ok = Object.is(got, want);
+  ok ? pass++ : fail++;
+  console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n          got ${JSON.stringify(got)}  want ${JSON.stringify(want)}`}`);
+};
+
+const ID = '3f2b8c1e-5a4d-4e6f-9b7a-1c2d3e4f5a6b';
+
+const FIX = fs.readFileSync(new URL('./fixtures/vibe-journal.jsonl', import.meta.url), 'utf8');
+
+const unified = path.join(process.env.HOME, '.vibe', 'logs', 'session', 'unified');
+
+const put = (id, text) => {
+  const d = path.join(unified, id, 'journal');
+  fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, '0000000000000001.jsonl');
+  fs.writeFileSync(f, text);
+  return f;
+};
+
+const FILE = put(ID, FIX);
+
+// chunks carry the prompt timestamps, keyed by vibe_client_message_id
+fs.mkdirSync(path.join(unified, ID, 'chunks'), { recursive: true });
+fs.writeFileSync(path.join(unified, ID, 'chunks', 'aaa.json'), JSON.stringify([
+  { id: 'rs-aaaa', role: 'user', createdAt: 1795890000000, content: [{ type: 'text', text: 'fix the login bug' }] },
+  { id: 'rs-bbbb', role: 'user', createdAt: 1795890060000, content: [{ type: 'text', text: 'now the tests' }] },
+]));
+
+const traces = await import('../src/traces.js');
+
+const { vibeTranscriptPath } = await import('../src/vibe-conversation.js');
+
+console.log('location');
+
+check('transcript is located by session id', await vibeTranscriptPath(ID), FILE);
+
+check('a non-uuid id locates nothing', await vibeTranscriptPath('nope'), null);
+
+console.log('\nharness sniffing');
+
+check('journal records sniff as vibe, not codex (payload collision)', await traces.__sniffHarnessForTest(FILE), 'vibe');
+
+console.log('\ndigest');
+
+const { stats, digest } = traces.__parseVibeForTest(FIX, undefined, null);
+
+check('one file', stats.files, 1);
+
+console.log(`  prompts=${stats.prompts} turns=${stats.turns} toolCalls=${stats.toolCalls} running=${digest.running}`);
+
+check('prompts counted', stats.prompts, 2);
+
+check('turns counted', stats.turns, 2);
+
+check('tool calls counted', stats.toolCalls, 3);
+
+check('tool names histogrammed', JSON.stringify(stats.tools), JSON.stringify({ read_file: 1, edit: 1, bash: 1 }));
+
+check('last record is a tool_call step, so the turn is running', digest.running, true);
+
+const done = traces.__parseVibeForTest(FIX.split('\n').slice(0, 5).join('\n') + '\n');
+
+check('a journal ending on finish_reason stop is not running', done.digest.running, false);
+
+const empty = traces.__parseVibeForTest('');
+
+check('an empty journal is not running and has no prompts', JSON.stringify([empty.digest.running, empty.stats.prompts]), JSON.stringify([false, 0]));
+
+console.log(`\n${pass} passed, ${fail} failed`);
+
+process.exit(fail ? 1 : 0);

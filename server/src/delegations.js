@@ -4,6 +4,7 @@ import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {ApiError} from './api-errors.js';
 import {deliveryOf,startAttempt,endAttempt,reasonOf} from './delegation-delivery.js';
+import {vibeUserText,vibeActionResult,vibePartText,vibePartTool,vibeNewestJournal} from './vibe-conversation.js';
 const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
 export const hash = s => createHash('sha256').update(s).digest('hex');
 const terminal = new Set(['delivered','cancelled','expired','stale','notification-uncertain','notification-review','failed']);
@@ -25,6 +26,8 @@ export function inputText(text, cli) {
       .replace(/^\s*<timestamp>[\s\S]*?<\/timestamp>\s*/,'')
       .replace(/^\s*<user_query>\n?([\s\S]*?)\n?<\/user_query>\s*$/,'$1').trim();
   }
+  // Vibe persists the typed prompt verbatim in its journal: nothing to strip.
+  if(cli==='vibe') return value;
   return value;
 }
 
@@ -34,8 +37,9 @@ export function delegationSupported(parent, target, shared) {
   if(!parent || !target)return false;
   const parentShared=!!shared(parent), targetShared=!!shared(target);
   const cursorChild=target.cli==='cursor' && !targetShared;
-  if(parentShared && (target.cli==='claude' || targetShared || cursorChild))return true;
-  return parent.cli==='claude' && !parentShared && cursorChild;
+  const vibeChild=target.cli==='vibe' && !targetShared;
+  if(parentShared && (target.cli==='claude' || targetShared || cursorChild || vibeChild))return true;
+  return parent.cli==='claude' && !parentShared && (cursorChild || vibeChild);
 }
 
 export function delegationResultText(job) {
@@ -51,8 +55,9 @@ export function consumeEvidence(e, record, expectedHash, cli) {
   if (cli === 'codex' && record.type === 'event_msg' && p.type === 'task_started') e.recentTurn=p.turn_id;
   const user=cli === 'claude' ? record.type === 'user' && !record.isMeta && !record.isSidechain
     : cli === 'cursor' ? record.role === 'user'
+    : cli === 'vibe' ? vibeUserText(record) !== null
     : record.type === 'response_item' && p.type === 'message' && p.role === 'user';
-  const content=cli === 'codex' ? p.content : m.content;
+  const content=cli === 'codex' ? p.content : cli === 'vibe' ? (vibeUserText(record) ?? '') : m.content;
   if (user) {
     const text=textOf(content);
     // tool_result blocks are not new user input.
@@ -86,6 +91,23 @@ export function consumeEvidence(e, record, expectedHash, cli) {
     if (record.type === 'turn_ended') {
       if (record.status != null && record.status !== 'success') {e.outcome='failed';e.reason='harness-turn-failed';}
       else {e.outcome=e.answer ? 'completed' : 'uncertain';e.reason=e.answer ? 'harness-turn-ended' : 'no-final-result';}
+    }
+  } else if (cli === 'vibe') {
+    // A Vibe turn is the journal's action_result records: finish_reason
+    // 'tool_call' means the step is still working, 'stop' ends the turn.
+    const res = vibeActionResult(record);
+    if (res) {
+      for (const part of res.parts || []) {
+        const text = vibePartText(part);
+        if (text) e.answer = ((e.answer || '') + text).slice(-16000);
+      }
+      if (res.finish_reason === 'stop') {
+        e.outcome = e.answer ? 'completed' : 'uncertain';
+        e.reason = e.answer ? 'harness-turn-ended' : 'no-final-result';
+      } else if (res.finish_reason && res.finish_reason !== 'tool_call') {
+        e.outcome = 'failed';
+        e.reason = 'harness-' + res.finish_reason;
+      }
     }
   } else {
     if (record.type==='turn_context') {
@@ -147,8 +169,56 @@ function scanCursor(job) {
     job.evidence=fresh;c.dev=s.dev;c.ino=s.ino;c.offset=s.size;
   } finally {fs.closeSync(fd);}
 }
+// Vibe's journal rotates to a new file inside the session dir, so each scan
+// resolves the newest journal and re-reads a consistent tail with fresh
+// evidence, exactly like scanCursor's rewritten-file handling: a shorter or
+// rotated trace never extends an append-only offset, and a match that
+// disappears from the tail fails closed.
+function scanVibe(job) {
+
+  const v=job.vibe;
+  if(!v || !v.session)return;
+  const max=job.scanBytes||CURSOR_SCAN_BYTES;
+  const newest=vibeNewestJournal(v.session);
+  const file=newest||v.file;
+  if(!file)return;
+  if(file!==v.file){v.file=file;v.offset=0;v.dev=undefined;v.ino=undefined;}
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+  try {
+    const s=fs.fstatSync(fd);
+    if(!s.isFile())throw fail('delegation-trace-changed','Native trace changed.');
+    if(v.dev!==undefined && (s.dev!==v.dev || s.ino!==v.ino))throw fail('delegation-trace-changed','Native trace changed.');
+    const start=s.size>max?s.size-max:0,bytes=s.size-start,buf=Buffer.alloc(bytes);
+    if(bytes)fs.readSync(fd,buf,0,bytes,start);
+    const ends=bytes===0 || buf[bytes-1]===10;
+    if(!ends){job.evidence.caughtUp=false;return;}
+    let slice=buf;
+    if(start>0){
+      const prior=Buffer.alloc(1);fs.readSync(fd,prior,0,1,start-1);
+      if(prior[0]!==10){
+        const nl=buf.indexOf(10);
+        if(nl<0){job.evidence.caughtUp=false;return;}
+        slice=buf.subarray(nl+1);
+      }
+    }
+    const fresh={};
+    const lines=slice.length?slice.toString('utf8').split('\n'):[];
+    for(let i=0;i<lines.length-1;i++){
+      if(!lines[i])continue;
+      let record;try{record=JSON.parse(lines[i]);}catch{continue;}
+      if(record && typeof record==='object')consumeEvidence(fresh,record,job.expectedHash,'vibe');
+    }
+    fresh.caughtUp=true;
+    if(job.evidence?.matched && !job.evidence.outcome && !fresh.matched && !fresh.outcome){
+      fresh.outcome='uncertain';fresh.reason='trace-rewritten';
+    }
+    job.evidence=fresh;v.dev=s.dev;v.ino=s.ino;v.offset=s.size;
+  } finally { fs.closeSync(fd); }
+}
+
 export function scanEvidence(job) {
   if(job.cli==='cursor'){scanCursor(job);return;}
+  if(job.cli==='vibe'){scanVibe(job);return;}
   const c=job.cursor,fd=fs.openSync(c.file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try {
     const s=fs.fstatSync(fd);
@@ -164,8 +234,8 @@ export function scanEvidence(job) {
 }
 
 export class Delegations {
-  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,findTurn=async()=>null}) {
-    Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,findTurn});
+  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null}) {
+    Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn});
     this.lastFind=new Map();
     this.jobs=new Map();this.written=new Map();this.busy=false;this.creating=new Map();
     fs.mkdirSync(dir,{recursive:true,mode:0o700});
@@ -193,7 +263,9 @@ export class Delegations {
   // new chat or re-pins the pane. That is the same pane, so it must not stale the job; the
   // chat move itself is judged by the cursor evidence (`target-chat-changed`).
   sameTarget(j,now) {
-    if(j.cli!=='cursor')return now===j.targetIdentity;
+    // A Cursor chat id or Vibe session id changing is the same pane moving on
+    // (/clear, /new), not a different target.
+    if(j.cli!=='cursor' && j.cli!=='vibe')return now===j.targetIdentity;
     const bare=v=>{try{const {sessionUuid,...rest}=JSON.parse(v);return JSON.stringify(rest);}catch{return v;}};
     return bare(now)===bare(j.targetIdentity);
   }
@@ -241,13 +313,17 @@ export class Delegations {
           if(this.now()>j.expiresAt){j.state='expired';this.save(j);continue;}
           if(!this.valid(j)){j.state='stale';this.save(j);continue;}
           if(!j.evidence.outcome) {
-            const c=j.cli==='cursor' && j.cursor?.chat ? j.cursor : null;
-            const moved=async()=>{let now=null;try{now=await this.cursorChat(j.targetId);}catch{}return !!now && now!==c.chat;};
+            // For vibe, job.vibe carries {session, chat, file} with chat===session
+            // (set in prepare), so the reference is the job's own object and the
+            // marker-move below mutates it like the cursor branch does.
+            const c=j.cli==='cursor' && j.cursor?.chat ? j.cursor
+              : j.cli==='vibe' && j.vibe?.session ? j.vibe : null;
+            const moved=async()=>{let now=null;try{now=await (j.cli==='vibe' ? this.vibeChat(j.targetId) : this.cursorChat(j.targetId));}catch{}return !!now && now!==c.chat;};
             const chatChanged=()=>{j.evidence.outcome='uncertain';j.evidence.reason='target-chat-changed';};
             // A fresh Cursor chat has no transcript until its first message: wait for it,
             // unless the target has already moved on to another chat.
             if(c && !c.file){
-              let p=null;try{p=await this.locate(c.chat);}catch{}
+              let p=null;try{p=await this.locate(j.cli,c.chat);}catch{}
               if(p){c.file=p;this.save(j);}
               else if(await moved()){chatChanged();this.save(j);}
               else continue;

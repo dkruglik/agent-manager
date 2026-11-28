@@ -11,6 +11,7 @@ import fsp from 'node:fs/promises';
 import { remoteState, setPaused } from './remote.js';
 import { fxSessionForPid } from './fx-process.js';
 import { cursorChatForPid, cursorRepin } from './cursor-conversation.js';
+import { vibeSessionForPid, vibeRepin, vibeSessionDir } from './vibe-conversation.js';
 import { cliById, cliVersion, isRemote, launchFlags, INTERNAL_HOST, PORT, STATE_DIR, WORKSPACES_DIR } from './config.js';
 import { update, list } from './sessions.js';
 import { captureOpencodeSession, opencodeSessionExists, opencodeSessionInfo, readTrace,
@@ -2036,6 +2037,66 @@ function scheduleCursorCapture(session) {
   cursorCapturing.set(session.id, t0);
 }
 
+const vibeCapturing = new Map();
+
+// One check: follow the session whose active lock file names a process in the
+// pane's process tree (it moves on /clear or /new). Returns the session's
+// sessionUuid afterwards.
+function vibePinCheck(session) {
+  const all = list();
+  const current = all.find((s) => s.id === session.id) || session;
+  const claimed = new Set(all.filter((s) => s.id !== session.id && s.sessionUuid).map((s) => s.sessionUuid));
+  const pinned = current.sessionUuid;
+  const id = vibeRepin({ owned: vibeSessionForPid(paneRootPid(session.id)), pinned, claimed });
+  if (!id) return pinned;
+  console.warn(`[vibe] re-pinning ${session.id}: ${pinned} -> ${id} (the pane's vibe moved to it)`);
+  update(session.id, { sessionUuid: id });
+  return id;
+}
+
+// Runs the check once now for a running vibe session (delegation prepare).
+export function refreshVibePin(sessionId) {
+  const session = list().find((s) => s.id === sessionId);
+  if (!session || session.cli !== 'vibe' || !isRunning(sessionId)) return session?.sessionUuid;
+  try { return vibePinCheck(session); } catch (e) {
+    console.warn(`[vibe] pin refresh failed for ${sessionId}: ${e?.message || e}`);
+    return session.sessionUuid;
+  }
+}
+
+// Moves a running vibe session's pin to `sid`, found by a delegation marker in
+// that session's journal. Refuses a session another session already pins.
+export function adoptVibeSession(sessionId, sid) {
+  const all = list();
+  const session = all.find((s) => s.id === sessionId);
+  if (!session || session.cli !== 'vibe' || !isRunning(sessionId)) return false;
+  const claimed = new Set(all.filter((s) => s.id !== sessionId && s.sessionUuid).map((s) => s.sessionUuid));
+  if (session.sessionUuid === sid) return true;
+  if (!vibeRepin({ owned: { id: sid }, pinned: session.sessionUuid, claimed })) return false;
+  console.warn(`[vibe] re-pinning ${sessionId}: ${session.sessionUuid} -> ${sid} (a delegated turn landed in it)`);
+  update(sessionId, { sessionUuid: sid });
+  return true;
+}
+
+function scheduleVibeCapture(session) {
+  const prev = vibeCapturing.get(session.id);
+  if (prev) clearTimeout(prev);
+
+  const tick = () => {
+    if (!isRunning(session.id)) { vibeCapturing.delete(session.id); return; }
+    try { vibePinCheck(session); } catch (e) {
+      console.warn(`[vibe] pin check failed for ${session.id}: ${e?.message || e}`);
+    }
+    const t = setTimeout(tick, REPIN_MS);
+    if (t.unref) t.unref();
+    vibeCapturing.set(session.id, t);
+  };
+
+  const t0 = setTimeout(tick, 3000);
+  if (t0.unref) t0.unref();
+  vibeCapturing.set(session.id, t0);
+}
+
 const fxCapturing = new Map();
 
 // fx names its session directory with the conversation id and records the
@@ -2152,6 +2213,22 @@ export function commandFor(session) {
   if (cli.id === 'cursor') {
     if (!UUID.test(session.sessionUuid || '')) return `exec ${q0 ? firstCommand() : run}`;
     return `exec ${cli.resume(session.sessionUuid, f)}${q0 ? ` -- ${q0}` : ''}`;
+  }
+
+  // Vibe keys `--continue` by working directory, so grouped sessions sharing a
+  // folder would collide on it. Pin each pane to its own session id instead:
+  // the first launch runs `vibe --trust` and AM learns the id from the
+  // session's active lock file (vibeSessionForPid, see scheduleVibeCapture);
+  // a restart resumes it with `--resume <id>` when the session directory still
+  // exists on disk, and starts fresh otherwise (a purged session must not
+  // respawn as a crashed pane's "done" signal). A queued first prompt rides
+  // after `--` so a prompt reading `--yolo` or `--version` is sent as text,
+  // not parsed as a flag. Never `--continue`.
+  if (cli.id === 'vibe') {
+    const id = session.sessionUuid || '';
+    if (!UUID.test(id)) return `exec ${q0 ? firstCommand() : run}`;
+    if (!fs.existsSync(vibeSessionDir(id))) return `exec ${q0 ? firstCommand() : run}`;
+    return `exec ${cli.resume(id, f)}${q0 ? ` -- ${q0}` : ''}`;
   }
 
   // OpenClaw: first run needs its onboarding wizard (keys, workspace); once the
@@ -2513,6 +2590,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   if (session.cli === 'opencode') scheduleOpencodeCapture(session, workdir);
   if (session.cli === 'fx') scheduleFxCapture(session, workdir);
   if (session.cli === 'cursor') scheduleCursorCapture(session);
+  if (session.cli === 'vibe') scheduleVibeCapture(session);
   if (session.cli === 'antigravity') scheduleAgyCapture(session, workdir);
   if (session.cli === 'claude') scheduleClaudeCapture(session, workdir);
   return true;
@@ -3417,6 +3495,7 @@ export function stop(id) {
   // Last chance to read which chat cursor-agent holds open: a /clear since the
   // last watcher beat would otherwise make the next launch --resume the old one.
   if (stopTarget?.cli === 'cursor') refreshCursorPin(id);
+  if (stopTarget?.cli === 'vibe') refreshVibePin(id);
   stopping.add(id);
   try { host.pty.kill(); } catch {}
 }
@@ -3519,6 +3598,7 @@ export async function stopAll(
 ) {
   // Same as stop(): pin each Cursor pane to the chat it holds before it exits.
   for (const s of list()) if (s.cli === 'cursor' && hosts.has(s.id)) refreshCursorPin(s.id);
+  for (const s of list()) if (s.cli === 'vibe' && hosts.has(s.id)) refreshVibePin(s.id);
   const active = [...hosts.values()].map((host) => ({ host, pgid: host.pty?.pid }));
   for (const { host } of active) {
     try { host.pty.kill(); } catch {}

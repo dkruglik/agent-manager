@@ -31,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { WORKSPACES_DIR, DATA_DIR } from './config.js';
+import { vibeTranscriptPath } from './vibe-conversation.js';
 import { liveTranscript } from './claude-continuation.js';
 import { sharedCodexRollout } from './codex-reader.js';
 import { agyConversationExists, agyConversationPath, captureAgyConversation } from './antigravity.js';
@@ -480,6 +481,7 @@ export async function findTrace(session, allSessions = []) {
     case 'openclaw': { const p = await findOpenClaw(session, allSessions); return p && { src: p }; }
     case 'fx': { const p = await findFxEvents(session, allSessions); return p && { src: p }; }
     case 'cursor': { const p = await cursorTranscriptPath(session.sessionUuid); return p && { src: p }; }
+    case 'vibe': { const p = await vibeTranscriptPath(session.sessionUuid); return p && { src: p }; }
     case 'antigravity': {
       const p = findAgyConversation(session, allSessions);
       return p && { src: p, sessionId: path.basename(p, '.db') };
@@ -500,7 +502,7 @@ export async function findTrace(session, allSessions = []) {
 export const SHAREABLE_CLIS = ['claude', 'codex', 'hermes', 'opencode', 'openclaw'];
 export const HARNESS_LABEL = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes',
                                opencode: 'opencode', openclaw: 'OpenClaw', fx: 'fx', antigravity: 'Antigravity CLI',
-                               cursor: 'Cursor CLI' };
+                               cursor: 'Cursor CLI', vibe: 'Vibe CLI' };
 
 /** Dataset card. `configs` pins the data file so meta/ can't collide on schema (§4). */
 function datasetCard({ title, visibility, traceName, stats, redaction, harnessLabel }) {

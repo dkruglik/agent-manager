@@ -1,0 +1,7 @@
+{"type":"core_input","sequence":1,"payload":{"input":{"type":"user_message","turn_id":"turn-1","content":[{"type":"text","text":"fix the login bug\n","_meta":{"vibe_client_message_id":"rs-aaaa"}}]}}}
+{"type":"action_intent","sequence":2,"payload":{"action_id":"act-1","kind":"agent"}}
+{"type":"action_result","sequence":3,"payload":{"action_id":"act-1","result":{"result":{"finish_reason":"tool_call","parts":[{"content":[{"type":"text","text":"Let me look at the auth route."}]},{"content":[{"type":"tool_call","name":"read_file","input":{"path":"server/src/auth.js"}}]}]}}}}
+{"type":"action_result","sequence":4,"payload":{"action_id":"act-2","result":{"result":{"finish_reason":"tool_call","parts":[{"content":[{"type":"tool_call","name":"edit","input":{"file_path":"server/src/auth.js"}}]}]}}}}
+{"type":"action_result","sequence":5,"payload":{"action_id":"act-3","result":{"result":{"finish_reason":"stop","parts":[{"content":[{"type":"text","text":"Fixed: the session cookie was not refreshed."}]}]}}}}
+{"type":"core_input","sequence":6,"payload":{"input":{"type":"user_message","turn_id":"turn-2","content":[{"type":"text","text":"now the tests\n","_meta":{"vibe_client_message_id":"rs-bbbb"}}]}}}
+{"type":"action_result","sequence":7,"payload":{"action_id":"act-4","result":{"result":{"finish_reason":"tool_call","parts":[{"content":[{"type":"tool_call","name":"bash","input":{"command":"npm test"}}]}]}}}}

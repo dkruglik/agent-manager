@@ -23,6 +23,8 @@
 //  - antigravity: `agy models` — TSV `id<TAB>label`, asked over the network,
 //              with the same key provider as a launch
 //  - cursor  : `cursor-agent models` — `id - label` lines after a header
+//  - vibe    : its own catalog cache (~/.vibe/model_catalog_cache.json; the CLI
+//              has no list command)
 //  - hermes  : its own provider model cache (~/.hermes/provider_models_cache.json)
 // openclaw and fx take no model at launch, so they get no list.
 import fs from 'node:fs';
@@ -188,6 +190,31 @@ export function claudeSource({
   };
 }
 
+/**
+ * Vibe's own model catalog cache (~/.vibe/model_catalog_cache.json), which the
+ * CLI refreshes from the Mistral API: { <fingerprint>: { payload: { models:
+ * [{ id, label, aliases, parameters: { reasoning: [...] } }] } } }. Vibe has no
+ * `vibe models` list command, so the cache is the list. Each model's reasoning
+ * levels become its per-model effort choices (`--thinking <level>`).
+ */
+export function parseVibeCatalog(json) {
+  const seen = new Set();
+  const out = [];
+  for (const entry of Object.values(json || {})) {
+    for (const m of entry?.payload?.models || []) {
+      if (!m || typeof m.id !== 'string' || !LAUNCH_MODEL.test(m.id) || seen.has(m.id)) continue;
+      seen.add(m.id);
+      out.push({
+        id: m.id,
+        label: typeof m.label === 'string' ? m.label : undefined,
+        aliases: Array.isArray(m.aliases) ? m.aliases.filter((a) => typeof a === 'string' && LAUNCH_MODEL.test(a)) : undefined,
+        efforts: (m.parameters?.reasoning || []).filter((l) => typeof l === 'string' && LAUNCH_EFFORT.test(l)),
+      });
+    }
+  }
+  return out;
+}
+
 const SOURCES = {
   claude: claudeSource(),
   codex: async () => ({ models: parseCodexModels(await runList('codex debug models')), source: 'codex debug models' }),
@@ -199,6 +226,10 @@ const SOURCES = {
   opencode: async () => ({ models: parseOpencodeModels(await runList('opencode models')), source: 'opencode models' }),
   antigravity: async () => ({ models: parseAgyModels(await runList(agyCommand('models'))), source: 'agy models' }),
   cursor: async () => ({ models: parseCursorModels(await runList('cursor-agent models')), source: 'cursor-agent models' }),
+  vibe: async () => {
+    const file = path.join(process.env.VIBE_HOME || path.join(process.env.HOME || os.homedir(), '.vibe'), 'model_catalog_cache.json');
+    return { models: parseVibeCatalog(JSON.parse(await fs.promises.readFile(file, 'utf8'))), source: '~/.vibe/model_catalog_cache.json' };
+  },
   hermes: async () => {
     const file = path.join(process.env.HOME || os.homedir(), '.hermes', 'provider_models_cache.json');
     return { models: parseHermesCache(JSON.parse(fs.readFileSync(file, 'utf8'))), source: '~/.hermes/provider_models_cache.json' };
