@@ -712,8 +712,6 @@ function parseVibe(txt, dg = emptyDigest()) {
   return { stats: st, digest: dg };
 }
 
-
-
 // ---------- opencode (SQLite: ~/.local/share/opencode/opencode.db) ----------
 // v1.x keeps conversations in SQLite (session/message/part with JSON payloads).
 // Read-only via node:sqlite (node >= 22.5; degrades to "no digest" elsewhere).
@@ -2921,7 +2919,9 @@ function vibeToolText(name, input) {
     case 'bash': case 'shell': return str(i.command) ?? str(i.cmd) ?? i;
     case 'read_file': case 'write_file': case 'edit': return str(i.path) ?? str(i.file_path) ?? i;
     case 'glob': return str(i.pattern) ?? i;
-    case 'grep': return str(i.pattern) ? (str(i.path) ? `${i.pattern}  ${i.path}` : i.pattern) : i;
+    case 'grep':
+      if (!str(i.pattern)) return i;
+      return str(i.path) ? `${i.pattern}  ${i.path}` : i.pattern;
     default: return input ?? '';
   }
 }

@@ -1,9 +1,6 @@
 import fs from 'node:fs';
-
 import fsp from 'node:fs/promises';
-
 import os from 'node:os';
-
 import path from 'node:path';
 
 // Vibe CLI (mistral-vibe) keeps every session under
@@ -25,7 +22,7 @@ export const vibeActiveDir = (env = process.env) => path.join(vibeHome(env), 'lo
 export const vibeSessionDir = (id, env = process.env) => path.join(vibeSessionsRoot(env), id);
 
 /** The session's journal files, oldest first. */
-export function vibeJournalFiles(id, env = process.env) {
+function vibeJournalFiles(id, env = process.env) {
   return vibeJournalFilesIn(vibeSessionsRoot(env), id);
 }
 
@@ -132,7 +129,7 @@ export function isDescendantOf(pid, rootPid, procRoot = '/proc') {
  * The one session whose active lock names a process in the pane's process
  * tree, or null. Zero matches: the pane has not opened a session yet. Several:
  * ambiguous (a subagent's lock), so no guess. A /proc that cannot be read
- * fails closed and is logged once.
+ * fails closed (null).
  */
 export function vibeSessionForPid(rootPid, { activeDir = vibeActiveDir(), procRoot = '/proc' } = {}) {
   if (!Number.isInteger(rootPid) || rootPid <= 1) return null;
@@ -210,8 +207,8 @@ export function vibeUserText(record) {
   const input = record.payload?.input;
   if (!input || input.type !== 'user_message') return null;
   const items = Array.isArray(input.content) ? input.content : [];
-  const text = items.filter((c) => c?.type === 'text').map((c) => c.text || '').join('\n');
-  return text.trim() ? text : null;
+  const text = items.filter((c) => c?.type === 'text').map((c) => c.text || '').join('\n').trim();
+  return text ? text : null;
 }
 
 /** The client message id a core_input record carries (for chunk timestamps). */
@@ -241,11 +238,11 @@ export function vibePartTool(part) {
 }
 
 /**
- * Best-effort prompt timestamps: chunks/*.json entries carry createdAt and an
- * id that the journal's core_input references as vibe_client_message_id.
- * Returns a Map id -> epoch ms. Missing chunks simply leave prompts untimed.
+ * Prompt timestamps from an explicit unified-sessions root
+ * (…/logs/session/unified): chunks/*.json entries carry createdAt and an id
+ * that the journal's core_input references as vibe_client_message_id.
+ * Returns a Map id -> epoch ms. Missing chunks leave prompts untimed.
  */
-/** Prompt timestamps from an explicit unified-sessions root (…/logs/session/unified). */
 export function vibeChunkTimesIn(root, id) {
   const map = new Map();
   let files;

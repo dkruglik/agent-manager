@@ -70,9 +70,9 @@ Record types seen on 3.1.5: `core_input` (a user turn:
   or the last `action_result` has `finish_reason: 'tool_call'`; `'stop'` ends
   the turn. Any other finish reason fails the turn (`harness-<reason>`).
 - **Reader/digest:** `parseVibe` in `traces.js`; the trace panel normalizer is
-  `normalizeVibe`; harness sniffing keys on the `core_input`/`action_result`
-  record types (checked before Codex's bare-`payload` rule, since Vibe records
-  carry `payload` too).
+  `normalizeVibe`; harness sniffing keys on the `core_input`/`action_result`/
+  `projection_delta` record types (checked before Codex's bare-`payload`
+  rule, since Vibe records carry `payload` too).
 - **Not shareable:** like Cursor, Vibe is not in `SHAREABLE_CLIS`.
 
 ## Delegations
@@ -92,8 +92,10 @@ target a Vibe pane, like the Cursor child; Vibe is never a parent.
 - **Install.** `am_install_vibe` in `scripts/cli-allowlist.sh` runs
   `uv tool install --python 3.14 --tool-dir /opt/vibe mistral-vibe`, links
   `/opt/vibe/bin/vibe` into the bin dir and verifies `--version`. The
-  `Dockerfile` calls it like `am_install_cursor` (best-effort; an allowlist
-  that omits `vibe` skips it), and `scripts/install-local-clis.sh` installs it
+  `Dockerfile` calls it like `am_install_cursor` (an allowlist that omits
+  `vibe` skips it; a uv lookup/download failure is best-effort, but a package
+  that installs and does not link or run `--version` fails the build), and
+  `scripts/install-local-clis.sh` installs it
   locally. `entrypoint.sh` writes a `vibe` wrapper in `$AM_LOCAL/bin` (ahead of
   `~/.local/bin` on PATH) that keeps uv's cache on local disk.
 - **State.** `~/.vibe` is linked to `$AM_LOCAL/vibe-home` and checkpointed to

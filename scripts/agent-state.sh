@@ -1676,6 +1676,24 @@ if [ "$MODE" = migrate-cursor ]; then
   exit 0
 fi
 
+# ---------- migrate-vibe: a legacy ~/.vibe ----------
+# The entrypoint's one-time move of a real ~/.vibe that a vibe run before the
+# link existed left in HOME. Same adapter filters as the vibe checkpoint, so
+# .env (the API key) is never copied; it stays in the rollback copy the
+# entrypoint keeps.
+if [ "$MODE" = migrate-vibe ]; then
+  legacy="${2:-}"; legacy="${legacy%/}"
+  name="${legacy##*/}"
+  [ "$name" = .vibe ] || { echo "usage: $0 migrate-vibe <dir named .vibe>" >&2; exit 2; }
+  [ -d "$legacy" ] || { echo "agent-state: $legacy is not a directory" >&2; exit 2; }
+  mkdir -p "$VIBE_DURABLE"
+  if ! rsync_adapter checkpoint vibe -a --update "$legacy/" "$VIBE_DURABLE/"; then
+    echo "agent-state: could not migrate $legacy" >&2; exit 1
+  fi
+  log "migrate: $legacy: copied to $VIBE_DURABLE (.env excluded)"
+  exit 0
+fi
+
 if [ "$MODE" = prune ]; then
   # Junk the excludes above keep out of every restore and checkpoint, but that
   # an older version had already written to the bucket — 10k+ files of it,
@@ -1931,20 +1949,3 @@ fi
   echo "agent-state: $MODE completed with $failures failed adapter(s)" >&2
   exit 1
 }
-# ---------- migrate-vibe: a legacy ~/.vibe ----------
-# The entrypoint's one-time move of a real ~/.vibe that a vibe run before the
-# link existed left in HOME. Same adapter filters as the vibe checkpoint, so
-# .env (the API key) is never copied; it stays in the rollback copy the
-# entrypoint keeps.
-if [ "$MODE" = migrate-vibe ]; then
-  legacy="${2:-}"; legacy="${legacy%/}"
-  name="${legacy##*/}"
-  [ "$name" = .vibe ] || { echo "usage: $0 migrate-vibe <dir named .vibe>" >&2; exit 2; }
-  [ -d "$legacy" ] || { echo "agent-state: $legacy is not a directory" >&2; exit 2; }
-  mkdir -p "$VIBE_DURABLE"
-  if ! rsync_adapter checkpoint vibe -a --update "$legacy/" "$VIBE_DURABLE/"; then
-    echo "agent-state: could not migrate $legacy" >&2; exit 1
-  fi
-  log "migrate: $legacy: copied to $VIBE_DURABLE (.env excluded)"
-  exit 0
-fi

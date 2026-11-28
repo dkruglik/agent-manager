@@ -226,8 +226,9 @@ fi
 
 # Same pin for Vibe: the image installs the mistral-vibe uv tool into
 # /opt/vibe (see the Dockerfile); a wrapper in $AM_LOCAL/bin, ahead of
-# ~/.local/bin on PATH, runs the pinned build and keeps uv's cache on
-# local disk instead of ~/.cache on the bucket.
+# ~/.local/bin on PATH, runs the pinned build. uv's cache is already kept on
+# local disk by the global UV_CACHE_DIR export above; the wrapper's own
+# default only fires outside this entrypoint's environment.
 if [ -x /usr/local/bin/vibe ] && [ -d /opt/vibe ]; then
   mkdir -p "$AM_LOCAL/bin"
   printf '%s\n' '#!/bin/sh' \

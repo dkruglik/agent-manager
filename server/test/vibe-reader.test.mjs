@@ -93,6 +93,34 @@ const empty = traces.__parseVibeForTest('');
 
 check('an empty journal is not running and has no prompts', JSON.stringify([empty.digest.running, empty.stats.prompts]), JSON.stringify([false, 0]));
 
+console.log('\ntrace panel via readTrace');
+
+const sv = { id: 'am-v', cli: 'vibe', sessionUuid: ID };
+
+const tv = await traces.readTrace(sv);
+
+const vusers = tv.turns.filter((m) => m.role === 'user');
+
+check('two user turns', vusers.length, 2);
+
+check('prompt text', vusers[0].blocks[0].text, 'fix the login bug');
+
+check('prompt ts resolved from chunks', vusers[0].ts, 1795890000000);
+
+check('second prompt ts', vusers[1].ts, 1795890060000);
+
+const vuses = tv.turns.flatMap((m) => m.blocks).filter((b) => b.type === 'tool_use');
+
+check('three tool calls', vuses.length, 3);
+
+check('read_file shows the path', vuses.find((b) => b.name === 'read_file')?.text, 'server/src/auth.js');
+
+check('bash shows the command', vuses.find((b) => b.name === 'bash')?.text, 'npm test');
+
+check('harness label', tv.harnessLabel, 'Vibe CLI');
+
+check('last record is a tool_call step, so working', tv.activity, 'working');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 
 process.exit(fail ? 1 : 0);

@@ -27,11 +27,10 @@ export function inputText(text, cli) {
       .replace(/^\s*<user_query>\n?([\s\S]*?)\n?<\/user_query>\s*$/,'$1').trim();
   }
   // Vibe persists the typed prompt verbatim in its journal: nothing to strip.
-  if(cli==='vibe') return value;
   return value;
 }
 
-// Shared Codex → Claude or shared Codex, shared Codex → Cursor, and Claude → Cursor.
+// Shared Codex → Claude, shared Codex → Cursor or Vibe, and Claude → Cursor or Vibe.
 // Anything else stays refused: a callback has to land on a parent that can take one.
 export function delegationSupported(parent, target, shared) {
   if(!parent || !target)return false;
@@ -53,11 +52,12 @@ export function consumeEvidence(e, record, expectedHash, cli) {
   if (e.outcome) return;
   const p=record.payload || {}, m=record.message || {};
   if (cli === 'codex' && record.type === 'event_msg' && p.type === 'task_started') e.recentTurn=p.turn_id;
+  const vibeText=cli === 'vibe' ? vibeUserText(record) : undefined;
   const user=cli === 'claude' ? record.type === 'user' && !record.isMeta && !record.isSidechain
     : cli === 'cursor' ? record.role === 'user'
-    : cli === 'vibe' ? vibeUserText(record) !== null
+    : cli === 'vibe' ? vibeText !== null
     : record.type === 'response_item' && p.type === 'message' && p.role === 'user';
-  const content=cli === 'codex' ? p.content : cli === 'vibe' ? (vibeUserText(record) ?? '') : m.content;
+  const content=cli === 'codex' ? p.content : cli === 'vibe' ? (vibeText ?? '') : m.content;
   if (user) {
     const text=textOf(content);
     // tool_result blocks are not new user input.
@@ -175,7 +175,6 @@ function scanCursor(job) {
 // rotated trace never extends an append-only offset, and a match that
 // disappears from the tail fails closed.
 function scanVibe(job) {
-
   const v=job.vibe;
   if(!v || !v.session)return;
   const max=job.scanBytes||CURSOR_SCAN_BYTES;

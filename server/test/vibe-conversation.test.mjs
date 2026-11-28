@@ -135,7 +135,7 @@ test('vibeNewestJournal picks the last journal file', () => {
 
 test('journal record shapes', () => {
   const user = { type: 'core_input', payload: { input: { type: 'user_message', content: [{ type: 'text', text: 'hello\n' }] } } };
-  assert.equal(vibeUserText(user), 'hello\n');
+  assert.equal(vibeUserText(user), 'hello');
   assert.equal(vibeUserText({ type: 'action_result' }), null);
   assert.equal(vibeUserText({ type: 'core_input', payload: { input: { type: 'user_message', content: [{ type: 'text', text: '   ' }] } } }), null);
   const res = { type: 'action_result', payload: { result: { result: { finish_reason: 'tool_call', parts: [{ content: [{ type: 'tool_call', name: 'bash', input: { command: 'ls' } }] }] } } } };
