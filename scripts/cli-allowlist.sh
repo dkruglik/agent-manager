@@ -223,12 +223,20 @@ am_install_vibe() {
   bindir=${AM_CLI_BINDIR:-/usr/local/bin}
   tmp=${AM_CLI_TMP:-${TMPDIR:-/tmp}}
   mkdir -p "$tmp" "$bindir"
-  if uv tool install --python 3.14 --tool-dir "$dest" mistral-vibe \
-    && ln -sf "$dest/bin/vibe" "$bindir/vibe" \
-    && "$bindir/vibe" --version; then
+  # Best-effort like cursor's failed lookup: uv itself failing (no network,
+  # no matching release) leaves the binary absent and is reported as
+  # unavailable, it does not fail the build.
+  if ! uv tool install --python 3.14 --tool-dir "$dest" mistral-vibe; then
+    echo "vibe install failed: uv tool install mistral-vibe (see uv output above)" >&2
     return 0
   fi
-  echo "vibe install failed"
+  # But a package that installed and does not unpack, link or run --version
+  # fails the build, exactly like cursor's tarball check.
+  if ! ln -sf "$dest/bin/vibe" "$bindir/vibe" \
+    || ! "$bindir/vibe" --version; then
+    echo "ERROR: vibe installed into $dest but did not link or run; failing the build" >&2
+    return 1
+  fi
   return 0
 }
 

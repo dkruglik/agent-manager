@@ -31,20 +31,38 @@ export function vibeJournalFiles(id, env = process.env) {
 
 function vibeJournalFilesIn(root, id) {
   if (typeof id !== 'string' || !UUID_RE.test(id)) return [];
+  const dir = path.join(root, id, 'journal');
   try {
-    return fs.readdirSync(path.join(root, id, 'journal'))
+    return fs.readdirSync(dir)
       .filter((f) => f.endsWith('.jsonl'))
       .sort()
-      .map((f) => path.join(root, id, 'journal', f));
-  } catch {
+      .map((f) => path.join(dir, f));
+  } catch (e) {
+    // Once per path, like vibeFsError: an unreadable root must not look like
+    // "no sessions yet" without a trace.
+    const code = e && e.code ? e.code : 'UNKNOWN';
+    if (!vibeLogged.has(`${code}:${dir}`)) {
+      vibeLogged.add(`${code}:${dir}`);
+      console.warn(`[vibe] ${code} on ${dir}: ${e && e.message ? e.message : ''}`);
+    }
     return [];
   }
 }
 
-/** The session's newest journal file — the delegation trace. */
+/** The session's newest journal file — the delegation trace. Names are
+ *  zero-padded sequence numbers, so lexical last == newest; mtime breaks any
+ *  tie defensively. */
 export function vibeNewestJournal(id, env = process.env) {
   const files = vibeJournalFiles(id, env);
-  return files.length ? files[files.length - 1] : null;
+  if (!files.length) return null;
+  let newest = files[files.length - 1];
+  let newestMtime = -1;
+  for (const f of files) {
+    let m = -1;
+    try { m = fs.statSync(f).mtimeMs; } catch { continue; }
+    if (m >= newestMtime) { newestMtime = m; newest = f; }
+  }
+  return newest;
 }
 
 // Cached resolution of a session's transcript path, mirroring

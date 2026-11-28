@@ -189,7 +189,7 @@ function scanVibe(job) {
     if(!s.isFile())throw fail('delegation-trace-changed','Native trace changed.');
     if(v.dev!==undefined && (s.dev!==v.dev || s.ino!==v.ino))throw fail('delegation-trace-changed','Native trace changed.');
     const start=s.size>max?s.size-max:0,bytes=s.size-start,buf=Buffer.alloc(bytes);
-    if(bytes)fs.readSync(fd,buf,0,bytes,start);
+    if(bytes){const got=fs.readSync(fd,buf,0,bytes,start);if(got!==bytes){job.evidence.caughtUp=false;return;}}
     const ends=bytes===0 || buf[bytes-1]===10;
     if(!ends){job.evidence.caughtUp=false;return;}
     let slice=buf;
