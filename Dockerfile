@@ -172,8 +172,14 @@ RUN (m=/tmp/agy-manifest.json \
 # not written.
 RUN . /opt/agent-manager/cli-allowlist.sh \
     && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \
-    && if am_cli_install cursor 1; then am_install_cursor; fi \n# Vibe CLI (`vibe`) installs as a uv tool (am_install_vibe in
+    && if am_cli_install cursor 1; then am_install_cursor; fi \
+# Vibe CLI (`vibe`) installs as a uv tool (am_install_vibe in
 # scripts/cli-allowlist.sh), best-effort like cursor. The result sits in the
+# root-owned /opt; entrypoint.sh puts a wrapper for it ahead of any hand
+# install in the durable HOME.
+RUN . /opt/agent-manager/cli-allowlist.sh \
+    && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \
+    && if am_cli_install vibe 1; then am_install_vibe; fi
 # root-owned /opt; entrypoint.sh puts a wrapper for it ahead of any hand
 # install in the durable HOME.
 RUN . /opt/agent-manager/cli-allowlist.sh \n    && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \n    && if am_cli_install vibe 1; then am_install_vibe; fi

@@ -13,6 +13,7 @@ import { mark, tracked, PHASE } from './watchdog.js';
 // resolver sharing uses. share.js does not import traces.js, so no cycle.
 import { findTrace, HARNESS_LABEL, cursorTranscriptPath } from './share.js';
 import { vibeTranscriptPath, vibeUserText, vibeUserMessageId, vibeActionResult, vibePartText, vibePartTool, vibeChunkTimesIn } from './vibe-conversation.js';
+// vibeChunkTimesIn is used by normalizeVibe (trace panel) only.
 import { cachedTrace, traceRevision } from './trace-revision.js';
 import { outputHash } from './output-id.js';
 import { continuationChain, liveTranscript } from './claude-continuation.js';
@@ -663,9 +664,12 @@ function parseCursor(txt, dg = emptyDigest()) {
 // keyed by the core_input's vibe_client_message_id. A turn is running while
 // the last record is a core_input, or the last action_result's finish_reason
 // is still 'tool_call' — 'stop' ends the turn.
-function parseVibe(txt, dg = emptyDigest(), times = null) {
+function parseVibe(txt, dg = emptyDigest()) {
   const st = emptyStats();
   st.files = 1;
+  // Journal records carry no timestamp and the worker parser only receives the
+  // file text, so digest prompts are untimed; the trace panel (normalizeVibe)
+  // resolves times from the session's chunks.
   let lastUserIso = '';
   let lastKind = null;
   let lastFinish = null;
@@ -677,15 +681,11 @@ function parseVibe(txt, dg = emptyDigest(), times = null) {
     const user = vibeUserText(j);
     if (user !== null) {
       lastKind = 'user';
-      const id = vibeUserMessageId(j);
-      const ms = id && times ? times.get(id) : null;
-      const iso = Number.isFinite(ms) ? new Date(ms).toISOString() : '';
       // Every prompt resets it: a reply after an untimed prompt must not
       // borrow an older prompt's time.
-      lastUserIso = iso;
-      addTs(st, iso);
+      lastUserIso = '';
       st.prompts++; st.turns++;
-      digestPrompt(dg, user, iso);
+      digestPrompt(dg, user, lastUserIso);
       continue;
     }
     const res = vibeActionResult(j);

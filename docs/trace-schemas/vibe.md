@@ -33,9 +33,12 @@ turn ended; anything else = the turn failed.
 
 - harness sniff: `core_input` / `action_result` / `projection_delta` records
   sniff as `vibe` (checked before Codex's bare-`payload` rule).
-- digest (`parseVibe`): `core_input` → prompt (+turn, +timestamp via chunks);
+- digest (`parseVibe`): `core_input` → prompt (+turn, untimed — journal
+  records carry no timestamp and the worker parser gets file text only);
   each `action_result` part → assistant text / tool call. `running` = last
   record is a `core_input` or the last `action_result` is still `tool_call`.
+  The trace panel (`normalizeVibe`) additionally resolves prompt times from
+  `chunks/*.json` (`createdAt`, keyed by `vibe_client_message_id`).
 - trace panel (`normalizeVibe`): same records → `{role, blocks[]}`; activity
   `working`/`waiting` from the last record.
 - delegations (`delegations.js`): user match = `core_input` whose trimmed text

@@ -98,7 +98,8 @@ mkdir -p "$CODEX_HOME" "$CODEX_DURABLE/sessions" "$CODEX_DURABLE/db-backups" \
   "$OPENCLAW_STATE_DIR" "$OPENCLAW_DURABLE" "$OPENCODE_LIVE" \
   "$OPENCODE_DURABLE" "$HERMES_LIVE" "$HERMES_DURABLE" "$FX_LIVE" "$FX_DURABLE" \
   "$ANTIGRAVITY_LIVE/antigravity-cli" "$ANTIGRAVITY_LIVE/config" "$ANTIGRAVITY_DURABLE" \
-  "$CURSOR_LIVE/dot-cursor" "$CURSOR_LIVE/config" "$CURSOR_DURABLE/dot-cursor" "$CURSOR_DURABLE/config" \n  "$VIBE_LIVE" "$VIBE_DURABLE"
+  "$CURSOR_LIVE/dot-cursor" "$CURSOR_LIVE/config" "$CURSOR_DURABLE/dot-cursor" "$CURSOR_DURABLE/config" \
+  "$VIBE_LIVE" "$VIBE_DURABLE"
 
 # Heal the old Codex layout on hot/dev restarts. Only unlink the known local
 # sessions symlink; never recursively remove its durable target.
@@ -171,7 +172,8 @@ for home_root in "$LEGACY_HOME" "$HOME"; do
   for pair in ".local/share/opencode|$OPENCODE_DURABLE" ".hermes|$HERMES_DURABLE" \
     ".fx|$FX_DURABLE" ".gemini/antigravity-cli|$ANTIGRAVITY_DURABLE/antigravity-cli" \
     ".gemini/config|$ANTIGRAVITY_DURABLE/config" \
-    ".cursor|$CURSOR_DURABLE/dot-cursor" ".config/cursor|$CURSOR_DURABLE/config" \n    ".vibe|$VIBE_DURABLE"; do
+    ".cursor|$CURSOR_DURABLE/dot-cursor" ".config/cursor|$CURSOR_DURABLE/config" \
+    ".vibe|$VIBE_DURABLE"; do
     rel="${pair%%|*}"; dur="${pair##*|}"
     lnk="$home_root/$rel"
     if [ -e "$lnk" ] && [ ! -L "$lnk" ]; then
@@ -229,7 +231,7 @@ fi
 if [ -x /usr/local/bin/vibe ] && [ -d /opt/vibe ]; then
   mkdir -p "$AM_LOCAL/bin"
   printf '%s\n' '#!/bin/sh' \
-    ': "\${UV_CACHE_DIR:=$AM_LOCAL/vibe-uv-cache}"; export UV_CACHE_DIR' \
+      ": \"\${UV_CACHE_DIR:=$AM_LOCAL/vibe-uv-cache}\"; export UV_CACHE_DIR" \
     'exec /usr/local/bin/vibe "$@"' > "$AM_LOCAL/bin/vibe"
   chmod 0755 "$AM_LOCAL/bin/vibe"
   if [ -e "$HOME/.local/bin/vibe" ] || [ -L "$HOME/.local/bin/vibe" ]; then

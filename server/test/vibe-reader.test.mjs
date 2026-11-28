@@ -69,7 +69,7 @@ check('journal records sniff as vibe, not codex (payload collision)', await trac
 
 console.log('\ndigest');
 
-const { stats, digest } = traces.__parseVibeForTest(FIX, undefined, null);
+const { stats, digest } = traces.__parseVibeForTest(FIX);
 
 check('one file', stats.files, 1);
 

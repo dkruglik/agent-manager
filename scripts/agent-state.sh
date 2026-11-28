@@ -1283,8 +1283,7 @@ mirror_filters() {
       printf '%s\n' '- *-wal' '- *-shm' '- *.lock' '- *.sock' '- *worker.log' '- *statsig-cache.json' \
         '- dot-cursor/worktrees/*' ;;
     vibe)
-      printf '%s
-' '- .env' '- .env.*' '- *.lock' '- *-wal' '- *-shm' ;;
+      printf '%s\n' '- .env' '- .env.*' '- *.lock' '- *-wal' '- *-shm' ;;
     antigravity)
       printf '%s\n' '- *-wal' '- *-shm' '- *.lock' '- antigravity-cli/bin/*' '- antigravity-cli/log/*' \
         '- antigravity-cli/crashes/*' '- antigravity-cli/updater/*' '- antigravity-cli/presence/*' ;;

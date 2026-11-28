@@ -227,11 +227,7 @@ export function vibePartTool(part) {
  * id that the journal's core_input references as vibe_client_message_id.
  * Returns a Map id -> epoch ms. Missing chunks simply leave prompts untimed.
  */
-export function vibeChunkTimes(id, env = process.env) {
-  return vibeChunkTimesIn(vibeSessionsRoot(env), id);
-}
-
-/** Same, from an explicit unified-sessions root (…/logs/session/unified). */
+/** Prompt timestamps from an explicit unified-sessions root (…/logs/session/unified). */
 export function vibeChunkTimesIn(root, id) {
   const map = new Map();
   let files;
