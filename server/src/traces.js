@@ -13,7 +13,6 @@ import { mark, tracked, PHASE } from './watchdog.js';
 // resolver sharing uses. share.js does not import traces.js, so no cycle.
 import { findTrace, HARNESS_LABEL, cursorTranscriptPath } from './share.js';
 import { vibeTranscriptPath, vibeUserText, vibeUserMessageId, vibeActionResult, vibePartText, vibePartTool, vibeChunkTimesIn } from './vibe-conversation.js';
-// vibeChunkTimesIn is used by normalizeVibe (trace panel) only.
 import { cachedTrace, traceRevision } from './trace-revision.js';
 import { outputHash } from './output-id.js';
 import { continuationChain, liveTranscript } from './claude-continuation.js';
@@ -676,7 +675,7 @@ function parseVibe(txt, dg = emptyDigest()) {
   for (const line of String(txt).split('\n')) {
     if (!line.trim()) continue;
     let j;
-    try { j = JSON.parse(line); } catch { continue; }
+    try { j = JSON.parse(line); } catch { st.corrupt = (st.corrupt || 0) + 1; continue; }
     if (!j || typeof j !== 'object') continue;
     const user = vibeUserText(j);
     if (user !== null) {
@@ -1867,6 +1866,7 @@ function memoized(force = false) {
 export const __parseClaudeForTest = parseClaude;
 export const __parseCodexForTest = parseCodex;
 export const __parseVibeForTest = parseVibe;
+export const __normalizeVibeForTest = normalizeVibe;
 export const __sniffHarnessForTest = (file) => sniffHarness(file);
 export const __readOpencodeForTest = () => readOpencode();
 
@@ -2881,20 +2881,26 @@ async function normalizeCursor(file, out) {
 async function normalizeVibe(file, out) {
   const sessionDir = path.dirname(path.dirname(file));
   const root = path.dirname(sessionDir);
-  let times = null;
-  try { times = vibeChunkTimesIn(root, path.basename(sessionDir)); } catch { times = null; }
-  let last = null;
+  // vibeChunkTimesIn cannot throw (it catches its own fs errors).
+  const times = vibeChunkTimesIn(root, path.basename(sessionDir));
+  // Track lastKind/lastFinish exactly like parseVibe: a projection_delta or
+  // receipt trailing an in-flight tool_call must not read as waiting while the
+  // digest says running.
+  let lastKind = null;
+  let lastFinish = null;
   for await (const j of jsonLines(file)) {
-    last = j;
     const user = vibeUserText(j);
     if (user !== null) {
+      lastKind = 'user';
       const id = vibeUserMessageId(j);
-      const ms = id && times ? times.get(id) : null;
+      const ms = id ? times.get(id) : null;
       out.push({ role: 'user', ts: Number.isFinite(ms) ? ms : undefined, blocks: [textBlock('text', user)] });
       continue;
     }
     const res = vibeActionResult(j);
     if (!res) continue;
+    lastKind = 'result';
+    lastFinish = res.finish_reason || null;
     const blocks = [];
     for (const part of res.parts || []) {
       const text = vibePartText(part);
@@ -2904,11 +2910,7 @@ async function normalizeVibe(file, out) {
     }
     if (blocks.length) out.push({ role: 'assistant', blocks });
   }
-  if (last) {
-    const res = vibeActionResult(last);
-    const running = vibeUserText(last) !== null || (res && res.finish_reason === 'tool_call');
-    out.activity = running ? 'working' : 'waiting';
-  }
+  if (lastKind) out.activity = (lastKind === 'user' || lastFinish === 'tool_call') ? 'working' : 'waiting';
 }
 
 /** What a Vibe tool call shows: the command, path or pattern, else its input. */

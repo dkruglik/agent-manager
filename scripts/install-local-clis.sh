@@ -62,6 +62,25 @@ linux_x64() {
 skipped=''
 omitted=''
 
+# Shared tail of the binary installs: report the installed binary with its
+# version when `--version` runs, else just the binary name — an empty version
+# output must not print a bare "Installed vibe: " banner. A binary that is not
+# on PATH is recorded as unavailable, not an error.
+finish_install() { # $1 = cli id, $2 = binary name
+  if command -v "$2" >/dev/null 2>&1; then
+    ver=$("$2" --version 2>/dev/null | head -n 1 || true)
+    if [ -n "$ver" ]; then
+      echo "Installed $2: $ver"
+    else
+      echo "Installed $2"
+    fi
+    return 0
+  fi
+  echo "$1 did not install — Agent Manager will show it as unavailable" >&2
+  skipped="$skipped $1"
+  return 0
+}
+
 install_one() {
   cli=$1
   echo "Installing $cli ..."
@@ -96,39 +115,16 @@ install_one() {
       if [ "$am_rc" -ne 0 ]; then
         return "$am_rc"
       fi
-      binary=$(am_cli_binary "$cli")
-      if command -v "$binary" >/dev/null 2>&1; then
-        echo "Installed $binary: $($binary --version 2>/dev/null | head -n 1)"
-        return 0
-      fi
-      echo "$cli did not install — Agent Manager will show it as unavailable" >&2
-      skipped="$skipped $cli"
-      return 0
+      finish_install "$cli" "$(am_cli_binary "$cli")"
       ;;
     vibe)
-      am_rc=0
-      am_install_vibe || am_rc=$?
-      if [ "$am_rc" -ne 0 ]; then
-        return "$am_rc"
-      fi
-      if command -v vibe >/dev/null 2>&1; then
-        echo "Installed vibe: $(vibe --version 2>/dev/null | head -n 1)"
-        return 0
-      fi
-      echo "vibe did not install — Agent Manager will show it as unavailable" >&2
-      skipped="$skipped vibe"
-      return 0
+      am_install_vibe || return $?
+      finish_install vibe vibe
       ;;
     hermes)
       am_install_hermes
       am_link_hermes
-      if command -v hermes >/dev/null 2>&1; then
-        echo "Installed hermes: $(hermes --version 2>/dev/null | head -n 1)"
-        return 0
-      fi
-      echo "hermes did not install — Agent Manager will show it as unavailable" >&2
-      skipped="$skipped hermes"
-      return 0
+      finish_install hermes hermes
       ;;
   esac
 }

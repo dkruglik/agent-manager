@@ -46,7 +46,7 @@ export function cursorRepin({ owned, pinned, claimed }) {
   return owned.id;
 }
 
-const TAIL_BYTES = 4 * 1024 * 1024;
+export const TAIL_BYTES = 4 * 1024 * 1024;
 
 /**
  * The transcript whose newest turns hold `marker`, among those written since
@@ -81,7 +81,8 @@ export async function cursorTranscriptWithMarker({
   return hits.length === 1 ? hits[0] : null;
 }
 
-async function readTail(file, size) {
+// Shared with vibe-conversation.js: the last TAIL_BYTES of a transcript file.
+export async function readTail(file, size) {
   const fh = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
     const bytes = Math.min(size, TAIL_BYTES);

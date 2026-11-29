@@ -417,7 +417,10 @@ rsync_adapter() {
         --exclude 'worker.log' --exclude 'statsig-cache.json' \
         --exclude '/dot-cursor/worktrees/***' "$@" ;;
     vibe)
-      rsync_tree --exclude '/.env' --exclude '/.env.*' --exclude '*.lock' \
+      # Live session locks are <uuid>.lock.json: '*.lock' alone does not match
+      # them (rsync patterns match the name's end), so exclude '*.lock*' to
+      # keep locks local.
+      rsync_tree --exclude '/.env' --exclude '/.env.*' --exclude '*.lock*' \
         --exclude '*-wal' --exclude '*-shm' "$@" ;;
     home)
       # User dotfiles and skills only. Managed harnesses use their own adapters
@@ -1283,7 +1286,9 @@ mirror_filters() {
       printf '%s\n' '- *-wal' '- *-shm' '- *.lock' '- *.sock' '- *worker.log' '- *statsig-cache.json' \
         '- dot-cursor/worktrees/*' ;;
     vibe)
-      printf '%s\n' '- .env' '- .env.*' '- *.lock' '- *-wal' '- *-shm' ;;
+      # '*.lock*' also keeps the live <uuid>.lock.json session locks out of
+      # the mirror, like the rsync adapter above.
+      printf '%s\n' '- .env' '- .env.*' '- *.lock*' '- *-wal' '- *-shm' ;;
     antigravity)
       printf '%s\n' '- *-wal' '- *-shm' '- *.lock' '- antigravity-cli/bin/*' '- antigravity-cli/log/*' \
         '- antigravity-cli/crashes/*' '- antigravity-cli/updater/*' '- antigravity-cli/presence/*' ;;

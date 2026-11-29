@@ -32,6 +32,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { CLIS, cliById, STATE_DIR, WORKSPACES_DIR, LAUNCH_MODEL, LAUNCH_EFFORT, cliCatalog, agyCommand } from './config.js';
+import { vibeHome } from './vibe-conversation.js';
 import { ApiError } from './api-errors.js';
 import { scrapeClaudePicker, killGroup, CLAUDE_FAMILIES } from './claude-models.js';
 
@@ -227,7 +228,7 @@ const SOURCES = {
   antigravity: async () => ({ models: parseAgyModels(await runList(agyCommand('models'))), source: 'agy models' }),
   cursor: async () => ({ models: parseCursorModels(await runList('cursor-agent models')), source: 'cursor-agent models' }),
   vibe: async () => {
-    const file = path.join(process.env.VIBE_HOME || path.join(process.env.HOME || os.homedir(), '.vibe'), 'model_catalog_cache.json');
+    const file = path.join(vibeHome(), 'model_catalog_cache.json');
     return { models: parseVibeCatalog(JSON.parse(await fs.promises.readFile(file, 'utf8'))), source: '~/.vibe/model_catalog_cache.json' };
   },
   hermes: async () => {

@@ -559,9 +559,10 @@ try {
       if(!file&&!chat&&!vibe)throw new ApiError(409,'delegation-trace','A pinned existing native trace is required before delegation.');
       const name=String(source.name||source.id).replace(/[\x00-\x1f\x7f\[\]]/g,' ');
       const expectedText=shared ? `[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${payload}` : `[message from ${parent.name}:] ${payload}`;
+      const checkpoint=file ? traceCheckpoint(file) : {file:null};
       return {cli:target.cli,expectedText,
-        cursor:chat ? {...(file ? traceCheckpoint(file) : {file:null}),chat} : (!vibe ? traceCheckpoint(file) : undefined),
-        vibe:vibe ? {...(file ? traceCheckpoint(file) : {file:null}),session:vibe,chat:vibe} : undefined};
+        cursor:chat ? {...checkpoint,chat} : (!vibe ? checkpoint : undefined),
+        vibe:vibe ? {...checkpoint,session:vibe,chat:vibe} : undefined};
     },
     dispatch:async(job,payload)=>{
       const target=store.get(job.targetId),parent=store.get(job.parentId);

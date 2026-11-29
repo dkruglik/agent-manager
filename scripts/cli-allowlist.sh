@@ -213,11 +213,12 @@ am_install_cursor() {
   return 0
 }
 
-# Vibe CLI (`vibe`) ships as the `mistral-vibe` uv tool. Install the newest
-# release into a dedicated tool dir (/opt/vibe) and link the binary into the
-# bin dir, then verify it runs `--version`. Best-effort like cursor: a failed
-# install does not fail the build, and a missing binary is reported as
-# unavailable. Overrides: AM_VIBE_DEST, AM_CLI_BINDIR, AM_CLI_TMP.
+# Vibe CLI (`vibe`) ships as the `mistral-vibe` uv tool. Install the pinned
+# release (the one docs/trace-schemas/vibe.md documents, 3.1.5) into a
+# dedicated tool dir (/opt/vibe) and link the binary into the bin dir, then
+# verify it runs `--version`. Best-effort like cursor: a failed install does
+# not fail the build, and a missing binary is reported as unavailable.
+# Overrides: AM_VIBE_DEST, AM_CLI_BINDIR, AM_CLI_TMP.
 am_install_vibe() {
   dest=${AM_VIBE_DEST:-/opt/vibe}
   bindir=${AM_CLI_BINDIR:-/usr/local/bin}
@@ -226,7 +227,7 @@ am_install_vibe() {
   # Best-effort like cursor's failed lookup: uv itself failing (no network,
   # no matching release) leaves the binary absent and is reported as
   # unavailable, it does not fail the build.
-  if ! uv tool install --python 3.14 --tool-dir "$dest" mistral-vibe; then
+  if ! uv tool install --python 3.14 --tool-dir "$dest" 'mistral-vibe==3.1.5'; then
     echo "vibe install failed: uv tool install mistral-vibe (see uv output above)" >&2
     return 0
   fi

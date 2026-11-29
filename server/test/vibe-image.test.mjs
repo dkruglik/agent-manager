@@ -25,6 +25,14 @@ assert.match(dockerfile, /am_cli_install vibe 1/, 'the image installs vibe only 
 
 assert.match(dockerfile, /am_install_vibe/, 'the image uses the shared installer');
 
+// am_install_vibe shells out to `uv`, so the uv install must come first in the
+// Dockerfile — otherwise the vibe RUN fails "command not found", which is
+// best-effort, and the image ships without vibe.
+assert.ok(
+  dockerfile.indexOf('UV_INSTALL_DIR=/usr/local/bin') < dockerfile.indexOf('am_install_vibe'),
+  'the uv install RUN must precede the vibe RUN block',
+);
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-image-'));
 
 // uvMode: 'ok' installs a working vibe, 'noversion' installs one whose

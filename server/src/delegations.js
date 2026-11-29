@@ -135,33 +135,47 @@ export function traceCheckpoint(file) {
 // the newest one, and a match that then disappears fails closed.
 export const CURSOR_SCAN_BYTES=4*1024*1024;
 const FIND_MS=5000;
+// Read a consistent tail of an open fd: the last `max` bytes, cut at the first
+// newline when the window starts mid-line. Returns null when the file does not
+// end on a record boundary (or a short read), i.e. "not caught up".
+function readScanTail(fd,s,max){
+  const start=s.size>max?s.size-max:0,bytes=s.size-start,buf=Buffer.alloc(bytes);
+  if(bytes){const got=fs.readSync(fd,buf,0,bytes,start);if(got!==bytes)return null;}
+  const ends=bytes===0 || buf[bytes-1]===10;
+  if(!ends)return null;
+  let slice=buf;
+  if(start>0){
+    const prior=Buffer.alloc(1);fs.readSync(fd,prior,0,1,start-1);
+    if(prior[0]!==10){
+      const nl=buf.indexOf(10);
+      if(nl<0)return null;
+      slice=buf.subarray(nl+1);
+    }
+  }
+  return slice;
+}
+
+// Feed every complete record of a scan tail into fresh evidence, counting
+// unparseable lines instead of skipping them silently.
+function consumeScanTail(slice,fresh,expectedHash,cli){
+  const lines=slice.length?slice.toString('utf8').split('\n'):[];
+  for(let i=0;i<lines.length-1;i++){
+    if(!lines[i])continue;
+    let record;try{record=JSON.parse(lines[i]);}catch{fresh.corrupt=(fresh.corrupt||0)+1;continue;}
+    if(record && typeof record==='object')consumeEvidence(fresh,record,expectedHash,cli);
+  }
+}
+
 function scanCursor(job) {
   const c=job.cursor,max=job.scanBytes||CURSOR_SCAN_BYTES;
   const fd=fs.openSync(c.file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try {
     const s=fs.fstatSync(fd);
     if(!s.isFile())throw fail('delegation-trace-changed','Native trace changed.');
-    const start=s.size>max?s.size-max:0,bytes=s.size-start,buf=Buffer.alloc(bytes);
-    if(bytes)fs.readSync(fd,buf,0,bytes,start);
-    const ends=bytes===0 || buf[bytes-1]===10;
-    if(!ends){job.evidence.caughtUp=false;return;}
-    let slice=buf;
-    if(start>0){
-      const prior=Buffer.alloc(1);fs.readSync(fd,prior,0,1,start-1);
-      if(prior[0]!==10){
-        const nl=buf.indexOf(10);
-        if(nl<0){job.evidence.caughtUp=false;return;}
-        slice=buf.subarray(nl+1);
-      }
-    }
+    const slice=readScanTail(fd,s,max);
+    if(slice===null){job.evidence.caughtUp=false;return;}
     const fresh={};
-    const lines=slice.length?slice.toString('utf8').split('\n'):[];
-    for(let i=0;i<lines.length-1;i++){
-      if(!lines[i])continue;
-      let record;try{record=JSON.parse(lines[i]);}catch{continue;}
-      if(!record || typeof record!=='object')continue;
-      consumeEvidence(fresh,record,job.expectedHash,'cursor');
-    }
+    consumeScanTail(slice,fresh,job.expectedHash,'cursor');
     fresh.caughtUp=true;
     if(job.evidence?.matched && !job.evidence.outcome && !fresh.matched && !fresh.outcome){
       fresh.outcome='uncertain';fresh.reason='trace-rewritten';
@@ -181,32 +195,22 @@ function scanVibe(job) {
   const newest=vibeNewestJournal(v.session);
   const file=newest||v.file;
   if(!file)return;
-  if(file!==v.file){v.file=file;v.offset=0;v.dev=undefined;v.ino=undefined;}
+  const rotated=file!==v.file;
+  if(rotated){v.file=file;v.offset=0;v.dev=undefined;v.ino=undefined;}
   const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try {
     const s=fs.fstatSync(fd);
     if(!s.isFile())throw fail('delegation-trace-changed','Native trace changed.');
     if(v.dev!==undefined && (s.dev!==v.dev || s.ino!==v.ino))throw fail('delegation-trace-changed','Native trace changed.');
-    const start=s.size>max?s.size-max:0,bytes=s.size-start,buf=Buffer.alloc(bytes);
-    if(bytes){const got=fs.readSync(fd,buf,0,bytes,start);if(got!==bytes){job.evidence.caughtUp=false;return;}}
-    const ends=bytes===0 || buf[bytes-1]===10;
-    if(!ends){job.evidence.caughtUp=false;return;}
-    let slice=buf;
-    if(start>0){
-      const prior=Buffer.alloc(1);fs.readSync(fd,prior,0,1,start-1);
-      if(prior[0]!==10){
-        const nl=buf.indexOf(10);
-        if(nl<0){job.evidence.caughtUp=false;return;}
-        slice=buf.subarray(nl+1);
-      }
-    }
+    const slice=readScanTail(fd,s,max);
+    if(slice===null){job.evidence.caughtUp=false;return;}
     const fresh={};
-    const lines=slice.length?slice.toString('utf8').split('\n'):[];
-    for(let i=0;i<lines.length-1;i++){
-      if(!lines[i])continue;
-      let record;try{record=JSON.parse(lines[i]);}catch{continue;}
-      if(record && typeof record==='object')consumeEvidence(fresh,record,job.expectedHash,'vibe');
+    // On rotation the matched prompt lives in the superseded file: carry the
+    // match (and accumulated answer) so rotation is not read as a rewrite.
+    if(rotated && job.evidence?.matched){
+      for(const k of ['matched','turnId','recentTurn','answer','blocked'])if(job.evidence[k]!==undefined)fresh[k]=job.evidence[k];
     }
+    consumeScanTail(slice,fresh,job.expectedHash,'vibe');
     fresh.caughtUp=true;
     if(job.evidence?.matched && !job.evidence.outcome && !fresh.matched && !fresh.outcome){
       fresh.outcome='uncertain';fresh.reason='trace-rewritten';
@@ -237,6 +241,7 @@ export class Delegations {
     Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn});
     this.lastFind=new Map();
     this.jobs=new Map();this.written=new Map();this.busy=false;this.creating=new Map();
+    this.scanLogged=new Set(); // job id + error code -> already logged
     fs.mkdirSync(dir,{recursive:true,mode:0o700});
     for(const name of fs.readdirSync(dir).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
       const j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));
@@ -327,14 +332,14 @@ export class Delegations {
               else if(await moved()){chatChanged();this.save(j);}
               else continue;
             }
-            if(!j.evidence.outcome)try {await this.scan(j);}catch {j.evidence.outcome='uncertain';j.evidence.reason='trace-unavailable-or-changed';}
+            if(!j.evidence.outcome)try {await this.scan(j);}catch(e){this.scanFailed(j,e);}
             // The pane may be on a chat AM cannot see (cursor-agent's fds are not
             // readable): look for the turn's own marker elsewhere until it matches.
             if(c && !j.evidence.outcome && !j.evidence.matched && !terminal.has(j.state) && this.dueFind(j.id)){
               let hit=null;try{hit=await this.findTurn(j);}catch{}
               if(hit?.file && hit.file!==c.file && !terminal.has(j.state)){
                 Object.assign(c,{file:hit.file,chat:hit.chat||c.chat});
-                try {await this.scan(j);}catch {j.evidence.outcome='uncertain';j.evidence.reason='trace-unavailable-or-changed';}
+                try {await this.scan(j);}catch(e){this.scanFailed(j,e);}
               }
             }
             // Scan first: a turn that ended in the old chat still counts as completed.
@@ -373,6 +378,19 @@ export class Delegations {
         }catch { /* Identity or storage unavailable: fail closed; next tick rechecks. */ }
       }
     }finally{this.busy=false;}
+  }
+  // A scan throw keeps its error code in the persisted reason and logs once
+  // per job+code, so a recurring failure is visible instead of collapsing into
+  // an anonymous constant.
+  scanFailed(j,e){
+    const code=(e&&e.code)||'UNKNOWN';
+    j.evidence.outcome='uncertain';
+    j.evidence.reason='trace-unavailable-or-changed:'+code;
+    const key=j.id+':'+code;
+    if(!this.scanLogged.has(key)){
+      this.scanLogged.add(key);
+      console.warn(`[delegations] scan of ${j.cli} job ${j.id} failed (${code}): ${e&&e.message?e.message:e}`);
+    }
   }
   start() {const t=setInterval(()=>this.tick().catch(()=>{}),5000);t.unref();return ()=>clearInterval(t);}
 }

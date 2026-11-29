@@ -121,6 +121,22 @@ check('harness label', tv.harnessLabel, 'Vibe CLI');
 
 check('last record is a tool_call step, so working', tv.activity, 'working');
 
+console.log('\nactivity tracking (normalizeVibe)');
+
+const u = (text) => ({ type: 'core_input', payload: { input: { type: 'user_message', content: [{ type: 'text', text }] } } });
+const r = (finish_reason) => ({ type: 'action_result', payload: { result: { result: { finish_reason, parts: [{ content: [{ type: 'text', text: 'working' }] }] } } } });
+const actFile = path.join(unified, ID, 'journal', '0000000000000002.jsonl');
+
+fs.writeFileSync(actFile, [JSON.stringify(u('again')), JSON.stringify(r('tool_call')), JSON.stringify({ type: 'projection_delta', payload: {} }), ''].join('\n'));
+const actOut = [];
+await traces.__normalizeVibeForTest(actFile, actOut);
+check('a trailing projection_delta after an in-flight tool_call is still working', actOut.activity, 'working');
+
+fs.writeFileSync(actFile, [JSON.stringify(u('again')), JSON.stringify(r('stop')), JSON.stringify({ type: 'receipt_succeeded', payload: {} }), ''].join('\n'));
+const actOut2 = [];
+await traces.__normalizeVibeForTest(actFile, actOut2);
+check('a trailing receipt after a stop is waiting', actOut2.activity, 'waiting');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 
 process.exit(fail ? 1 : 0);

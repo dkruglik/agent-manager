@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { execSync, execFile } from 'node:child_process';
 import { secretValues } from './secret-values.js';
 import { normalizeAgentPermissions, claudeSettingsJson } from './agent-permissions.js';
+import { vibeHome } from './vibe-conversation.js';
 
 export const PORT = parseInt(process.env.PORT || '7860', 10);
 export function resolveBindHost(env = process.env) {
@@ -551,7 +552,7 @@ function isConfigured(id) {
       // MISTRAL_API_KEY in the environment, or a ~/.vibe/.env holding it. The
       // file is never read — only its presence — so its contents stay secret.
       return hasEnv('MISTRAL_API_KEY')
-        || fileOk(path.join(env.VIBE_HOME || path.join(home, '.vibe'), '.env'));
+        || fileOk(path.join(vibeHome(env), '.env'));
     case 'antigravity':
       // Only the key is detected. A Google sign-in made inside the pane is not
       // (its credential location is unconfirmed), so it may still show "set up".

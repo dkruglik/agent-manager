@@ -106,6 +106,9 @@ target a Vibe pane, like the Cursor child; Vibe is never a parent.
 
 ## Not done yet
 
+- **Web UI parity.** No `logos/vibe.png` in the web app, no `vibe` entry in
+  `INVERT_DARK` (`web/src/components/Logo.tsx`), so vibe panes request
+  `/logos/vibe.png` and fall back to `shell.png` (plan it-8, still pending).
 - **Screen-based input-required.** No captured Vibe screens exist yet, so the
   entry has no `promptDetector`/`confirmSubmit` and no native screen poll;
   automatic input to a booting pane is skipped (the sender says so) instead of

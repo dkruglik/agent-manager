@@ -173,14 +173,6 @@ RUN (m=/tmp/agy-manifest.json \
 RUN . /opt/agent-manager/cli-allowlist.sh \
     && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \
     && if am_cli_install cursor 1; then am_install_cursor; fi
-# Vibe CLI (`vibe`) installs as a uv tool (am_install_vibe in
-# scripts/cli-allowlist.sh). A uv lookup or download failure is best-effort
-# like cursor's; a package that installs but does not link or run `--version`
-# fails the build. The result sits in the root-owned /opt; entrypoint.sh puts
-# a wrapper for it ahead of any hand install in the durable HOME.
-RUN . /opt/agent-manager/cli-allowlist.sh \
-    && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \
-    && if am_cli_install vibe 1; then am_install_vibe; fi
 # ccusage powers the Usage page (token/cost aggregation across agents). Its
 # platform binary ships without an execute bit and the package tries to chmod
 # itself on first run — which fails with EPERM at runtime as the non-root user.
@@ -192,6 +184,17 @@ RUN npm install -g ccusage \
 # their lockfiles on local disk. Installed to /usr/local/bin (on PATH for all).
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
       || echo "uv install failed"
+# Vibe CLI (`vibe`) installs as a uv tool (am_install_vibe in
+# scripts/cli-allowlist.sh), so it must run AFTER the uv install above: uv
+# landing later made `uv tool install` a best-effort "command not found" and
+# the image silently shipped without vibe. A uv lookup or download failure is
+# best-effort like cursor's; a package that installs but does not link or run
+# `--version` fails the build. The result sits in the root-owned /opt;
+# entrypoint.sh puts a wrapper for it ahead of any hand install in the durable
+# HOME.
+RUN . /opt/agent-manager/cli-allowlist.sh \
+    && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \
+    && if am_cli_install vibe 1; then am_install_vibe; fi
 # hf: the Hugging Face CLI (auth, hub up/downloads). Installed as a uv tool into
 # a world-readable dir with its shim on the global PATH; picks up an HF_TOKEN
 # Space secret automatically.

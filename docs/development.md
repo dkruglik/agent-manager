@@ -200,6 +200,7 @@ its state handling in `scripts/agent-state.sh` (`GEMINI_CLI_HOME`,
 | `GEMINI_API_KEY` | — | Antigravity CLI, and Gemini CLI (deprecated) (Space secret) |
 | `AI_GATEWAY_API_KEY` | — | fx (Space secret) |
 | `CURSOR_API_KEY` | — | Cursor CLI (Space secret); a sign-in made in the pane also works |
+| `MISTRAL_API_KEY` | — | Vibe CLI (`mistral-vibe`); a `~/.vibe/.env` holding it also counts as configured (Space secret) |
 | `HF_TOKEN` | — | Hub operations and mounted-bucket discovery; access requirements depend on the operation |
 | `SLACK_BOT_TOKEN` | — | Slack bot token (`xoxb-…`) for [messengers](messengers.md) (secret) |
 | `SLACK_APP_TOKEN` | — | Slack app-level token (`xapp-…`, `connections:write`) for Socket Mode (secret) |

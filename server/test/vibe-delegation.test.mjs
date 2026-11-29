@@ -126,3 +126,23 @@ test('scanEvidence resolves the newest journal after rotation', () => {
   assert.equal(job.evidence.answer, 'rotated answer');
   assert.ok(job.vibe.file.endsWith('0000000000000002.jsonl'));
 });
+
+test('scanEvidence carries a match across rotation instead of trace-rewritten', () => {
+  const dir = path.join(process.env.HOME, '.vibe', 'logs', 'session', 'unified', ID, 'journal');
+  const prompt = 'carry me [AM delegation 123e4567-e89b-12d3-a456-426614174000]';
+  const oldFile = path.join(dir, '0000000000000003.jsonl');
+  const newFile = path.join(dir, '0000000000000004.jsonl');
+  // The matched prompt is scanned from the old journal first.
+  fs.writeFileSync(oldFile, [JSON.stringify(user(prompt)), ''].join('\n'));
+  const job = { cli: 'vibe', expectedHash: hash(inputText(prompt, 'vibe')), evidence: {}, vibe: { session: ID, file: oldFile, chat: ID } };
+  scanEvidence(job);
+  assert.equal(job.evidence.matched, true);
+  assert.equal(job.evidence.outcome, undefined);
+  // Rotation: the new journal holds only the final answer, not the prompt.
+  fs.writeFileSync(newFile, [JSON.stringify(result('stop', [textPart('after rotation')])), ''].join('\n'));
+  scanEvidence(job);
+  assert.equal(job.evidence.matched, true, 'the match survives rotation');
+  assert.equal(job.evidence.outcome, 'completed');
+  assert.equal(job.evidence.answer, 'after rotation');
+  assert.ok(job.vibe.file.endsWith('0000000000000004.jsonl'));
+});

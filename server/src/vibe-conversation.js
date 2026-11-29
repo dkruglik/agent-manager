@@ -3,12 +3,18 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { isDescendantOf } from './proc-util.js';
+import { readTail } from './cursor-conversation.js';
+
+export { isDescendantOf };
+
 // Vibe CLI (mistral-vibe) keeps every session under
 // ~/.vibe/logs/session/unified/<uuid>/ : meta.json, journal/*.jsonl (the
 // append-only recovery journal) and chunks/*.json (the public transcript
 // entries, each with createdAt). While a session runs it holds
-// ~/.vibe/logs/session/active/<uuid>.lock.json with {process_id, session_id},
-// which is what names the pane's session exactly — the analog of Cursor's
+// ~/.vibe/logs/session/active/<uuid>.lock.json with {process_id, session_id,
+// acquired_at} (shape observed in docs/trace-schemas/vibe.md), which is what
+// names the pane's session exactly — the analog of Cursor's
 // open store.db fd, without needing /proc/<pid>/fd.
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -35,20 +41,16 @@ function vibeJournalFilesIn(root, id) {
       .sort()
       .map((f) => path.join(dir, f));
   } catch (e) {
-    // Once per path, like vibeFsError: an unreadable root must not look like
-    // "no sessions yet" without a trace.
-    const code = e && e.code ? e.code : 'UNKNOWN';
-    if (!vibeLogged.has(`${code}:${dir}`)) {
-      vibeLogged.add(`${code}:${dir}`);
-      console.warn(`[vibe] ${code} on ${dir}: ${e && e.message ? e.message : ''}`);
-    }
+    // An unreadable journal dir must not look like "no sessions yet" without a trace.
+    vibeFsError(e, dir, id);
     return [];
   }
 }
 
-/** The session's newest journal file — the delegation trace. Names are
- *  zero-padded sequence numbers, so lexical last == newest; mtime breaks any
- *  tie defensively. */
+/** The session's newest journal file — the delegation trace. mtime decides
+ *  (rotation flush ordering is not guaranteed); a tie goes to the lexically
+ *  later name, and the lexical last is only the fallback when no stat
+ *  succeeded. */
 export function vibeNewestJournal(id, env = process.env) {
   const files = vibeJournalFiles(id, env);
   if (!files.length) return null;
@@ -99,31 +101,7 @@ export async function vibeTranscriptPath(id, env = process.env) {
 }
 
 // ---------- pin: which session a pane's process holds ----------
-
-// ppid of a pid from /proc/<pid>/stat; the comm field may contain spaces and
-// parens, so parse after the LAST ')'.
-function procPpid(pid, procRoot) {
-  try {
-    const stat = fs.readFileSync(`${procRoot}/${pid}/stat`, 'utf8');
-    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    const ppid = Number(rest[1]);
-    return Number.isInteger(ppid) && ppid > 0 ? ppid : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Is `pid` the root itself or one of its descendants? (walk up, capped) */
-export function isDescendantOf(pid, rootPid, procRoot = '/proc') {
-  let cur = pid;
-  for (let i = 0; i < 64 && Number.isInteger(cur) && cur > 1; i++) {
-    if (cur === rootPid) return true;
-    const ppid = procPpid(cur, procRoot);
-    if (ppid === null) return false;
-    cur = ppid;
-  }
-  return false;
-}
+// (procPpid / isDescendantOf live in proc-util.js, shared with runner.js)
 
 /**
  * The one session whose active lock names a process in the pane's process
@@ -134,7 +112,12 @@ export function isDescendantOf(pid, rootPid, procRoot = '/proc') {
 export function vibeSessionForPid(rootPid, { activeDir = vibeActiveDir(), procRoot = '/proc' } = {}) {
   if (!Number.isInteger(rootPid) || rootPid <= 1) return null;
   let names;
-  try { names = fs.readdirSync(activeDir); } catch { return null; }
+  try { names = fs.readdirSync(activeDir); } catch (e) {
+    // An unreadable active dir fails closed (null) but must leave evidence —
+    // otherwise the pin watcher no-ops forever with zero trace.
+    vibeFsError(e, activeDir, 'pin');
+    return null;
+  }
   const ids = new Set();
   for (const name of names) {
     if (!name.endsWith('.lock.json')) continue;
@@ -158,8 +141,6 @@ export function vibeRepin({ owned, pinned, claimed }) {
 
 // ---------- delegation marker search ----------
 
-const TAIL_BYTES = 4 * 1024 * 1024;
-
 /**
  * The journal whose newest records hold `marker`, among sessions written since
  * `since` (ms), or null. A delegated message ends with its unique
@@ -172,7 +153,12 @@ export async function vibeTranscriptWithMarker({
 }) {
   if (typeof marker !== 'string' || !marker) return null;
   let sessionIds;
-  try { sessionIds = await fsp.readdir(root); } catch { return null; }
+  try { sessionIds = await fsp.readdir(root); } catch (e) {
+    // Without this the search silently never ran and a delegation sits
+    // waiting until expiry with no evidence why.
+    vibeFsError(e, root, 'marker-search');
+    return null;
+  }
   const hits = [];
   for (const id of sessionIds) {
     if (!UUID_RE.test(id)) continue;
@@ -182,21 +168,11 @@ export async function vibeTranscriptWithMarker({
         const st = await fsp.stat(file);
         if (!st.isFile() || st.mtimeMs < since) continue;
         if ((await readTail(file, st.size)).includes(marker)) hits.push({ file, session: id });
-      } catch { /* gone or unreadable: not a candidate */ }
+      } catch (e) { vibeFsError(e, file, id); /* gone or unreadable: not a candidate */ }
       if (hits.length > 1) return null;
     }
   }
   return hits.length === 1 ? hits[0] : null;
-}
-
-async function readTail(file, size) {
-  const fh = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  try {
-    const bytes = Math.min(size, TAIL_BYTES);
-    const buf = Buffer.alloc(bytes);
-    await fh.read(buf, 0, bytes, size - bytes);
-    return buf.toString('utf8');
-  } finally { await fh.close(); }
 }
 
 // ---------- journal record shapes (shared by the reader and delegations) ----------

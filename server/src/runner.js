@@ -12,6 +12,7 @@ import { remoteState, setPaused } from './remote.js';
 import { fxSessionForPid } from './fx-process.js';
 import { cursorChatForPid, cursorRepin } from './cursor-conversation.js';
 import { vibeSessionForPid, vibeRepin, vibeSessionDir } from './vibe-conversation.js';
+import { procIdentity } from './proc-util.js';
 import { cliById, cliVersion, isRemote, launchFlags, INTERNAL_HOST, PORT, STATE_DIR, WORKSPACES_DIR } from './config.js';
 import { update, list } from './sessions.js';
 import { captureOpencodeSession, opencodeSessionExists, opencodeSessionInfo, readTrace,
@@ -1296,7 +1297,10 @@ const breadcrumbCapturing = new Map(); // session id -> pending exact-event poll
 const BREADCRUMB_MS = 250;
 const BREADCRUMB_RETRY_MS = 500;
 const BREADCRUMB_RETRIES = 20;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Case-insensitive like vibe-conversation's UUID_RE: a vibe lock's session_id
+// pins the pane in whatever case the CLI wrote, and commandFor must accept the
+// same ids or a mixed-case pin would silently not resume on restart.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONVERSATION_ID = { claude: UUID, codex: UUID, opencode: /^ses_[A-Za-z0-9_-]+$/ };
 
 // Read AND remove the pane's breadcrumb — consumed on read, so a stale crumb
@@ -1329,19 +1333,9 @@ export function paneRootPid(sessionId) {
   return Number.isInteger(pid) && pid > 1 ? pid : null;
 }
 
-// comm in /proc/<pid>/stat may itself contain spaces and parens, so split after
-// the LAST ') '. Tests inject readStat; production reads the live process tree.
-function procIdentity(pid, readStat) {
-  let stat;
-  try { stat = readStat(pid); } catch { return null; }
-  const close = stat.lastIndexOf(') ');
-  const open = stat.indexOf('(');
-  if (open < 0 || close < open) return null;
-  const tail = stat.slice(close + 2).split(' ');
-  const ppid = parseInt(tail[1], 10); // state ppid …
-  return Number.isInteger(ppid) ? { comm: stat.slice(open + 1, close), ppid } : null;
-}
-
+// procIdentity lives in proc-util.js (shared with vibe-conversation.js): comm in
+// /proc/<pid>/stat may contain spaces and parens, so parse after the LAST ')'.
+// Tests inject readStat; production reads the live process tree.
 export function pidIsPaneRootOrDirectChild(pid, root,
   readStat = (p) => fs.readFileSync(`/proc/${p}/stat`, 'utf8')) {
   if (!Number.isInteger(pid) || !Number.isInteger(root) || pid <= 1 || root <= 1) return false;
@@ -1998,7 +1992,7 @@ export function refreshCursorPin(sessionId) {
   const session = list().find((s) => s.id === sessionId);
   if (!session || session.cli !== 'cursor' || !isRunning(sessionId)) return session?.sessionUuid;
   try { return cursorPinCheck(session); } catch (e) {
-    console.warn(`[cursor] pin refresh failed for ${sessionId}: ${e?.message || e}`);
+    pinWarnOnce(sessionId, `[cursor] pin refresh failed for ${sessionId}: ${e?.message || e}`);
     return session.sessionUuid;
   }
 }
@@ -2018,23 +2012,38 @@ export function adoptCursorChat(sessionId, chat) {
   return true;
 }
 
-function scheduleCursorCapture(session) {
-  const prev = cursorCapturing.get(session.id);
+// Pin-check failures warn once per session per distinct message: the tick runs
+// every REPIN_MS, and a permanent failure must not log forever.
+const pinWarnLast = new Map(); // session id -> last warned message
+function pinWarnOnce(sessionId, message) {
+  if (pinWarnLast.get(sessionId) === message) return;
+  pinWarnLast.set(sessionId, message);
+  console.warn(message);
+}
+
+// One shared scheduler for the cursor/vibe pin capture: poll `check` every
+// REPIN_MS until the session stops.
+function schedulePinCapture(session, capturing, check, label) {
+  const prev = capturing.get(session.id);
   if (prev) clearTimeout(prev);
 
   const tick = () => {
-    if (!isRunning(session.id)) { cursorCapturing.delete(session.id); return; }
-    try { cursorPinCheck(session); } catch (e) {
-      console.warn(`[cursor] pin check failed for ${session.id}: ${e?.message || e}`);
+    if (!isRunning(session.id)) { capturing.delete(session.id); return; }
+    try { check(session); } catch (e) {
+      pinWarnOnce(session.id, `[${label}] pin check failed for ${session.id}: ${e?.message || e}`);
     }
     const t = setTimeout(tick, REPIN_MS);
     if (t.unref) t.unref();
-    cursorCapturing.set(session.id, t);
+    capturing.set(session.id, t);
   };
 
   const t0 = setTimeout(tick, 3000);
   if (t0.unref) t0.unref();
-  cursorCapturing.set(session.id, t0);
+  capturing.set(session.id, t0);
+}
+
+function scheduleCursorCapture(session) {
+  schedulePinCapture(session, cursorCapturing, cursorPinCheck, 'cursor');
 }
 
 const vibeCapturing = new Map();
@@ -2059,7 +2068,7 @@ export function refreshVibePin(sessionId) {
   const session = list().find((s) => s.id === sessionId);
   if (!session || session.cli !== 'vibe' || !isRunning(sessionId)) return session?.sessionUuid;
   try { return vibePinCheck(session); } catch (e) {
-    console.warn(`[vibe] pin refresh failed for ${sessionId}: ${e?.message || e}`);
+    pinWarnOnce(sessionId, `[vibe] pin refresh failed for ${sessionId}: ${e?.message || e}`);
     return session.sessionUuid;
   }
 }
@@ -2079,22 +2088,7 @@ export function adoptVibeSession(sessionId, sid) {
 }
 
 function scheduleVibeCapture(session) {
-  const prev = vibeCapturing.get(session.id);
-  if (prev) clearTimeout(prev);
-
-  const tick = () => {
-    if (!isRunning(session.id)) { vibeCapturing.delete(session.id); return; }
-    try { vibePinCheck(session); } catch (e) {
-      console.warn(`[vibe] pin check failed for ${session.id}: ${e?.message || e}`);
-    }
-    const t = setTimeout(tick, REPIN_MS);
-    if (t.unref) t.unref();
-    vibeCapturing.set(session.id, t);
-  };
-
-  const t0 = setTimeout(tick, 3000);
-  if (t0.unref) t0.unref();
-  vibeCapturing.set(session.id, t0);
+  schedulePinCapture(session, vibeCapturing, vibePinCheck, 'vibe');
 }
 
 const fxCapturing = new Map();
