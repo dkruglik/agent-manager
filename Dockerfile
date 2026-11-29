@@ -192,9 +192,16 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/b
 # `--version` fails the build. The result sits in the root-owned /opt;
 # entrypoint.sh puts a wrapper for it ahead of any hand install in the durable
 # HOME.
+# AM_VIBE_PYTHON_DIR=/opt/uv-python: mistral-vibe needs >=3.12 and bookworm
+# ships 3.11, so uv downloads a managed CPython — as root into
+# /root/.local/share/uv, which the runtime user node cannot read (/root is
+# 0700). /opt/vibe/bin/python would point there and vibe would fail in every
+# pane as node while passing the build's root check. am_install_vibe points
+# uv's python dir at /opt/uv-python, chmods it world-readable, and runs the
+# --version check as node so that class of break fails the build.
 RUN . /opt/agent-manager/cli-allowlist.sh \
     && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \
-    && if am_cli_install vibe 1; then am_install_vibe; fi
+    && if am_cli_install vibe 1; then AM_VIBE_PYTHON_DIR=/opt/uv-python am_install_vibe; fi
 # hf: the Hugging Face CLI (auth, hub up/downloads). Installed as a uv tool into
 # a world-readable dir with its shim on the global PATH; picks up an HF_TOKEN
 # Space secret automatically.

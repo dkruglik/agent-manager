@@ -221,22 +221,52 @@ am_install_cursor() {
 # unavailable. The tool dir and bin dir are uv ENV VARS, like the Dockerfile's
 # hf block: `uv tool install` has no --tool-dir flag, and passing one made the
 # install fail "unexpected argument" while the build stayed green.
-# Overrides: AM_VIBE_DEST, AM_CLI_BINDIR, AM_CLI_TMP.
+# mistral-vibe needs Python >=3.12 and bookworm ships 3.11, so uv downloads a
+# managed CPython. Without AM_VIBE_PYTHON_DIR that lands in the installer's
+# own ~/.local/share/uv/python — /root/.local/share/uv/python when the image
+# builds as root — and /opt/vibe/bin/python points into a directory the
+# runtime user node cannot read (/root is 0700): vibe passes the build's
+# --version check as root and fails in every pane as node. The Dockerfile
+# therefore sets AM_VIBE_PYTHON_DIR=/opt/uv-python; local installs leave it
+# unset and keep uv's per-user default, which the same user can read.
+# Overrides: AM_VIBE_DEST, AM_VIBE_PYTHON_DIR, AM_CLI_BINDIR, AM_CLI_TMP.
 am_install_vibe() {
   dest=${AM_VIBE_DEST:-/opt/vibe}
   bindir=${AM_CLI_BINDIR:-/usr/local/bin}
   tmp=${AM_CLI_TMP:-${TMPDIR:-/tmp}}
+  py=${AM_VIBE_PYTHON_DIR:-}
   mkdir -p "$tmp" "$bindir"
+  if [ -n "$py" ]; then
+    mkdir -p "$py"
+  fi
   # Best-effort like cursor's failed lookup: uv itself failing (no network,
   # no matching release) leaves the binary absent and is reported as
   # unavailable, it does not fail the build.
-  if ! UV_TOOL_DIR="$dest" UV_TOOL_BIN_DIR="$bindir" uv tool install --python 3.14 'mistral-vibe==3.1.5'; then
+  if [ -n "$py" ]; then
+    if ! UV_PYTHON_INSTALL_DIR="$py" UV_TOOL_DIR="$dest" UV_TOOL_BIN_DIR="$bindir" uv tool install --python 3.14 'mistral-vibe==3.1.5'; then
+      echo "vibe install failed: uv tool install mistral-vibe (see uv output above)" >&2
+      return 0
+    fi
+  elif ! UV_TOOL_DIR="$dest" UV_TOOL_BIN_DIR="$bindir" uv tool install --python 3.14 'mistral-vibe==3.1.5'; then
     echo "vibe install failed: uv tool install mistral-vibe (see uv output above)" >&2
     return 0
   fi
+  # The image runs everything as node: the tool venv and the managed
+  # interpreter it points at must be world-readable.
+  chmod -R a+rX "$dest"
+  if [ -n "$py" ]; then
+    chmod -R a+rX "$py"
+  fi
   # But a package that installed and does not link or run --version fails
-  # the build, exactly like cursor's tarball check.
-  if ! "$bindir/vibe" --version; then
+  # the build, exactly like cursor's tarball check. As root, run that check
+  # as node, the runtime user: a vibe whose interpreter sits in unreadable
+  # /root passes as root and fails in every pane as node.
+  if [ "$(id -u)" = 0 ] && command -v su >/dev/null 2>&1 && id node >/dev/null 2>&1; then
+    if ! su -s /bin/sh node -c "'$bindir/vibe' --version"; then
+      echo "ERROR: vibe installed into $dest but did not run as node; failing the build" >&2
+      return 1
+    fi
+  elif ! "$bindir/vibe" --version; then
     echo "ERROR: vibe installed into $dest but did not link or run; failing the build" >&2
     return 1
   fi
