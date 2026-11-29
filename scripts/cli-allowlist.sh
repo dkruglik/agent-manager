@@ -215,9 +215,12 @@ am_install_cursor() {
 
 # Vibe CLI (`vibe`) ships as the `mistral-vibe` uv tool. Install the pinned
 # release (the one docs/trace-schemas/vibe.md documents, 3.1.5) into a
-# dedicated tool dir (/opt/vibe) and link the binary into the bin dir, then
-# verify it runs `--version`. Best-effort like cursor: a failed install does
-# not fail the build, and a missing binary is reported as unavailable.
+# dedicated tool dir (/opt/vibe), with uv linking the executable into the bin
+# dir, then verify it runs `--version`. Best-effort like cursor: a failed
+# install does not fail the build, and a missing binary is reported as
+# unavailable. The tool dir and bin dir are uv ENV VARS, like the Dockerfile's
+# hf block: `uv tool install` has no --tool-dir flag, and passing one made the
+# install fail "unexpected argument" while the build stayed green.
 # Overrides: AM_VIBE_DEST, AM_CLI_BINDIR, AM_CLI_TMP.
 am_install_vibe() {
   dest=${AM_VIBE_DEST:-/opt/vibe}
@@ -227,14 +230,13 @@ am_install_vibe() {
   # Best-effort like cursor's failed lookup: uv itself failing (no network,
   # no matching release) leaves the binary absent and is reported as
   # unavailable, it does not fail the build.
-  if ! uv tool install --python 3.14 --tool-dir "$dest" 'mistral-vibe==3.1.5'; then
+  if ! UV_TOOL_DIR="$dest" UV_TOOL_BIN_DIR="$bindir" uv tool install --python 3.14 'mistral-vibe==3.1.5'; then
     echo "vibe install failed: uv tool install mistral-vibe (see uv output above)" >&2
     return 0
   fi
-  # But a package that installed and does not unpack, link or run --version
-  # fails the build, exactly like cursor's tarball check.
-  if ! ln -sf "$dest/bin/vibe" "$bindir/vibe" \
-    || ! "$bindir/vibe" --version; then
+  # But a package that installed and does not link or run --version fails
+  # the build, exactly like cursor's tarball check.
+  if ! "$bindir/vibe" --version; then
     echo "ERROR: vibe installed into $dest but did not link or run; failing the build" >&2
     return 1
   fi

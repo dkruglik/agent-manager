@@ -44,13 +44,18 @@ const runInstall = (name, uvMode) => {
   const bindir = path.join(root, 'bin');
   fs.mkdirSync(stubs, { recursive: true });
   fs.mkdirSync(bindir, { recursive: true });
+  // The stub mirrors real uv: the tool dir and bin dir arrive as ENV VARS
+  // (uv tool install has no --tool-dir flag — passing it once made the
+  // install fail "unexpected argument" while the build stayed green), and
+  // uv itself links the executable into UV_TOOL_BIN_DIR.
   const uv = ['#!/bin/sh', 'case "$*" in',
     `*"tool install"*)`,
-    uvMode === 'fail' ? '  echo "uv: no solution" >&2; exit 1' : '  d=""; prev=""; for a in "$@"; do [ "$prev" = --tool-dir ] && d="$a"; prev="$a"; done',
-    '  mkdir -p "$d/bin"',
+    uvMode === 'fail' ? '  echo "uv: no solution" >&2; exit 1' : '  for a in "$@"; do if [ "$a" = "--tool-dir" ]; then echo "uv: unexpected argument --tool-dir" >&2; exit 9; fi; done',
+    '  d=${UV_TOOL_DIR:?stub: no UV_TOOL_DIR} b=${UV_TOOL_BIN_DIR:?stub: no UV_TOOL_BIN_DIR}',
+    '  mkdir -p "$d/bin" "$b"',
     uvMode === 'ok'
-      ? '  printf \'#!/bin/sh\\necho "vibe 9.9.9"\\n\' > "$d/bin/vibe"; chmod 0755 "$d/bin/vibe"'
-      : '  printf \'#!/bin/sh\\nexit 3\\n\' > "$d/bin/vibe"; chmod 0755 "$d/bin/vibe"',
+      ? '  printf \'#!/bin/sh\\necho "vibe 9.9.9"\\n\' > "$d/bin/vibe"; cp "$d/bin/vibe" "$b/vibe"; chmod 0755 "$b/vibe"'
+      : '  printf \'#!/bin/sh\\nexit 3\\n\' > "$d/bin/vibe"; cp "$d/bin/vibe" "$b/vibe"; chmod 0755 "$b/vibe"',
     '  exit 0;;',
     'esac', 'exit 0'].join('\n') + '\n';
   fs.writeFileSync(path.join(stubs, 'uv'), uv, { mode: 0o755 });
