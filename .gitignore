@@ -23,3 +23,6 @@ scripts/sync-ai-rules.mjs
 server/build-info.json
 # Local helper for pulling from the fork; not part of the repo.
 update-from-fork.sh
+.vibe
+AGENTS.md
+.grok
