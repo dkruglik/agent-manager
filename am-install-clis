@@ -7,7 +7,7 @@
 #
 # Leave every id commented out to install the historical default set:
 #   local script — claude, codex, gemini, opencode, openclaw
-#   Docker image — those five, plus cursor, hermes, fx and antigravity
+#   Docker image — those five, plus cursor, hermes, fx, antigravity and vibe
 #
 # Uncomment a subset to install only those. Claude and Codex stay required
 # when they are selected: a failed install stops the local run and fails the
@@ -23,11 +23,12 @@
 # rebuild. Ids are the catalog ids. `agy` and `cursor-agent` are accepted
 # aliases.
 #
-# Example: Claude Code and Cursor only, and nothing else (Codex, Hermes,
-# OpenClaw, fx, Antigravity, Gemini, opencode):
+# Example: Claude Code, Cursor and Vibe only, and nothing else (Codex,
+# Hermes, OpenClaw, fx, Antigravity, Gemini, opencode):
 #
 claude
 cursor
+vibe
 
 # claude
 # codex
