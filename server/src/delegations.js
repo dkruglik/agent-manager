@@ -54,6 +54,7 @@ export class Delegations {
     } finally {if(fd!==null && fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp)}catch{}}
   }
   view(j) {return {id:j.id,parentId:j.parentId,targetId:j.targetId,state:j.state,outcome:j.evidence?.outcome || null,reason:reasonOf(j),outcomeReason:j.evidence?.reason || null,delivery:deliveryOf(j),result:j.evidence?.answer || null,createdAt:j.createdAt,updatedAt:j.updatedAt,expiresAt:j.expiresAt,notification:j.notification || null,audit:j.audit || []};}
+  hasActive(parentId,targetId) {return [...this.jobs.values()].some(j=>j.parentId===parentId && j.targetId===targetId && !terminal.has(j.state));}
   get(id,parentId) {const j=this.jobs.get(id);if(!j || j.parentId!==parentId)throw new ApiError(404,'not-found','Delegation not found.');return this.view(j);}
   // A Cursor pane's chat id (sessionUuid) changes when AM follows the turn's marker into a
   // new chat or re-pins the pane. That is the same pane, so it must not stale the job; the

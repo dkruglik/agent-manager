@@ -188,5 +188,60 @@ for (const [name, seq, typing] of [
   });
 }
 
+console.log('\n# composerReading: the ten-row table of clear (REQ-3)');
+// Every arm of the decision table, first match wins. The reading is the oracle
+// of `clear`, so it answers `empty` only on positive evidence.
+const runnerApi = await import('../src/runner.js');
+const reading = (snap, empty, quiet = true) => runnerApi.composerReading(snap, empty ? composerShape(empty) : null, { quiet });
+const shell = (text, col) => grid([text, '', ''], 0, col);
+const typedBox = grid(['  answer', RULE, '❯ half typed', RULE, '  footer'], 2, 12);
+const emptyBox = grid(['  answer', RULE, '❯ ', RULE, '  footer'], 2, 2);
+const outsideBox = grid(['  answer', RULE, '❯ half typed', RULE, '  footer'], 0, 4);
+const dialogBelow = (box) => grid([...box.visibleLines.map((l) => l.text), '  1. Yes', '  Esc to cancel'], box.cursorRow, box.cursorCol);
+check('row 1: no snapshot is unreadable', () => assert.equal(reading(null), 'unreadable'));
+check('row 2: an alternate screen with no box is unreadable', () => {
+  const alt = { ...shell('vim ~', 5), isAltScreen: true };
+  assert.equal(reading(alt, shell('$ ', 2)), 'unreadable');
+});
+check('row 3: a dialog row below the composer is unreadable, with text or empty', () => {
+  assert.equal(reading(dialogBelow(typedBox)), 'unreadable');
+  assert.equal(reading(dialogBelow(emptyBox)), 'unreadable');
+});
+check('row 3: an answer above the composer containing "1." never refuses', () => {
+  const above = grid(['  1. first point', '  press enter to read on', RULE, '❯ half typed', RULE, '  footer'], 3, 12);
+  assert.equal(reading(above), 'text');
+});
+check('row 4: located, cursor inside, text reads text', () => assert.equal(reading(typedBox), 'text'));
+check('row 5: located, cursor inside, empty body reads empty', () => assert.equal(reading(emptyBox), 'empty'));
+check('row 6: located, cursor outside the box, no recorded picture (after a restart) is unreadable', () => {
+  assert.equal(reading(outsideBox), 'unreadable');
+});
+check('row 7: no box, an identical picture reads empty', () => {
+  assert.equal(reading(shell('$ ', 2), shell('$ ', 2), false), 'empty');
+});
+check('row 8: no box, a differing picture on a quiet pane reads text', () => {
+  assert.equal(reading(shell('$ abc', 5), shell('$ ', 2), true), 'text');
+});
+check('row 9: no box, a differing picture while the screen still changes is unreadable', () => {
+  assert.equal(reading(shell('$ abc', 5), shell('$ ', 2), false), 'unreadable');
+});
+check('row 10: no box and no recorded picture is unreadable', () => {
+  assert.equal(reading(shell('$ abc', 5), null, true), 'unreadable');
+});
+check('row 10: the guard\'s unsent sentinel is not a picture of an empty line', () => {
+  const sentinel = { alt: false, located: false, typed: '\u0000unsent', full: '\u0000unsent' };
+  assert.equal(runnerApi.composerReading(shell('$ abc', 5), sentinel, { quiet: true }), 'unreadable');
+});
+check('rowsBelowComposer scans only under the box, or under the cursor row with no box', () => {
+  assert.deepEqual(runnerApi.rowsBelowComposer(typedBox).map((l) => l.text), ['  footer']);
+  assert.deepEqual(runnerApi.rowsBelowComposer(grid(['a', '$ ', 'b'], 1, 2)).map((l) => l.text), ['b']);
+});
+check('a reading never mutates the snapshot or the recorded picture', () => {
+  const snap = shell('$ abc', 5), empty = composerShape(shell('$ ', 2));
+  const before = JSON.stringify([snap, empty]);
+  runnerApi.composerReading(snap, empty, { quiet: true });
+  assert.equal(JSON.stringify([snap, empty]), before);
+});
+
 if (failed) { console.log(`\ninput-line-composer: ${failed} failed`); process.exit(1); }
 console.log('\ninput-line-composer: the composer is the box, not the cursor\'s row');

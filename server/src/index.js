@@ -42,7 +42,7 @@ import { sourceKey } from './output-id.js';
 import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
-  attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, pasteInput, isRunning,
+  attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, pasteInput, isRunning,
   waitForInputReady, promptReady, hasPromptDetector, runIdOf, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession,
@@ -1250,7 +1250,27 @@ api.get('/api/agents/:id', async (req, res) => {
   row.trace = evidence.trace;
   row.activityError = evidence.error;
   row.digest = evidence.digest;
+  // Detail only (never agentRow, which the list shares): code and length, no text.
+  row.busyLine = busyLine(s.id);
   res.json(row);
+});
+
+// The one remediation for a wedged input line: Ctrl+U on a composer that is
+// provably holding text, verified empty afterwards. Callers: the operator, or
+// the parent of an active delegation job on this target. Attribution, not
+// authentication: a `?from=` naming an allowed parent is accepted.
+api.post('/api/agents/:id/input-line', async (req, res) => {
+  const s = store.get(req.params.id);
+  if (!s) return res.status(404).json({ error: 'not found' });
+  const origin = req.operationOrigin;
+  const claimed = String(req.query.from || '').trim();
+  if (claimed && store.get(claimed) && origin?.id !== claimed) throw new ApiError(403, 'sender-mismatch', 'The sender must match the audited origin.');
+  const allowed = origin?.type === 'operator'
+    || (origin?.type === 'agent' && !!delegations?.hasActive(origin.id, s.id));
+  if (!allowed) throw new ApiError(403, 'input-line-forbidden', 'Only the operator or the parent of an active delegation to this agent may clear its input line.');
+  if (req.body?.action !== 'clear') throw new ApiError(400, 'invalid-action', 'action must be "clear".');
+  const result = await clearInput(s.id);
+  res.json({ ok: true, id: s.id, ...result });
 });
 
 // A peer's screen (plus scrollback) — watch progress without spending a turn on

@@ -2726,6 +2726,19 @@ const isRule = (text) => {
   return bare.length >= 8 && /^[\u2500-\u257f\s]+$/.test(bare) && /[\u2500-\u257f]/.test(bare);
 };
 
+/** The lowest ruled box holding a prompt: its top and bottom rule rows, -1 when none. */
+function locateBox(lines) {
+  const rules = [];
+  for (let i = lines.length - 1; i >= 0; i--) if (isRule(lines[i].text)) rules.push(i);
+  let top = -1, bottom = -1;
+  for (let r = 0; r + 1 < rules.length && top < 0; r++) {
+    const [low, high] = [rules[r], rules[r + 1]];
+    if (low <= high + 1) continue;
+    if (lines.slice(high + 1, low).some((l) => startsWithMarker(l.text))) { top = high; bottom = low; }
+  }
+  return { top, bottom };
+}
+
 /**
  * What is on this pane's input line.
  *
@@ -2748,14 +2761,7 @@ export function composerShape(snapshot) {
   // Codex's welcome box lists the model and directory between the same kind of
   // rules, and taking that as the composer made a typed line read as an empty
   // one — the opposite failure, and the one that matters.
-  const rules = [];
-  for (let i = lines.length - 1; i >= 0; i--) if (isRule(lines[i].text)) rules.push(i);
-  let top = -1, bottom = -1;
-  for (let r = 0; r + 1 < rules.length && top < 0; r++) {
-    const [low, high] = [rules[r], rules[r + 1]];
-    if (low <= high + 1) continue;
-    if (lines.slice(high + 1, low).some((l) => startsWithMarker(l.text))) { top = high; bottom = low; }
-  }
+  const { top, bottom } = locateBox(lines);
   if (top >= 0) {
     const rows = lines.slice(top + 1, bottom);
     const at = rows.findIndex((l) => l.row === snapshot.cursorRow);
@@ -3043,6 +3049,57 @@ export function lineVerdict(now, empty) {
   return shown || null;
 }
 
+/**
+ * The rows under the composer, where a dialog's options and key hints live:
+ * under the located box's lowest rule, or under the cursor's row when no box is
+ * found. Never the whole screen, so a finished answer above the composer that
+ * says "1." or "press enter" cannot match.
+ */
+export function rowsBelowComposer(snapshot) {
+  const lines = snapshot?.visibleLines || [];
+  const { bottom } = locateBox(lines);
+  if (bottom >= 0) return lines.slice(bottom + 1);
+  const at = lines.findIndex((l) => l.row === snapshot?.cursorRow);
+  return at < 0 ? [] : lines.slice(at + 1);
+}
+
+/**
+ * Is the composer provably empty, provably holding text, or neither? A total
+ * table, first match wins; `empty` only on positive evidence. Pure: it never
+ * touches the guard's state. `empty` is the picture recorded when the line was
+ * last empty, `quiet` says the screen has stopped changing.
+ */
+export function composerReading(snapshot, empty, { quiet = false } = {}) {
+  const shape = composerShape(snapshot);
+  if (!shape) return 'unreadable';
+  if (shape.alt && !shape.located) return 'unreadable';
+  if (rowsBelowComposer(snapshot).some((l) => MENU_ROW.test(l.text) || DIALOG_HINT.test(l.text))) return 'unreadable';
+  if (shape.located) {
+    if (!shape.cursorInside) return 'unreadable';
+    return composerBody(shape) ? 'text' : 'empty';
+  }
+  // No box: only a real recorded picture counts; the guard's sentinel is not one.
+  if (!empty || String(empty.full).startsWith('\u0000')) return 'unreadable';
+  if (sameComposer(shape, empty)) return 'empty';
+  return quiet === true ? 'text' : 'unreadable';
+}
+
+/** The input guard's verdict as `{code, length}`, or null. A pure read: it never disarms the guard. */
+export function busyLine(id) {
+  const host = hosts.get(id);
+  if (!host || !lineTouched.has(id)) return null;
+  const verdict = lineVerdict(shapeNow(host), lineEmpty.get(id));
+  return verdict ? { code: 'input-line-busy', length: verdict.length } : null;
+}
+
+// Ctrl+U deletes to the start of the current line only, so a multi-line paste
+// needs repeats; past this the operator clears it by hand.
+export const CLEAR_MAX_WRITES = 3;
+// A CLI whose composer has no recording that proves it can be read positively
+// (docs: Vibe gate of the delegation stability plan): `clear` answers unreadable.
+const CLEAR_UNVERIFIED = new Set(['vibe']);
+export const clearSupported = (cli) => !CLEAR_UNVERIFIED.has(cli);
+
 export function unsubmittedInput(id) {
   const host = hosts.get(id);
   if (!host) { clearPaneInput(id); return null; }
@@ -3072,22 +3129,76 @@ export async function sendInput(id, text, opts = {}) {
   try {
     return await typeAndSubmit(host, id, text, opts);
   } finally {
-    const held = host.heldInput || [];
-    host.sending = false;
-    host.heldInput = [];
-    // Let the pane finish repainting before anything is replayed. Our Enter
-    // leaves the line empty, but the shell has not drawn its new prompt yet,
-    // and whatever is photographed as "empty" for the replayed keystrokes is
-    // the picture the operator's next send is judged against. Taken too early
-    // it is the command we just submitted, and clearing the replayed text then
-    // recovers nothing.
-    if (held.length) await settled(host);
-    // Replay in order, now that the line is ours no longer.
-    for (const chunk of held) {
-      notePaneInput(host, chunk);
-      try { host.pty.write(chunk); } catch {}
+    await releaseSend(host, done);
+  }
+}
+
+/** End a turn on the pane's send chain: replay what the operator typed meanwhile, then hand the chain on. */
+async function releaseSend(host, done) {
+  const held = host.heldInput || [];
+  host.sending = false;
+  host.heldInput = [];
+  // Let the pane finish repainting before anything is replayed. Our Enter
+  // leaves the line empty, but the shell has not drawn its new prompt yet,
+  // and whatever is photographed as "empty" for the replayed keystrokes is
+  // the picture the operator's next send is judged against. Taken too early
+  // it is the command we just submitted, and clearing the replayed text then
+  // recovers nothing.
+  if (held.length) await settled(host);
+  // Replay in order, now that the line is ours no longer.
+  for (const chunk of held) {
+    notePaneInput(host, chunk);
+    try { host.pty.write(chunk); } catch {}
+  }
+  done();
+}
+
+/**
+ * Empty the pane's input line without submitting it (route `input-line`).
+ * Serialized on the send chain. Writes only after a positive `text` reading and
+ * answers success only on a positive `empty` one; a failure on a line the
+ * tracker did not know arms the guard.
+ */
+export async function clearInput(id) {
+  const host = hosts.get(id);
+  if (!host || stopping.has(id)) throw new ApiError(409, 'input-not-ready', 'session is not running');
+  const unreadable = () => new ApiError(409, 'input-line-unreadable', 'the input line cannot be read with certainty, so nothing was cleared. Clear it in the terminal.');
+  if (!clearSupported(host.cli)) throw unreadable();
+  const previous = host.sendChain || Promise.resolve();
+  let done;
+  host.sendChain = new Promise((resolve) => { done = resolve; });
+  try { await previous; } catch {}
+  host.sending = true;
+  host.heldInput = [];
+  try {
+    if (hosts.get(id) !== host || stopping.has(id)) throw new ApiError(409, 'input-not-ready', 'session is not running');
+    const confirm = cliById(host.cli)?.confirmSubmit;
+    const view = confirm?.views ? paneView(screenNow(host), confirm) : null;
+    if (view) throw new ApiError(409, 'input-pane-view', `this session's terminal shows ${viewText(view)}, so nothing was cleared. Go back to the conversation in the terminal (Esc), then try again.`);
+    const quietNow = () => host.inputSeen === true && (agentInfo().get(id)?.age ?? 0) > BUSY_SECS;
+    const read = (quiet) => composerReading(screenNow(host), lineEmpty.get(id), { quiet });
+    const first = read(quietNow());
+    if (first === 'unreadable') throw unreadable();
+    if (first === 'empty') return { cleared: false };
+    const known = lineTouched.has(id);
+    let last = first;
+    for (let n = 0; n < CLEAR_MAX_WRITES && last === 'text'; n++) {
+      // The pane can be stopped or replaced while a re-read settles.
+      if (hosts.get(id) !== host || stopping.has(id)) throw new ApiError(409, 'input-not-ready', 'session stopped while its input line was being cleared');
+      host.pty.write('\x15');
+      // Settled, the screen has stopped changing: that is the quiet a no-box read needs.
+      const calm = await settled(host, 250, 2000);
+      last = read(calm);
     }
-    done();
+    if (hosts.get(id) !== host || stopping.has(id)) throw new ApiError(409, 'input-not-ready', 'session stopped while its input line was being cleared');
+    if (last === 'empty') { clearPaneInput(id); return { cleared: true }; }
+    if (!known) {
+      lineTouched.add(id);
+      lineEmpty.set(id, { alt: false, located: false, typed: '\u0000unsent', full: '\u0000unsent' });
+    }
+    throw new ApiError(409, 'input-line-not-cleared', 'the input line still holds text after Ctrl+U, so it was left as it is. Clear it in the terminal.');
+  } finally {
+    await releaseSend(host, done);
   }
 }
 
