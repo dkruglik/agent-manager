@@ -74,6 +74,7 @@ import { installSlowFsProbe } from './slowfs.js';
 import { operationMiddleware, readOperations, appendSystemOperation } from './operations.js';
 import { createDevPreview, devPreviewEnabled, RESTART_EXIT_CODE } from './dev-preview.js';
 import { dispatchesOf } from './dispatches.js';
+import { classifyDispatchError } from './delegation-dispatch.js';
 import { Delegations, traceCheckpoint, delegationSupported, delegationResultText, notifyClaudeOnce } from './delegations.js';
 import { findByName, filterAgentsByGroup, normalizeName } from './agent-list.js';
 import { fileLinkRoots, fileLinksRouter } from './file-links.js';
@@ -538,6 +539,11 @@ try {
       }
       const hit=await cursorTranscriptWithMarker({marker:`[AM delegation ${job.id}]`,since:job.createdAt-5000,exclude:job.cursor?.file||null});
       return hit && adoptCursorChat(job.targetId,hit.chat) ? hit : null;
+    },
+    // Only a local pane is ever typed again; shared Codex and remote targets stay uncertain.
+    classify:(job,error)=>{
+      const target=store.get(job.targetId);
+      return classifyDispatchError(!target || isRemote(target.cli) ? 'remote' : sessionRuntime.shared(target) ? 'codex' : 'tui',error);
     },
     assertWritable:()=>{if(isLocked())throw lockedError();},
     prepare:async(parentId,targetId,payload)=>{

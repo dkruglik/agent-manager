@@ -20,7 +20,9 @@ const DERIVED = {'delivered':'delivered','notification-uncertain':'uncertain','n
 /** The job's delivery record, derived from `state`/`reason` for an older journal. @returns {Delivery} */
 export function deliveryOf(j) {
   const stored = j.delivery ? {...j.delivery} : {state:DERIVED[j.state] || 'pending', reason:DERIVED[j.state] && j.state!=='delivered' ? j.reason || null : null, attempts:0, lastAttemptAt:null};
-  if (ENDED.has(j.state) && stored.state!=='delivered') return {...stored, state:'not-delivered', reason:j.state};
+  // An outcome AM resolved itself that nobody took within its callback window keeps that reason.
+  const undelivered = j.state==='expired' && j.evidence?.outcome && j.reason==='callback-undelivered';
+  if (ENDED.has(j.state) && stored.state!=='delivered') return {...stored, state:'not-delivered', reason:undelivered ? j.reason : j.state};
   return stored;
 }
 /** Record the start of one callback attempt. */

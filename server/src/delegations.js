@@ -5,11 +5,12 @@ import {randomUUID} from 'node:crypto';
 import {ApiError} from './api-errors.js';
 import {deliveryOf,startAttempt,endAttempt,reasonOf} from './delegation-delivery.js';
 import {hash,inputText} from './delegation-text.js';
+import {TERMINAL_STATES,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach} from './delegation-dispatch.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
 const FIND_MS=5000;
 const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
-const terminal = new Set(['delivered','cancelled','expired','stale','notification-uncertain','notification-review','failed']);
+const terminal = TERMINAL_STATES;
 const fail = (code, message) => new ApiError(409, code, message);
 
 // Shared Codex → Claude, shared Codex → Cursor or Vibe, and Claude → Cursor or Vibe.
@@ -29,8 +30,9 @@ export function delegationResultText(job) {
 
 
 export class Delegations {
-  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null}) {
-    Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn});
+  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null,classify=null}) {
+    Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn,classify});
+    this.inflight=new Set();this.callbackInflight=new Set(); // detached re-dispatches and callback pastes
     this.lastFind=new Map();
     this.jobs=new Map();this.written=new Map();this.busy=false;this.creating=new Map();
     this.scanLogged=new Set(); // job id + error code -> already logged
@@ -42,6 +44,7 @@ export class Delegations {
     }
   }
   save(j) {
+    if(j.state!=='dispatch-pending')delete j.dispatchPayload; // the prompt text lives in the journal only while a retry needs it
     const signature=hash(JSON.stringify({...j,updatedAt:null,audit:null}));
     if(this.written.get(j.id)===signature)return;
     j.updatedAt=this.now();
@@ -84,12 +87,8 @@ export class Delegations {
       const prepared=await this.prepare(parentId,targetId,payload);
       const j={version:1,id:requestId,key,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,expectedHash:hash(prepared.expectedText.trim()),cursor:prepared.cursor,evidence:{},state:'dispatching',createdAt:this.now(),expiresAt:this.now()+86400000,callbackId:randomUUID()};
       if(!this.valid(j))throw fail('delegation-stale','Session identity changed.');
-      this.assertWritable();this.save(j); // before the non-idempotent legacy PTY effect
-      try {
-        await this.dispatch(j,payload);
-        j.state='watching';
-      } catch(error) {j.state='dispatch-uncertain';j.reason=error?.code || 'dispatch-uncertain';}
-      this.save(j);return this.view(j);
+      await attemptDispatch(this,j,payload); // saves before the non-idempotent legacy PTY effect
+      return this.view(j);
     } finally {this.creating.delete(targetId);}
   }
   cancel(id,parentId) {
@@ -104,11 +103,16 @@ export class Delegations {
     if(this.busy)return;this.busy=true;
     try {
       for(const j of this.jobs.values()) {
-        if(terminal.has(j.state) || this.creating.has(j.targetId))continue;
+        if(terminal.has(j.state))continue;
         try {this.assertWritable();}catch{break;}
         try {
-          if(this.now()>j.expiresAt){j.state='expired';this.save(j);continue;}
+          // Expiry is judged before the creating slot, so a hung re-dispatch still resolves at expiresAt.
+          if(pastExpiry(this,j)){if(expireJob(this,j))continue;}
+          else if(this.creating.has(j.targetId) && !j.evidence.outcome)continue;
+          if(this.callbackInflight.has(j.id))continue; // one paste in flight per job
           if(!this.valid(j)){j.state='stale';this.save(j);continue;}
+          if(j.state==='dispatch-pending'){await redispatch(this,j);continue;}
+          resolveRestored(this,j);
           if(!j.evidence.outcome) {
             // For vibe, job.vibe carries {session, chat, file} with chat===session
             // (set in prepare), so the reference is the job's own object and the
@@ -157,20 +161,28 @@ export class Delegations {
           this.assertWritable();j.state='notifying';startAttempt(j,this.now());this.save(j);
           // Shared Codex repeats callbackId through its native receipt. A Claude
           // parent uses notifyClaudeOnce: the receipt is written before the paste.
-          try {
-            j.notification=await this.notify(j,()=>{this.assertWritable();if(!this.valid(j))throw fail('delegation-stale','Session identity changed.');});
-            j.state='delivered';
-          } catch(error) {
-            if(['codex-send-uncertain','codex-request-conflict','codex-recovery-uncertain','delegation-notify-uncertain'].includes(error?.code))j.state='notification-uncertain';
-            else if(error?.code==='codex-recovery-review')j.state='notification-review';
-            else j.state='ready';
-            j.reason=error?.code || 'notification-unavailable';
-          }
-          endAttempt(j,j.state==='delivered' ? null : j.reason);
-          this.save(j);
+          // The paste is detached (V-2): a hung parent holds only its own job.
+          this.callbackInflight.add(j.id);
+          await detach(this,this.paste(j).finally(()=>this.callbackInflight.delete(j.id)));
         }catch { /* Identity or storage unavailable: fail closed; next tick rechecks. */ }
       }
     }finally{this.busy=false;}
+  }
+  async paste(j) {
+    let state,reason=null,notification;
+    try {
+      notification=await this.notify(j,()=>{this.assertWritable();if(!this.valid(j))throw fail('delegation-stale','Session identity changed.');});
+      state='delivered';
+    } catch(error) {
+      if(['codex-send-uncertain','codex-request-conflict','codex-recovery-uncertain','delegation-notify-uncertain'].includes(error?.code))state='notification-uncertain';
+      else if(error?.code==='codex-recovery-review')state='notification-review';
+      else state='ready';
+      reason=error?.code || 'notification-unavailable';
+    }
+    if(j.state!=='notifying')return; // expired or stale while the paste hung: a settled job keeps its state
+    j.state=state;if(state==='delivered')j.notification=notification;else j.reason=reason;
+    endAttempt(j,state==='delivered' ? null : reason);
+    try {this.save(j);} catch { /* storage unavailable: the receipt guards a repeat */ }
   }
   // A scan throw keeps its error code in the persisted reason and logs once
   // per job+code, so a recurring failure is visible instead of collapsing into
