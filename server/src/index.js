@@ -75,6 +75,8 @@ import { operationMiddleware, readOperations, appendSystemOperation } from './op
 import { createDevPreview, devPreviewEnabled, RESTART_EXIT_CODE } from './dev-preview.js';
 import { dispatchesOf } from './dispatches.js';
 import { classifyDispatchError } from './delegation-dispatch.js';
+import { AgentOutbox } from './agent-outbox.js';
+import { uuid as outboxUuid } from './agent-outbox-store.js';
 import { Delegations, traceCheckpoint, delegationSupported, delegationResultText, notifyClaudeOnce } from './delegations.js';
 import { findByName, filterAgentsByGroup, normalizeName } from './agent-list.js';
 import { fileLinkRoots, fileLinksRouter } from './file-links.js';
@@ -399,7 +401,15 @@ const resolveOperationOrigin = (raw, req) => {
 // audit trail that still reads in a month and one full of ids whose sessions
 // have since been renamed or deleted.
 const TARGET_ROUTES = /^\/api\/(?:agents|sessions|trace|files)\/([^/]+)/;
+const OUTBOX_ROUTE = /^\/api\/outbox\/([^/]+)/;
 const resolveOperationTarget = (req) => {
+  // An outbox call names the row, not the pane: the row's targetId is the audited target.
+  const rowId = (req.path.match(OUTBOX_ROUTE) || [])[1];
+  if (rowId) {
+    const row = outboxUuid(rowId) ? outbox?.rows.get(rowId) : null;
+    const s = row && store.get(row.targetId);
+    return s ? { id: s.id, name: s.name, cli: s.cli } : row ? { id: row.targetId } : null;
+  }
   const id = (req.path.match(TARGET_ROUTES) || [])[1];
   if (!id) return null;
   const s = store.get(id);
@@ -520,6 +530,7 @@ const delegationState = async (id) => {
   return info?.inputRequired ? 'input-required' : deriveState(s,info);
 };
 let delegations;
+let outbox = null;
 try {
   delegations = new Delegations({
     dir:path.join(DATA_DIR,'delegations'),
@@ -541,6 +552,9 @@ try {
       return hit && adoptCursorChat(job.targetId,hit.chat) ? hit : null;
     },
     // Only a local pane is ever typed again; shared Codex and remote targets stay uncertain.
+    // The id namespace and the one-attempt-per-target rule span both stores; the outbox may be down, then the directory answers.
+    claimedElsewhere:id=>outbox ? outbox.claims(id) : fs.existsSync(path.join(DATA_DIR,'agent-outbox',id+'.json')),
+    attemptingElsewhere:id=>!!outbox?.attempting(id),
     classify:(job,error)=>{
       const target=store.get(job.targetId);
       return classifyDispatchError(!target || isRemote(target.cli) ? 'remote' : sessionRuntime.shared(target) ? 'codex' : 'tui',error);
@@ -599,6 +613,24 @@ try {
   });
   delegations.start();
 } catch {console.error('[delegations] journal unavailable; automatic follow-up disabled');}
+
+// The prompt outbox boots in its own block: a corrupt agent-outbox file takes down only the outbox.
+try {
+  outbox = new AgentOutbox({
+    dir: path.join(DATA_DIR, 'agent-outbox'),
+    identity: (id) => JSON.stringify(codexInput.agentSource(id)),
+    state: delegationState,
+    assertWritable: () => { if (isLocked()) throw lockedError(); },
+    claimedElsewhere: (id) => delegations ? delegations.claims(id) : fs.existsSync(path.join(DATA_DIR, 'delegations', id + '.json')),
+    targetBusy: (id) => !!delegations?.creating.has(id),
+    deliver: (row, { signal, onCommitted }) => {
+      const target = store.get(row.targetId), parent = store.get(row.parentId);
+      if (!target || !parent) throw new ApiError(409, 'delegation-stale', 'Session is gone.');
+      return deliver(target, { text: `[message from ${parent.name}:] ${row.text}` }, parent.name, { signal, agentSourceId: parent.id, requestId: row.id, onCommitted });
+    },
+  });
+  outbox.start();
+} catch (e) { outbox = null; console.error(`[outbox] journal unavailable; queued prompts disabled (${e?.code || 'error'})`); }
 
 const codexCreation=new CodexCreation({store,bindings:codexBindings,input:codexInput,isRunning,
  nextName:()=>nextName('codex'),place:(s,groupId)=>{if(groupId&&groups.get(groupId))groups.attach(groupId,s.id);else order.prepend(`s:${s.id}`);},
@@ -1272,8 +1304,8 @@ api.post('/api/agents/:id/input-line', async (req, res) => {
   const claimed = String(req.query.from || '').trim();
   if (claimed && store.get(claimed) && origin?.id !== claimed) throw new ApiError(403, 'sender-mismatch', 'The sender must match the audited origin.');
   const allowed = origin?.type === 'operator'
-    || (origin?.type === 'agent' && !!delegations?.hasActive(origin.id, s.id));
-  if (!allowed) throw new ApiError(403, 'input-line-forbidden', 'Only the operator or the parent of an active delegation to this agent may clear its input line.');
+    || (origin?.type === 'agent' && (!!delegations?.hasActive(origin.id, s.id) || !!outbox?.blockedOnBusyLine(origin.id, s.id)));
+  if (!allowed) throw new ApiError(403, 'input-line-forbidden', 'Only the operator or the parent of an active delegation or busy-line queued prompt to this agent may clear its input line.');
   if (req.body?.action !== 'clear') throw new ApiError(400, 'invalid-action', 'action must be "clear".');
   const result = await clearInput(s.id);
   res.json({ ok: true, id: s.id, ...result });
@@ -1406,12 +1438,19 @@ api.post('/api/agents/:id/prompt', promptBody, async (req, res) => {
     // operator's.
     const shared = sessionRuntime.shared(s);
     if (shared && req.operationOrigin?.id !== from.session.id) throw new ApiError(403, 'sender-mismatch', 'The message sender must match the audited origin.');
+    // Resolved once, validated before any other use, for every target kind.
     const requestId = req.body?.requestId ?? req.headers['x-am-message-id'];
+    if (requestId !== undefined && !outboxUuid(requestId)) throw new ApiError(400, 'invalid-input', 'requestId must be a UUID.');
     if(req.body?.completion === 'notify') {
       if(req.operationOrigin?.id !== from.session.id)throw new ApiError(403,'sender-mismatch','The sender must match the audited origin.');
       if(!delegations)throw new ApiError(503,'delegation-unavailable','Delegation journal unavailable.');
       const delegation=await delegations.create(from.session.id,s.id,{requestId,text});
       return res.status(202).json({ok:true,id:s.id,name:s.name,completionSubscribed:true,delegation});
+    }
+    if (requestId !== undefined && !shared && !isRemote(s.cli)) {
+      if (!outbox) throw new ApiError(503, 'outbox-unavailable', 'Outbox journal unavailable.');
+      const sent = await outbox.send(from.session.id, s.id, { requestId, text, parentCli: from.session.cli, targetCli: s.cli, signal: res.locals.lockSignal });
+      return res.json({ ok: true, id: s.id, name: s.name, completionSubscribed: false, started: sent.started, delivery: sent.delivery });
     }
     const delivered = await deliver(s, {text: shared ? text : `[message from ${from.session.name}:] ${text}`}, from.session.name,
       {signal:res.locals.lockSignal, agentSourceId:from.session.id, requestId});
@@ -1436,6 +1475,22 @@ api.post('/api/delegations/:id/cancel', (req,res)=>{
   delegations.get(req.params.id,from.session.id);
   if(!delegations.valid(delegations.jobs.get(req.params.id)))throw new ApiError(409,'delegation-stale','Session identity changed.');
   res.json(delegations.cancel(req.params.id,from.session.id));
+});
+
+// Queued prompts: the parent reads and cancels its own row; reads are not audited, the cancel POST is.
+const outboxFor = (req) => {
+  const from = sender(req);if (from.error) throw new ApiError(400, 'invalid-sender', from.error);
+  if (!outbox) throw new ApiError(503, 'outbox-unavailable', 'Outbox journal unavailable.');
+  return from;
+};
+api.get('/api/outbox/:id', (req, res) => {
+  const from = outboxFor(req);
+  res.json(outbox.get(req.params.id, from.session.id));
+});
+api.post('/api/outbox/:id/cancel', (req, res) => {
+  const from = outboxFor(req);
+  if (req.operationOrigin?.id !== from.session.id) throw new ApiError(403, 'sender-mismatch', 'The sender must match the audited origin.');
+  res.json(outbox.cancel(req.params.id, from.session.id));
 });
 
 // Register an existing Claude conversation (typically the caller's own, run

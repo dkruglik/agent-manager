@@ -98,9 +98,9 @@ export async function detach(d,run) {
 
 /** The tick's re-dispatch of a `dispatch-pending` job. Never types after expiry or when the target is not resting. */
 export async function redispatch(d,j) {
-  if(d.now()>=j.expiresAt || d.now()<(j.dispatchRetryAt||0))return;
+  if(d.now()>=j.expiresAt || d.now()<(j.dispatchRetryAt||0) || d.attemptingElsewhere(j.targetId))return;
   if(!['waiting','idle','stopped','unloaded'].includes(await d.state(j.targetId)))return;
-  if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || d.creating.has(j.targetId) || !d.valid(j))return;
+  if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || d.creating.has(j.targetId) || d.attemptingElsewhere(j.targetId) || !d.valid(j))return;
   d.assertWritable();
   const payload=j.dispatchPayload;
   if(typeof payload!=='string')return;

@@ -30,8 +30,8 @@ export function delegationResultText(job) {
 
 
 export class Delegations {
-  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null,classify=null}) {
-    Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn,classify});
+  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null,classify=null,claimedElsewhere=()=>false,attemptingElsewhere=()=>false}) {
+    Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn,classify,claimedElsewhere,attemptingElsewhere});
     this.inflight=new Set();this.callbackInflight=new Set(); // detached re-dispatches and callback pastes
     this.lastFind=new Map();
     this.jobs=new Map();this.written=new Map();this.busy=false;this.creating=new Map();
@@ -57,6 +57,8 @@ export class Delegations {
     } finally {if(fd!==null && fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp)}catch{}}
   }
   view(j) {return {id:j.id,parentId:j.parentId,targetId:j.targetId,state:j.state,outcome:j.evidence?.outcome || null,reason:reasonOf(j),outcomeReason:j.evidence?.reason || null,delivery:deliveryOf(j),result:j.evidence?.answer || null,createdAt:j.createdAt,updatedAt:j.updatedAt,expiresAt:j.expiresAt,notification:j.notification || null,audit:j.audit || []};}
+  /** True while this store holds the id: a job, or a create in flight. */
+  claims(id) {return this.jobs.has(id) || [...this.creating.values()].some(r=>r.id===id);}
   hasActive(parentId,targetId) {return [...this.jobs.values()].some(j=>j.parentId===parentId && j.targetId===targetId && !terminal.has(j.state));}
   get(id,parentId) {const j=this.jobs.get(id);if(!j || j.parentId!==parentId)throw new ApiError(404,'not-found','Delegation not found.');return this.view(j);}
   // A Cursor pane's chat id (sessionUuid) changes when AM follows the turn's marker into a
@@ -80,6 +82,8 @@ export class Delegations {
     const active=[...this.jobs.values()].filter(j=>!terminal.has(j.state));
     if(this.jobs.size>=10000 || active.length+this.creating.size>=100)throw fail('delegation-limit','Too many outstanding delegations.');
     if(active.some(j=>j.targetId===targetId || j.targetId===parentId || j.parentId===targetId))throw fail('delegation-busy','Target or parent participates in an incompatible outstanding delegation.');
+    // The id namespace is shared with the prompt outbox: its rows hold their ids, and the check runs in the same step as `creating.set`.
+    if(this.claimedElsewhere(requestId))throw fail('delegation-conflict','This requestId belongs to a queued prompt.');
     this.creating.set(targetId,{id:requestId,parentId,targetId});
     try {
       const parentIdentity=this.identity(parentId),targetIdentity=this.identity(targetId);
