@@ -257,7 +257,7 @@ test('Cursor retry stays one dispatch, a torn rewrite is not final, and the tail
 test('Cursor job on a chat with no transcript yet waits for it, then completes',async t=>{
  const f=fixture(t),CHAT=randomUUID(),pending=path.join(path.dirname(f.file),'pending.jsonl');let payload='',located=0;
  f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:{file:null,chat:CHAT}});
- f.d.locate=async chat=>{located++;assert.equal(chat,CHAT);return fs.existsSync(pending)?pending:null;};
+ f.d.locate=async (cli,chat)=>{located++;assert.equal(cli,"cursor");assert.equal(chat,CHAT);return fs.existsSync(pending)?pending:null;};
  f.d.dispatch=async(j,text)=>{payload=text;j.expectedHash=hash(text);};
  const id=await start(f),job=()=>f.d.jobs.get(id);
  assert.deepEqual(job().cursor,{file:null,chat:CHAT});

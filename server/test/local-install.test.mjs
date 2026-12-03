@@ -153,7 +153,7 @@ assert.equal(localDefault.status, 0, localDefault.stderr);
 assert.deepEqual(planOf(localDefault), {
   claude: 'install required', codex: 'install required', gemini: 'install optional',
   opencode: 'install optional', openclaw: 'install optional',
-  cursor: 'skip optional', hermes: 'skip optional', fx: 'skip optional', antigravity: 'skip optional',
+  cursor: 'skip optional', vibe: 'skip optional', hermes: 'skip optional', fx: 'skip optional', antigravity: 'skip optional',
 });
 // The committed file is what a real checkout installs: claude and cursor.
 const committed = plan('local', { AM_INSTALL_CLIS_FILE: path.join(scripts, '..', 'am-install-clis') });
