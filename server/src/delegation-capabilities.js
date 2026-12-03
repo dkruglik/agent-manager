@@ -6,8 +6,6 @@ import {PASSIVE_CLIS,isRemote} from './config.js';
 
 // Targets whose own transcript is read for completion (`delegation-scan.js`).
 const TRANSCRIPT_CLIS=new Set(['claude','cursor','vibe']);
-// Until it-5 ships the state decider, a state-tier target would have no reader at all.
-const STATE_TIER_ENABLED=false;
 
 /** A pane (or shared Codex) that a prompt can be typed or sent into. */
 export const promptable=s=>!!s && typeof s.cli==='string' && s.cli!=='shell' && !PASSIVE_CLIS.includes(s.cli) && !isRemote(s.cli);
@@ -23,6 +21,6 @@ export const needsTrace=(target,shared)=>targetTier(target,shared)==='transcript
 
 export function delegationSupported(parent,target,shared){
   if(!promptable(parent) || !promptable(target))return false;
-  const tier=targetTier(target,shared);
-  return tier==='transcript' || (tier==='state' && STATE_TIER_ENABLED);
+  // A target without a transcript reader is watched through its pane (delegation-scan.js decideState).
+  return targetTier(target,shared)!==null;
 }

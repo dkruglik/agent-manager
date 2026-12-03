@@ -146,7 +146,7 @@ test('notify is capability based: a promptable parent and a transcript-tier targ
  assert.equal(delegationSupported(claude,codex,sharedOf),true);
  assert.equal(delegationSupported(cursor,cursor,sharedOf),true);
  assert.equal(delegationSupported(local,cursor,sharedOf),true);
- assert.equal(delegationSupported(claude,local,sharedOf),false); // a non-shared Codex target is state tier: refused until it-5
+ assert.equal(delegationSupported(claude,local,sharedOf),true); // a non-shared Codex pane is a state-tier target, accepted since it-5
  assert.equal(delegationSupported(null,cursor,sharedOf),false);
 });
 

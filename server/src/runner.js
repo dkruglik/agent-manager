@@ -3084,6 +3084,47 @@ export function composerReading(snapshot, empty, { quiet = false } = {}) {
   return quiet === true ? 'text' : 'unreadable';
 }
 
+// CLIs with a recorded idle and dialog screen (test/fixtures/agy-screens.json): only these can read `idle`.
+const STATE_IDLE_CLIS = new Set(['antigravity']);
+
+/**
+ * What the screen says at quiet time, for completion by state observation
+ * (delegation-scan.js decideState): `idle` | `dialog` | `unverified`. Pure.
+ * Only the rows under the composer are scanned, so a finished answer that says
+ * "1." or "press enter" cannot read as a dialog. For a CLI in STATE_IDLE_CLIS its
+ * own footer rule runs first: an empty `>` reads idle and working alike, and the
+ * `esc to cancel` footer is on the permission screen too, so only the numbered
+ * option menu says `dialog`; a footer-only screen is `unverified`.
+ */
+export function stateScreen(snapshot, confirm, cli) {
+  if (!snapshot) return 'unverified';
+  if (paneView(snapshot, confirm)) return 'dialog';
+  const below = rowsBelowComposer(snapshot);
+  if (!STATE_IDLE_CLIS.has(cli)) return below.some((l) => MENU_ROW.test(l.text) || DIALOG_HINT.test(l.text)) ? 'dialog' : 'unverified';
+  if (below.some((l) => MENU_ROW.test(l.text))) return 'dialog';
+  const shape = composerShape(snapshot);
+  const busy = confirm?.busy?.test((snapshot.visibleLines || []).map((l) => l.text).join('\n'));
+  const footer = below.some((l) => DIALOG_HINT.test(l.text));
+  return !busy && !footer && shape?.located && shape.cursorInside && !composerBody(shape) ? 'idle' : 'unverified';
+}
+
+/**
+ * Read-only inputs of the state-observation decider for one pane, or null when
+ * nothing runs: the quiet clock (`agentInfo().age`, null until the pane has seen
+ * input since its launch), the host's launch time, the timestamp behind the clock
+ * and the screen verdict. Never writes to the pane or the guard.
+ */
+export function stateObservation(id) {
+  const host = hosts.get(id);
+  if (!host) return null;
+  const changedAt = host.screenChangedAt || host.startedAt;
+  return {
+    quietSecs: host.inputSeen === true ? Math.round((Date.now() - changedAt) / 1000) : null,
+    startedAt: host.startedAt, changedAt,
+    screen: stateScreen(screenNow(host), cliById(host.cli)?.confirmSubmit, host.cli),
+  };
+}
+
 /** The input guard's verdict as `{code, length}`, or null. A pure read: it never disarms the guard. */
 export function busyLine(id) {
   const host = hosts.get(id);

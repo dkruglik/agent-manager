@@ -23,13 +23,13 @@ test('vibe→vibe, claude→claude, cursor→cursor and a gemini parent with a t
   for (const cli of ['vibe', 'claude', 'cursor']) assert.equal(delegationSupported(pane(cli), pane(cli), shared), true, cli);
   for (const target of ['claude', 'cursor', 'vibe']) assert.equal(delegationSupported(pane('gemini'), pane(target), shared), true, target);
   assert.equal(delegationSupported(pane('gemini'), codexShared, shared), true);
-  assert.equal(delegationSupported(codexShared, pane('gemini'), shared), false);
+  assert.equal(delegationSupported(codexShared, pane('gemini'), shared), true); // state-tier target, accepted since it-5
 });
 
-test('a state-tier target stays refused until it-5', () => {
+test('a state-tier target is accepted since it-5, for a pane parent and for shared Codex', () => {
   for (const cli of ['codex', 'gemini', 'opencode', 'antigravity']) {
-    assert.equal(delegationSupported(pane('claude'), pane(cli), shared), false, cli);
-    assert.equal(delegationSupported(codexShared, pane(cli), shared), false, cli);
+    assert.equal(delegationSupported(pane('claude'), pane(cli), shared), true, cli);
+    assert.equal(delegationSupported(codexShared, pane(cli), shared), true, cli);
   }
 });
 

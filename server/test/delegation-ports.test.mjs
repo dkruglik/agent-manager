@@ -70,12 +70,22 @@ function prepareFixture(overrides = {}) {
   return { prepare, calls };
 }
 
-test('prepare: a remote parent or target, and a state-tier target, is 409 delegation-unsupported, never delegation-trace', async () => {
+test('prepare: a remote parent or target, or a missing session, is 409 delegation-unsupported, never delegation-trace', async () => {
   const { prepare, calls } = prepareFixture({ traceLocation: async () => null });
-  for (const [parent, target] of [['remote', 'claude'], ['claude', 'remote'], ['claude', 'gemini'], ['claude', 'opencode'], ['claude', 'local'], ['gemini', 'opencode'], ['gone', 'claude'], ['claude', 'gone']]) {
+  for (const [parent, target] of [['remote', 'claude'], ['claude', 'remote'], ['gone', 'claude'], ['claude', 'gone']]) {
     assert.equal(await code(prepare(parent, target, 'x')), 'delegation-unsupported', `${parent}->${target}`);
   }
   assert.deepEqual(calls, []);
+});
+
+test('prepare: a state-tier target is prepared with tier "state", no trace and no trace lookup', async () => {
+  const { prepare, calls } = prepareFixture({ traceLocation: async () => null });
+  for (const [parent, target] of [['claude', 'gemini'], ['claude', 'opencode'], ['claude', 'local'], ['gemini', 'opencode']]) {
+    const out = await prepare(parent, target, 'x');
+    assert.equal(out.tier, 'state', `${parent}->${target}`); assert.equal(out.cursor.file, null);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await prepareFixture().prepare('gemini', 'vibe', 'x')).tier, 'transcript');
 });
 
 test('prepare: any promptable parent with a transcript-tier target is prepared; the trace is required only for those targets', async () => {

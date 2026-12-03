@@ -192,3 +192,35 @@ export function scanEvidence(job) {
     c.offset+=end+1;job.evidence.caughtUp=c.offset===s.size;
   } finally {fs.closeSync(fd);}
 }
+
+// Completion by state observation, for targets without a transcript reader (F9). It is
+// inference: a long silent tool run reads as quiet, so every outcome is labeled as such.
+export const STATE_QUIET_SECS=120;
+export const STATE_GRACE_SECS=300;
+export const STATE_ARM_MARGIN_MS=3000;
+const result=(outcome,reason,armedAt)=>({outcome,reason,...(armedAt!==undefined?{armedAt}:{})});
+
+/**
+ * Pure decider, first match wins. `obs` is the persisted `{confirmedAt, armedAt}`;
+ * the input is one tick's reading: the target's `state`, `quietSecs` (null until the pane
+ * has seen input since launch), `startedAt`, `changedAt`, `screen` and the clock `now`.
+ * Returns `{}` (nothing yet), `{armedAt}`, `{stale:true}` or `{outcome, reason[, armedAt]}`.
+ */
+export function decideState(obs,{state,quietSecs=null,startedAt=null,changedAt=null,screen='unverified',now}) {
+  const confirmedAt=obs?.confirmedAt;
+  if(!Number.isFinite(confirmedAt))return {};
+  if(state==='unknown')return {stale:true};
+  if(startedAt!==null && startedAt>confirmedAt)return result('uncertain','target-restarted');
+  if(state==='input-required' || state==='needs-input')return result('blocked','input-required',obs.armedAt??now);
+  // A child that exits between two ticks leaves no changedAt, so a stop cannot require arming.
+  if(state==='stopped')return result('failed','process-stopped-without-result');
+  let armedAt=obs.armedAt??null,fresh;
+  if(armedAt!==null && state==='unloaded')return result('uncertain','target-unloaded');
+  // Armed by a repaint the pane's own clock saw after the dispatch, never by a sampled `working`.
+  if(armedAt===null && changedAt!==null && changedAt>=confirmedAt+STATE_ARM_MARGIN_MS){armedAt=now;fresh=now;}
+  if(armedAt===null)return now-confirmedAt>=STATE_GRACE_SECS*1000 ? result('uncertain','target-never-started') : {};
+  if(quietSecs===null || quietSecs<STATE_QUIET_SECS)return fresh!==undefined ? {armedAt:fresh} : {};
+  if(screen==='idle')return result('completed','state-quiet-idle',fresh);
+  if(screen==='dialog')return result('blocked','dialog-on-screen',fresh);
+  return result('uncertain','quiet-unverified',fresh);
+}

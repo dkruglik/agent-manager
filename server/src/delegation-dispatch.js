@@ -2,6 +2,7 @@
 // may be typed again, the backoff, the attempt cap, and the 24 h resolutions.
 // delegations.js owns the tick; this module owns the dispatch-side state moves.
 import {classifyDeliveryError} from './delivery-outcome.js';
+import {decideState} from './delegation-scan.js';
 
 export const TERMINAL_STATES=new Set(['delivered','cancelled','expired','stale','notification-uncertain','notification-review','failed']);
 export const MAX_DISPATCH_ATTEMPTS=60;
@@ -45,6 +46,8 @@ function resolveUnconfirmed(d,j) {
  */
 export function expireJob(d,j) {
   if(!j.evidence.outcome && UNCONFIRMED.has(j.state)){resolveUnconfirmed(d,j);return false;}
+  // A confirmed state-tier job still running at its 24 h expiry keeps its state and gets its callback.
+  if(!j.evidence.outcome && stateTier(j)){setOutcome(d,j,'uncertain','still-running-at-expiry');d.save(j);return false;}
   j.state='expired';if(j.evidence.outcomeAt)j.reason='callback-undelivered';
   d.save(j);return true;
 }
@@ -53,6 +56,18 @@ export function expireJob(d,j) {
 export function resolveRestored(d,j) {
   if(j.state!=='dispatching' || j.evidence.outcome || d.creating.get(j.targetId)?.id===j.id || !stateTier(j))return;
   resolveUnconfirmed(d,j);
+}
+
+/** One tick's look at a confirmed state-tier job (F9): arm it, or give it its outcome. */
+export async function observeStateTier(d,j) {
+  if(j.state!=='watching' || j.evidence.outcome)return;
+  const state=await d.state(j.targetId),seen=(await d.observe(j.targetId)) || {};
+  if(TERMINAL_STATES.has(j.state) || j.evidence.outcome)return; // a cancel or expiry that landed during the awaits wins
+  const r=decideState(j.evidence.stateObs,{...seen,state,now:d.now()});
+  if(r.stale){j.state='stale';return d.save(j);}
+  if(r.armedAt!==undefined)j.evidence.stateObs={...j.evidence.stateObs,armedAt:r.armedAt};
+  if(r.outcome)setOutcome(d,j,r.outcome,r.reason);
+  if(r.armedAt!==undefined || r.outcome)d.save(j);
 }
 
 // A late settle is a fact in the record, not a success and not a state move.

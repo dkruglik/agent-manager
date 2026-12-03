@@ -42,6 +42,19 @@ export function reasonOf(j) {
   return j.evidence?.reason || j.reason || null;
 }
 
+/** How the outcome was established: 'transcript' (exact harness records) or 'state-observation' (inferred from the pane). */
+export const confidenceOf=j=>j.evidence?.confidence || (j.tier==='state' ? 'state-observation' : 'transcript');
+/** Stamp `evidence.confidence` on every outcome, whoever set it. */
+export const stampConfidence=j=>{if(j.evidence?.outcome && !j.evidence.confidence)j.evidence.confidence=confidenceOf(j);};
+const NEVER_STARTED='No activity seen after the dispatch: the child may have ignored it or finished instantly; verify.';
+/** The lead line of a callback whose outcome AM inferred from the terminal; empty for an exact transcript outcome. */
+export function confidenceNote(j) {
+  if(confidenceOf(j)!=='state-observation')return '';
+  if(j.evidence.outcome==='completed')return 'AM inferred completion from terminal quiet; verify before relying on it.\n';
+  if(j.evidence.reason==='target-never-started')return 'AM inferred this outcome from the terminal, not from a transcript. '+NEVER_STARTED+'\n';
+  return 'AM inferred this outcome from the terminal, not from a transcript; verify before relying on it.\n';
+}
+
 // A pane parent has no native receipt channel. The `sending` receipt is created
 // exclusively (link-commit) before the paste, whatever the parent CLI, and a retry
 // of `sending`/`submitted` never pastes again. A throw before any byte is typed

@@ -3,7 +3,7 @@
 import path from 'node:path';
 import {ApiError} from './api-errors.js';
 import {isRemote} from './config.js';
-import {delegationSupported,needsTrace} from './delegation-capabilities.js';
+import {delegationSupported,needsTrace,targetTier} from './delegation-capabilities.js';
 import {delegationResultText} from './delegations.js';
 import {notifyOnce} from './delegation-delivery.js';
 
@@ -14,7 +14,7 @@ export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refr
   return async(parentId,targetId,payload)=>{
     const parent=store.get(parentId),target=store.get(targetId);
     if(!delegationSupported(parent,target,shared))
-      throw new ApiError(409,'delegation-unsupported','Follow-up requires a promptable parent pane (not a remote agent) and a Claude, Cursor, Vibe or shared Codex target.');
+      throw new ApiError(409,'delegation-unsupported','Follow-up requires a promptable parent pane (not a remote agent) and a promptable target pane or shared Codex.');
     if(shared(parent))codexInput.context(parentId);
     if(!IDLE.includes(await state(targetId)))
       throw new ApiError(409,'delegation-busy','The target is already working or needs input.');
@@ -33,7 +33,7 @@ export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refr
     const name=String(source.name||source.id).replace(BYTES,' ');
     const expectedText=isShared ? `[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${payload}` : `[message from ${parent.name}:] ${payload}`;
     const checkpoint=file ? traceCheckpoint(file) : {file:null};
-    return {cli:target.cli,expectedText,
+    return {cli:target.cli,tier:targetTier(target,shared),expectedText,
       cursor:chat ? {...checkpoint,chat} : (!vibe ? checkpoint : undefined),
       vibe:vibe ? {...checkpoint,session:vibe,chat:vibe} : undefined};
   };

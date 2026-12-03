@@ -42,7 +42,7 @@ import { sourceKey } from './output-id.js';
 import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
-  attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, pasteInput, isRunning,
+  attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, promptReady, hasPromptDetector, runIdOf, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession,
@@ -537,6 +537,8 @@ try {
     dir:path.join(DATA_DIR,'delegations'),
     identity:id=>JSON.stringify(codexInput.agentSource(id)),
     state:delegationState,
+    // State tier: the pane's quiet clock, launch time and screen verdict, read-only; null for shared Codex and a pane that is gone.
+    observe:async id=>{const s=store.get(id);return s && !sessionRuntime.shared(s) ? stateObservation(id) : null;},
     locate:async (cli,id)=>cli==='vibe' ? vibeTranscriptPath(id) : cursorTranscriptPath(id),
     // Live: re-read the chat/session the pane holds open rather than wait for the 20 s watcher.
     cursorChat:id=>refreshCursorPin(id) ?? null,
