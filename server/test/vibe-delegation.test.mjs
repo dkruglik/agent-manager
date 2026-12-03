@@ -89,8 +89,15 @@ test('delegationSupported: vibe is a child target like cursor', () => {
   const claudePane = { cli: 'claude' };
   assert.equal(delegationSupported(claudePane, vibePane, shared), true);
   assert.equal(delegationSupported(claudePane, cursorPane, shared), true);
-  assert.equal(delegationSupported(vibePane, { cli: 'claude' }, shared), false); // vibe is never a parent
-  assert.equal(delegationSupported({ cli: 'cursor' }, vibePane, shared), false);
+  assert.equal(delegationSupported(vibePane, { cli: 'claude' }, shared), true); // any promptable pane may be a parent
+  assert.equal(delegationSupported({ cli: 'cursor' }, vibePane, shared), true);
+  assert.equal(delegationSupported(vibePane, vibePane, shared), true);
+});
+
+test('delegationSupported: a remote agent is refused as parent and as target', () => {
+  const shared = () => false;
+  assert.equal(delegationSupported({ cli: 'remote' }, { cli: 'vibe' }, shared), false);
+  assert.equal(delegationSupported({ cli: 'vibe' }, { cli: 'remote' }, shared), false);
 });
 
 test('scanEvidence follows the vibe journal and completes the job', () => {

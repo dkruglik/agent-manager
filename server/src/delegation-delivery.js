@@ -1,6 +1,6 @@
 // How a finished delegation's callback reaches its parent, recorded apart from
 // the delegation's outcome (docs/agent-delegation-workflow.md). Pure record
-// keeping plus the Claude receipt files; the state machine stays in delegations.js.
+// keeping plus the callback receipt files; the state machine stays in delegations.js.
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -42,9 +42,11 @@ export function reasonOf(j) {
   return j.evidence?.reason || j.reason || null;
 }
 
-// Claude has no native receipt channel. The receipt is written before the paste
-// and a retry of `sending`/`submitted` never pastes again. A throw before any
-// byte is typed deletes the receipt so the next tick can try.
+// A pane parent has no native receipt channel. The `sending` receipt is created
+// exclusively (link-commit) before the paste, whatever the parent CLI, and a retry
+// of `sending`/`submitted` never pastes again. A throw before any byte is typed
+// deletes the receipt so the next tick can try; once the paste is accepted the
+// receipt is never deleted.
 const notifyPath = (dir, id) => path.join(dir, 'notify', id + '.json');
 export function readNotifyReceipt(dir, id) {
   if(!uuid(id))return {status:'sending'};
@@ -68,26 +70,59 @@ export function writeNotifyReceipt(dir, id, record) {
     fs.renameSync(tmp,dest);fd=fs.openSync(folder,'r');fs.fsyncSync(fd);
   } finally {if(fd!==null && fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp);}catch{}}
 }
+/**
+ * Create the receipt only if none exists: write a temporary file, then link() it to
+ * the final name, so a second creator (another instance on the same DATA_DIR, a racing
+ * tick) gets EEXIST and the file never appears half written. Any other link error
+ * falls back to an exclusive open of the final name. Synchronous on purpose: no
+ * await sits between the existence check and the commit. @returns {boolean} true when this caller created it
+ */
+export function createExclusive(dir, id, record) {
+  if(!uuid(id))throw fail('delegation-notify-uncertain','Callback id is not durable.');
+  const folder=path.join(dir,'notify');
+  fs.mkdirSync(folder,{recursive:true,mode:0o700});
+  const dest=notifyPath(dir,id),tmp=dest+'.'+randomUUID()+'.tmp',body=JSON.stringify(record);
+  let fd=null,created=false;
+  try {
+    fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,body);fs.fsyncSync(fd);fs.closeSync(fd);fd=null;
+    try {fs.linkSync(tmp,dest);created=true;}
+    catch(e) {
+      if(e.code==='EEXIST')return false;
+      try {fd=fs.openSync(dest,'wx',0o600);created=true;fs.writeFileSync(fd,body);fs.fsyncSync(fd);fs.closeSync(fd);fd=null;}
+      catch(e2) {if(e2.code==='EEXIST')return false;throw e2;}
+    }
+    fd=fs.openSync(folder,'r');fs.fsyncSync(fd);
+    return created;
+  } catch(e) {
+    // Created but not durable, and nothing was pasted yet: leave no receipt that would read as uncertain.
+    if(created){if(fd!==null){try{fs.closeSync(fd);}catch{}fd=null;}try{fs.unlinkSync(dest);}catch{}}
+    throw e;
+  } finally {if(fd!==null)try{fs.closeSync(fd);}catch{}try{fs.unlinkSync(tmp);}catch{}}
+}
 export function clearNotifyReceipt(dir, id) {
   if(!uuid(id))return;
   try{fs.unlinkSync(notifyPath(dir,id));}catch{}
 }
-export async function notifyClaudeOnce(dir, callbackId, send) {
-  const existing=readNotifyReceipt(dir,callbackId);
-  if(existing?.status==='accepted')return {ok:true,repeated:true};
-  if(existing)throw fail('delegation-notify-uncertain','The callback may already have been typed; it was not pasted again.');
-  writeNotifyReceipt(dir,callbackId,{status:'sending'});
-  try {
-    const result=await send();
-    writeNotifyReceipt(dir,callbackId,{status:'accepted'});
-    return result ?? {ok:true};
-  } catch(error) {
+export async function notifyOnce(dir, callbackId, send, write=writeNotifyReceipt) {
+  if(!createExclusive(dir,callbackId,{status:'sending'})) {
+    const existing=readNotifyReceipt(dir,callbackId);
+    if(existing?.status==='accepted')return {ok:true,repeated:true};
+    throw fail('delegation-notify-uncertain','The callback may already have been typed; it was not pasted again.');
+  }
+  let result;
+  try {result=await send();}
+  catch(error) {
     if(error?.typed===true){
-      writeNotifyReceipt(dir,callbackId,{status:'submitted'});
+      try {write(dir,callbackId,{status:'submitted'});}catch{} // the `sending` receipt already reads uncertain
       error.code='delegation-notify-uncertain';
       throw error;
     }
     clearNotifyReceipt(dir,callbackId);
     throw error;
   }
+  // Pasted. A failed `accepted` write leaves the `sending` receipt, so the callback stays uncertain.
+  try {write(dir,callbackId,{status:'accepted'});}
+  catch {throw fail('delegation-notify-uncertain','The callback was typed but its receipt could not be updated; it will not be pasted again.');}
+  return result ?? {ok:true};
 }
+export const notifyClaudeOnce=notifyOnce;

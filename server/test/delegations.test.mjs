@@ -136,17 +136,23 @@ test('archiving a parent during observation invalidates callback instead of retr
 });
 
 const sharedOf=s=>s.shared===true;
-test('notify allows shared Codex to Claude, Codex, or Cursor, and Claude to Cursor',()=>{
+test('notify is capability based: a promptable parent and a transcript-tier target',()=>{
  const claude={id:'c',cli:'claude'},cursor={id:'u',cli:'cursor'},codex={id:'x',cli:'codex',shared:true},local={id:'y',cli:'codex'};
  assert.equal(delegationSupported(codex,claude,sharedOf),true);
  assert.equal(delegationSupported(codex,{...codex,id:'z'},sharedOf),true);
  assert.equal(delegationSupported(codex,cursor,sharedOf),true);
  assert.equal(delegationSupported(claude,cursor,sharedOf),true);
- assert.equal(delegationSupported(claude,claude,sharedOf),false);
- assert.equal(delegationSupported(claude,codex,sharedOf),false);
- assert.equal(delegationSupported(cursor,cursor,sharedOf),false);
- assert.equal(delegationSupported(local,cursor,sharedOf),false);
+ assert.equal(delegationSupported(claude,claude,sharedOf),true); // capability only; delegation-self still refuses a self-target at create
+ assert.equal(delegationSupported(claude,codex,sharedOf),true);
+ assert.equal(delegationSupported(cursor,cursor,sharedOf),true);
+ assert.equal(delegationSupported(local,cursor,sharedOf),true);
+ assert.equal(delegationSupported(claude,local,sharedOf),false); // a non-shared Codex target is state tier: refused until it-5
  assert.equal(delegationSupported(null,cursor,sharedOf),false);
+});
+
+test('a self-target is still refused by the create-time check, though the capability rule allows claude→claude',async t=>{
+ const f=fixture(t);
+ await assert.rejects(()=>f.d.create('parent','parent',{requestId:randomUUID(),text:'x'}),e=>e.code==='delegation-self');
 });
 
 const cursorUser=text=>({role:'user',message:{content:[{type:'text',text:`<timestamp>Tuesday, Nov 3, 2026, 5:44 PM (UTC)</timestamp>\n<user_query>\n${text}\n</user_query>`}]}});

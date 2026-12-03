@@ -77,7 +77,8 @@ import { dispatchesOf } from './dispatches.js';
 import { classifyDispatchError } from './delegation-dispatch.js';
 import { AgentOutbox } from './agent-outbox.js';
 import { uuid as outboxUuid } from './agent-outbox-store.js';
-import { Delegations, traceCheckpoint, delegationSupported, delegationResultText, notifyClaudeOnce } from './delegations.js';
+import { Delegations, traceCheckpoint } from './delegations.js';
+import { makePrepare, makeNotify } from './delegation-ports.js';
 import { findByName, filterAgentsByGroup, normalizeName } from './agent-list.js';
 import { fileLinkRoots, fileLinksRouter } from './file-links.js';
 import { checkAdoption, ADOPT_NOTE } from './claude-adopt.js';
@@ -560,30 +561,8 @@ try {
       return classifyDispatchError(!target || isRemote(target.cli) ? 'remote' : sessionRuntime.shared(target) ? 'codex' : 'tui',error);
     },
     assertWritable:()=>{if(isLocked())throw lockedError();},
-    prepare:async(parentId,targetId,payload)=>{
-      const parent=store.get(parentId),target=store.get(targetId);
-      if(!delegationSupported(parent,target,session=>sessionRuntime.shared(session)))
-        throw new ApiError(409,'delegation-unsupported','Follow-up requires a shared Codex parent with a Claude, Cursor, Vibe, or shared Codex target, or a Claude parent with an existing Cursor or Vibe target.');
-      if(sessionRuntime.shared(parent))codexInput.context(parentId);
-      if(!['waiting','idle','stopped','unloaded'].includes(await delegationState(targetId)))
-        throw new ApiError(409,'delegation-busy','The target is already working or needs input.');
-      const shared=sessionRuntime.shared(target),source=codexInput.agentSource(parentId);
-      // A /clear moves a Cursor pane to a new chat (and /clear a Vibe pane to a
-      // new session), and the 20 s pin watcher may not have run yet.
-      if(!shared&&target.cli==='cursor')refreshCursorPin(targetId);
-      if(!shared&&target.cli==='vibe')refreshVibePin(targetId);
-      const chat=!shared&&target.cli==='cursor' ? store.get(targetId)?.sessionUuid : null;
-      const vibe=!shared&&target.cli==='vibe' ? store.get(targetId)?.sessionUuid : null;
-      // A fresh Cursor chat or Vibe session (after /clear) has no transcript until its first message; follow it by id.
-      const file=shared ? await sharedCodexRollout(target) : chat ? await cursorTranscriptPath(chat) : vibe ? await vibeTranscriptPath(vibe) : (await traceLocation(store.get(targetId)))?.path;
-      if(!file&&!chat&&!vibe)throw new ApiError(409,'delegation-trace','A pinned existing native trace is required before delegation.');
-      const name=String(source.name||source.id).replace(/[\x00-\x1f\x7f\[\]]/g,' ');
-      const expectedText=shared ? `[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${payload}` : `[message from ${parent.name}:] ${payload}`;
-      const checkpoint=file ? traceCheckpoint(file) : {file:null};
-      return {cli:target.cli,expectedText,
-        cursor:chat ? {...checkpoint,chat} : (!vibe ? checkpoint : undefined),
-        vibe:vibe ? {...checkpoint,session:vibe,chat:vibe} : undefined};
-    },
+    prepare:makePrepare({store,shared:session=>sessionRuntime.shared(session),codexInput,state:delegationState,refreshCursorPin:id=>refreshCursorPin(id),refreshVibePin:id=>refreshVibePin(id),
+      sharedCodexRollout,cursorTranscriptPath,vibeTranscriptPath,traceLocation,traceCheckpoint}),
     dispatch:async(job,payload)=>{
       const target=store.get(job.targetId),parent=store.get(job.parentId);
       if(!['waiting','idle','stopped','unloaded'].includes(await delegationState(target.id)))
@@ -592,24 +571,7 @@ try {
       return deliver(target,{text:sessionRuntime.shared(target)?payload:`[message from ${parent.name}:] ${payload}`},parent.name,
         {agentSourceId:parent.id,requestId:job.id});
     },
-    notify:async(job,verify)=>{
-      const message=delegationResultText(job);
-      const parent=store.get(job.parentId);
-      if(parent && sessionRuntime.shared(parent))
-        return codexInput.sendFromAgent(job.parentId,{text:message,requestId:job.callbackId},job.targetId,{cancelled:verify});
-      if(parent?.cli==='claude'){
-        verify();
-        const source=codexInput.agentSource(job.targetId);
-        const name=String(source.name||source.id).replace(/[\x00-\x1f\x7f\[\]]/g,' ');
-        const attributed=`[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${message}`;
-        return notifyClaudeOnce(path.join(DATA_DIR,'delegations'),job.callbackId,async()=>{
-          verify();
-          const started=await deliver(parent,{text:attributed},name,{agentSourceId:source.id,requestId:job.callbackId});
-          return {ok:true,queued:true,started:!!started};
-        });
-      }
-      throw new ApiError(409,'delegation-unsupported','This parent cannot receive a delegation callback.');
-    },
+    notify:makeNotify({store,shared:session=>sessionRuntime.shared(session),codexInput,deliver:(...args)=>deliver(...args),dir:path.join(DATA_DIR,'delegations')}),
   });
   delegations.start();
 } catch {console.error('[delegations] journal unavailable; automatic follow-up disabled');}
