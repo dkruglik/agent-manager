@@ -25,5 +25,7 @@ server/build-info.json
 update-from-fork.sh
 .vibe
 AGENTS.md
+AGENT.md
+CLAUDE.md
 .grok
 AGENT.md
