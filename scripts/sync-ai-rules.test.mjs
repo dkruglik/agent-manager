@@ -123,7 +123,7 @@ describe("repository state", () => {
       .filter((file) => /^alwaysApply: true$/m.test(splitFrontmatterText(read(`.cursor/rules/${file}`))))
       .map((file) => file.slice(0, 2))
       .sort();
-    assert.deepEqual(alwaysOn, ["15", "40"]);
+    assert.deepEqual(alwaysOn, ["00", "01", "15", "16", "17", "18", "40"]);
   });
 
 });
