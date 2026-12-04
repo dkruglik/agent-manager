@@ -126,5 +126,5 @@ try {
 
 }finally{
  if(child&&child.exitCode===null&&child.signalCode===null){const done=once(child,'exit');child.kill('SIGTERM');await done;}
- for(const ws of wss.clients)ws.terminate();await new Promise(r=>wss.close(r));await new Promise(r=>native.close(r));fs.rmSync(root,{recursive:true,force:true});
+ for(const ws of wss.clients)ws.terminate();await new Promise(r=>wss.close(r));await new Promise(r=>native.close(r));fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100}); // a grandchild may still be writing
 }

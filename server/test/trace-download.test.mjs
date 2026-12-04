@@ -58,6 +58,8 @@ const stop = async () => {
   const dead = new Promise((r) => backend.on('exit', r));
   backend.kill('SIGTERM');
   await Promise.race([dead, sleep(4_000)]);
+  // Still up after the grace period: kill it, or it keeps writing into TMP.
+  if (backend.exitCode === null && backend.signalCode === null) { backend.kill('SIGKILL'); await dead; }
   backend = null;
 };
 
@@ -183,7 +185,7 @@ try {
   check('no exceptions', false, String(e && e.message ? e.message : e));
   console.log(`--- server log tail ---\n${logs.slice(-1200)}`);
 } finally {
-  backend?.kill('SIGTERM');
+  await stop(); // the backend writes into TMP until it has exited
   fs.rmSync(TMP, { recursive: true, force: true });
 }
 
