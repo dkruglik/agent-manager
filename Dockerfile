@@ -38,6 +38,12 @@ RUN git config --system safe.directory '*' \
     && git config --system user.name 'Agent Manager' \
     && git config --system user.email 'agents@agent-manager.local'
 
+ARG GO_VERSION=1.27.4
+RUN curl -fsSLo /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
+ && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz \
+ && ln -s /usr/local/go/bin/go /usr/local/bin/go \
+ && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt   
+
 # GitHub CLI (auths from a GH_TOKEN Space secret automatically).
 RUN mkdir -p -m 755 /etc/apt/keyrings \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
