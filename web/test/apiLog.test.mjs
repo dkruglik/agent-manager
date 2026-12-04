@@ -513,7 +513,7 @@ try {
     await new Promise((r) => setTimeout(r, 80));
     return { pinned: !!document.querySelector('.al-card.pinned'), rings: document.querySelectorAll('.al-held-ring').length };
   });
-  const letGo = await page.evaluate(async () => {
+  await page.evaluate(async () => {
     return {};
   });
   // Whether the card then shows a preview depends on where the pointer happens

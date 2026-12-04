@@ -103,9 +103,9 @@ try {
     const page = await openFixture(browser, '\x1b[?1000l\x1b[?1006l\x1b[?1049hone\r\ntwo\r\n');
     await drag(page, 200, 500, true);
     await page.waitForFunction(() => window.sent.some((m) => m.t === 'i'));
-    const keys = (await inputs(page)).join('').match(/\x1b[\[O]A/g) ?? [];
+    const keys = (await inputs(page)).join('').match(/\x1b[[O]A/g) ?? [];
     assert.ok(keys.length >= 3, `a downward drag sends up-arrow keys, got ${keys.length}`);
-    assert.equal((await inputs(page)).join('').replace(/\x1b[\[O]A/g, ''), '', 'only up-arrow keys are sent');
+    assert.equal((await inputs(page)).join('').replace(/\x1b[[O]A/g, ''), '', 'only up-arrow keys are sent');
     await page.close();
   }
   {

@@ -4,7 +4,6 @@
 // fixture fleet into someone else's instance and measure someone else's build.
 // This holds a stub on the port, asks the helper to start there, and requires
 // a rejection with zero writes to the stub. Run with:  node test/fixtureServer.test.mjs
-import assert from 'node:assert/strict';
 import http from 'node:http';
 import { startFixtureServer } from './helpers/fixture-server.mjs';
 

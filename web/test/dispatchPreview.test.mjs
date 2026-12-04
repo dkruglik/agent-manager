@@ -17,14 +17,11 @@
 // Never starts an agent, never opens a real socket.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { chromiumLaunchOptions } from '../../scripts/test-chromium.mjs';
 import { buildFixture, mountReader, tmp } from './helpers/dispatchReader.mjs';
 
-const bundle = await buildFixture();
+await buildFixture();
 
 const browser = await chromium.launch(chromiumLaunchOptions());
 let failed = 0;
@@ -125,7 +122,7 @@ try {
         await icon.evaluate((e) => e.focus({ preventScroll: true }));
         await p.waitForSelector('.dx-pop:not([style*="hidden"])', { timeout: 5_000 });
         await p.waitForTimeout(300);
-        const c1 = await card();
+        await card();
         const b1 = await iconBox(icon);
         await p.keyboard.press('ArrowUp');
         await p.waitForTimeout(400);

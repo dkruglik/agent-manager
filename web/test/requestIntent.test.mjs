@@ -122,7 +122,7 @@ try {
   // not the app's origin. Read-only content remains navigable.
   await tab.evaluate((origin) => {
     const preview = document.createElement('iframe'); preview.setAttribute('sandbox', 'allow-scripts');
-    preview.srcdoc = `<script>fetch(${JSON.stringify(origin + '/api/fixture')},{method:'POST',mode:'no-cors',body:'fixture'}).finally(()=>parent.postMessage('preview-done','*'))<\/script>`;
+    preview.srcdoc = `<script>fetch(${JSON.stringify(origin + '/api/fixture')},{method:'POST',mode:'no-cors',body:'fixture'}).finally(()=>parent.postMessage('preview-done','*'))</script>`;
     window.previewDone = new Promise((resolve) => window.addEventListener('message', (event) => { if (event.data === 'preview-done') resolve(); }));
     document.body.append(preview);
   }, fixture.origin);
