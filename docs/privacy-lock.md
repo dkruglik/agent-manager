@@ -158,6 +158,12 @@ as it runs:
   whether or not the response that started it is still open, and never
   replayed. If the agent had to be started for it, it stays started (the lock
   never stops agents); it just receives nothing.
+- *Queued prompts* (a `requestId` prompt to a pane, see
+  [delegation workflow](agent-delegation-workflow.md)): a `pending` outbox row
+  was already admitted when its caller got `200`, so it is typed after the
+  lock clears, on purpose. It is not a request the lock dropped. An attempt
+  that the lock aborts while it runs is dropped: the row ends `cancelled` with
+  reason `space-locked` and is never replayed.
 - *Inserting attachments* (`/api/sessions/:id/attachments/insert`) types one
   command per file with waits in between; the lock stops the sequence where it
   stands, and the remaining commands are never typed.
