@@ -23,6 +23,8 @@ scripts/sync-ai-rules.mjs
 server/build-info.json
 # Local helper for pulling from the fork; not part of the repo.
 update-from-fork.sh
+# Progress ledger of an unattended /am-feature-impl run (.claude/skills).
+.agent-run.json
 .vibe
 AGENTS.md
 AGENT.md
