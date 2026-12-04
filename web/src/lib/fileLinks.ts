@@ -16,6 +16,7 @@ export type LinkedFileSource = {
 // Decode URL paths once; literal paths in code spans/terminals stay literal.
 export function parseFileReference(value: string, encoded = true): { file: string; line?: number; column?: number } | null {
   let file = value.trim();
+  // eslint-disable-next-line no-control-regex -- a file reference with control characters is refused
   if (!file || file.startsWith('#') || file.startsWith('//') || /[\x00-\x1f]/.test(file)) return null;
   if (/^(?:https?|javascript|vbscript|data|mailto|tel|ftp|vscode):/i.test(file)) return null;
   if (/^file:\/\//i.test(file)) {
@@ -34,6 +35,7 @@ export function parseFileReference(value: string, encoded = true): { file: strin
     file = file.split('#')[0].split('?')[0];
     try { file = decodeURIComponent(file); } catch { return null; }
   }
+  // eslint-disable-next-line no-control-regex -- a decoded name with control characters or a backslash is refused
   if (!file || /[\x00-\x1f\\]/.test(file)) return null;
   return { file, ...(line && Number.isSafeInteger(line) ? { line } : {}), ...(column && Number.isSafeInteger(column) ? { column } : {}) };
 }

@@ -6,6 +6,7 @@
 // editor arrives (a tick or two) the plain <pre> below is on screen, so opening
 // a file never shows an empty box.
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { EditorView } from '@codemirror/view'; // type only: nothing of CodeMirror loads with this file
 
 // ---- lazy module handles -------------------------------------------------
 // One dynamic import for the editor core, one per language. Vite splits each
@@ -49,7 +50,7 @@ export type CodeViewProps = {
 
 export default function CodeView({ text, name, editable, onChange, onSave, theme, wrap = false, line, column }: CodeViewProps) {
   const host = useRef<HTMLDivElement | null>(null);
-  const view = useRef<any>(null);
+  const view = useRef<EditorView | null>(null);
   const core = useRef<CM | null>(null);
   const [ready, setReady] = useState(false);
 

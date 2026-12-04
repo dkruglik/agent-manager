@@ -17,7 +17,6 @@ import {
 } from '../lib/attachments';
 import type { PendingAttachment, PendingPrompt } from '../lib/attachments';
 import Attachments from './Attachments';
-import Logo from './Logo';
 import StateLogo from './StateLogo';
 import DeprecatedNotice, { deprecationNote } from './DeprecatedNotice';
 import Composer from './conversation/Composer';
@@ -751,7 +750,7 @@ export default function Overview({ clis, tree, chip, sort, query, view, archived
     const inner = el.closest('.ov-sec')?.querySelector('.ov-drawer-in') as HTMLElement | null;
     const h = inner?.scrollHeight || 180;
     setDurs((prev) => ({ ...prev, [gid]: Math.min(460, Math.max(170, Math.round(h * 1.4))) }));
-    setCollapsed((c) => { const n = new Set(c); n.has(gid) ? n.delete(gid) : n.add(gid); return n; });
+    setCollapsed((c) => { const n = new Set(c); if (n.has(gid)) n.delete(gid); else n.add(gid); return n; });
   };
 
   const renderItem = (s: Session) => {

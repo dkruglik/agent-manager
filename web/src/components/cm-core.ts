@@ -9,7 +9,7 @@ import { EditorState, Compartment, type Extension } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, rectangularSelection, highlightSpecialChars } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
-import { HighlightStyle, syntaxHighlighting, indentUnit, bracketMatching, foldGutter, StreamLanguage, LanguageSupport } from '@codemirror/language';
+import { HighlightStyle, syntaxHighlighting, indentUnit, bracketMatching, foldGutter, StreamLanguage, LanguageSupport, type StreamParser } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 
 // ---- palette -------------------------------------------------------------
@@ -69,7 +69,7 @@ async function languageFor(name: string): Promise<Extension | null> {
   const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.')) : '';
   const base = lower.slice(lower.lastIndexOf('/') + 1);
 
-  const legacy = async (pick: (m: any) => any) =>
+  const legacy = async (pick: (m: typeof import('@codemirror/legacy-modes/mode/shell')) => StreamParser<unknown>) =>
     StreamLanguage.define(pick(await import('@codemirror/legacy-modes/mode/shell')));
 
   switch (ext) {

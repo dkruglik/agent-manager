@@ -171,7 +171,7 @@ export function patchSummary(text: string): string {
 
 export function argSummary(text: string): string {
   if (text.startsWith('*** Begin Patch')) return patchSummary(text) || oneLine(text, 70);
-  let v: unknown = null;
+  let v: unknown;
   try { v = JSON.parse(text); } catch {
     // A block the reader had to cut mid-JSON still names what it acted on.
     for (const k of ARG_KEYS) {

@@ -42,7 +42,7 @@ const fmtAgo = (ts?: number) => {
 };
 
 export default function Sidebar({
-  clis, tree, activeRef, focusedId, defaultPath, ages, unread, settling,
+  clis, tree, activeRef, defaultPath, ages, unread, settling,
   onActivate, onOpenSession, onNewSession, onNewGroup, onRenameGroup, onRenameSession, onDeleteGroup,
   onArchiveSession, onUnarchiveSession, onSetRemotePaused, onDeleteSession, onTraceHandover, handoverFor, onHandoverHandled, onMove, onDragState, onOpenSettings, previewBar, theme, onToggleTheme, onQuickStart,
   onPrepareQuickStart,
@@ -720,7 +720,7 @@ export default function Sidebar({
           onClick={() => onActivate(ref)}
           onDoubleClick={(e) => { e.stopPropagation(); startEdit(ref, g.name); }}
         >
-          <button className="caret" onClick={(e) => { e.stopPropagation(); setCollapsed((c) => { const n = new Set(c); n.has(g.id) ? n.delete(g.id) : n.add(g.id); return n; }); }}>{open ? '▾' : '▸'}</button>
+          <button className="caret" onClick={(e) => { e.stopPropagation(); setCollapsed((c) => { const n = new Set(c); if (n.has(g.id)) n.delete(g.id); else n.add(g.id); return n; }); }}>{open ? '▾' : '▸'}</button>
           {editing ? (
             <input
               autoFocus className="rename" value={editName}

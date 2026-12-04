@@ -11,8 +11,9 @@
 //
 // pdf.js is lazy — the ~1 MB library only loads when a PDF is actually opened.
 import { useEffect, useRef, useState } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 
-let libPromise: Promise<any> | null = null;
+let libPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 async function loadPdfjs() {
   libPromise ??= (async () => {
     const pdfjs = await import('pdfjs-dist');
@@ -32,7 +33,7 @@ export default function PdfView({ src, onPages }: { src: string; onPages?: (n: n
 
   useEffect(() => {
     let alive = true;
-    let doc: any = null;
+    let doc: PDFDocumentProxy | null = null;
     (async () => {
       try {
         const pdfjs = await loadPdfjs();
@@ -65,11 +66,14 @@ export default function PdfView({ src, onPages }: { src: string; onPages?: (n: n
           const ctx = canvas.getContext('2d');
           if (ctx) await page.render({ canvasContext: ctx, viewport, canvas }).promise;
         }
-      } catch (e: any) {
+      } catch (e) {
         if (alive) setErr(String(e?.message || e));
       }
     })();
-    return () => { alive = false; doc?.destroy?.(); };
+    // pdf.js 6 puts destroy() on the loading task, not on the document, so this
+    // optional call does nothing today. Kept as it was: releasing the loading
+    // task is a behavior change, not a lint fix.
+    return () => { alive = false; (doc as { destroy?: () => void } | null)?.destroy?.(); };
   }, [src, onPages]);
 
   if (err) {
