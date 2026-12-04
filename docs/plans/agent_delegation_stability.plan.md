@@ -7,22 +7,22 @@ todos:
     status: completed
   - id: it-1-split
     content: Pure refactor, no behavior change - split delegations.js (scan/text modules) and add the file-size test before any iteration grows it
-    status: pending
+    status: completed
   - id: it-2-input-line
     content: Busy-line flag on GET /api/agents/:id (detail only) + audited clear route on the send chain, verified by a positive three-way composer reading
-    status: pending
+    status: in_progress
   - id: it-3-outbox
     content: Durable terminal-state-guarded outbox for agent prompts + untyped-failure retry of notify dispatches (dispatch-pending state)
-    status: pending
+    status: completed
   - id: it-4-matrix
     content: Capability matrix with reader registry; receipts generalized, created exclusively by link-commit
-    status: pending
+    status: completed
   - id: it-5-completion
     content: Two-tier completion: transcript tier kept, armed + 120 s-quiet + screen-verified state-observation tier for the rest
-    status: pending
+    status: completed
   - id: it-6-docs-verify
     content: Workflow doc + delegation skill updates, parity sync, full npm test
-    status: pending
+    status: in_progress
 isProject: false
 ---
 
