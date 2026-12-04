@@ -42,7 +42,8 @@ ARG GO_VERSION=1.27.4
 RUN curl -fsSLo /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
  && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz \
  && ln -s /usr/local/go/bin/go /usr/local/bin/go \
- && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt   
+ && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
+ && GOBIN=/usr/local/bin /usr/local/go/bin/go install golang.org/x/vuln/cmd/govulncheck@latest  
 
 # GitHub CLI (auths from a GH_TOKEN Space secret automatically).
 RUN mkdir -p -m 755 /etc/apt/keyrings \
