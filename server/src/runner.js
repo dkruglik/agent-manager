@@ -3644,6 +3644,18 @@ export function stop(id) {
   if (stopTarget?.cli === 'vibe') refreshVibePin(id);
   stopping.add(id);
   try { host.pty.kill(); } catch {}
+  escalateStop(id, host);
+}
+
+// One SIGHUP is not always enough: a shell still starting up, or one that
+// ignores it, survives and keeps its PTY (and the process) alive. Give it a
+// moment to exit on its own, then SIGKILL whatever this stop() left running.
+const STOP_ESCALATE_MS = Number(process.env.AM_STOP_ESCALATE_MS) || 5000;
+function escalateStop(id, host) {
+  setTimeout(() => {
+    if (hosts.get(id) !== host) return; // exited, or already relaunched
+    try { host.pty.kill('SIGKILL'); } catch {}
+  }, STOP_ESCALATE_MS).unref();
 }
 
 function findClaudeTranscriptIn(projectsRoot, uuid, preferredSlug) {
