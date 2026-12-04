@@ -1326,6 +1326,9 @@ async function readTraceFile(p, size) {
   } finally { await fh.close(); }
 }
 
+// Set while a build that a fresh request asked for is running (see memoized).
+let unthrottledBuild = false;
+
 async function statsFor(p, parser, quietMs = 0) {
   const c = fileCache.get(p);
   const now = Date.now();
@@ -1354,7 +1357,12 @@ async function statsFor(p, parser, quietMs = 0) {
   // than the loop — but a cold or failed pool falls back to parsing here, and
   // a heavy file re-parsed every 10s is a core lost even off-thread. The 60s
   // ceiling bounds how stale such a file's digest can get.
-  if (c && c.cost > 150 && Date.now() - c.at < Math.min(60_000, c.cost * 10)) return c.parsed;
+  //
+  // A build a fresh request asked for (traceDigests({since})) skips the wait:
+  // the caller needs what is on disk now, and on a loaded host even a tiny
+  // transcript can time as heavy, which served a just-written reply stale.
+  // Only changed files get here (an unchanged key returned above).
+  if (!unthrottledBuild && c && c.cost > 150 && Date.now() - c.at < Math.min(60_000, c.cost * 10)) return c.parsed;
   const kind = PARSER_KIND.get(parser);
   const t0 = Date.now();
   const parsed = await parseOffThread(p, m.size, kind);
@@ -1366,6 +1374,13 @@ async function statsFor(p, parser, quietMs = 0) {
   fileCache.set(p, { key, parsed, cost, at: t0, statAt: now, mtimeMs: m.mtimeMs });
   return parsed;
 }
+
+// Exposed for tests: the throttle's inputs are a past parse's cost and age.
+export const __statsForTest = (p, parser, { unthrottled = false } = {}) => {
+  const prev = unthrottledBuild; unthrottledBuild = unthrottled;
+  return statsFor(p, parser).finally(() => { unthrottledBuild = prev; });
+};
+export const __seedFileCostForTest = (p, cost) => { const c = fileCache.get(p); if (c) { c.cost = cost; c.at = Date.now(); } };
 
 const PARSERS = { claude: parseClaude, codex: parseCodex, openclaw: parseOpenClaw, fx: parseFx, cursor: parseCursor, vibe: parseVibe };
 const PARSER_KIND = new Map(Object.entries(PARSERS).map(([k, fn]) => [fn, k]));
@@ -1848,15 +1863,16 @@ async function buildImpl() {
 // kicked off a fresh overlapping build and pinned the event loop (the Overview
 // lag). The first-ever call (no cached value) awaits the build once.
 let building = null;
-function memoized(force = false) {
+function memoized(force = false, unthrottled = false) {
   const fresh = !force && resultMemo.val && Date.now() - resultMemo.ts < TTL;
   if (fresh) return resultMemo.val;
   if (!building) {
     const startedAt = Date.now();
+    unthrottledBuild = unthrottled;
     building = build()
       .then((v) => { v.startedAt = startedAt; resultMemo = { ts: Date.now(), val: Promise.resolve(v) }; return v; })
       .catch(() => resultMemo.val || Promise.resolve({ perSession: new Map(), digests: new Map(), other: emptyStats(), totals: emptyStats(), sessions: store.list() }))
-      .finally(() => { building = null; });
+      .finally(() => { building = null; unthrottledBuild = false; });
   }
   return resultMemo.val || building;
 }
@@ -1899,7 +1915,7 @@ export async function buildTraces() {
 export async function traceDigests({fresh = false, since = 0} = {}) {
   let result = await (fresh && building ? building : memoized());
   for (let i = 0; i < 2 && since && (result.startedAt || 0) < since; i++) {
-    memoized(true);
+    memoized(true, true);
     result = await (building || memoized());
   }
   return result.digests;
