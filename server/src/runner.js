@@ -3650,12 +3650,14 @@ export function stop(id) {
 // One SIGHUP is not always enough: a shell still starting up, or one that
 // ignores it, survives and keeps its PTY (and the process) alive. Give it a
 // moment to exit on its own, then SIGKILL whatever this stop() left running.
-const STOP_ESCALATE_MS = Number(process.env.AM_STOP_ESCALATE_MS) || 5000;
+// The default matches the flush allowance stopAll() gives CLIs on shutdown, so
+// closing one pane never cuts a slow-flushing agent shorter than closing all.
+export const stopEscalateMs = () => Number(process.env.AM_STOP_ESCALATE_MS) || DEFAULT_STOP_ALL_TIMEOUT_MS;
 function escalateStop(id, host) {
   setTimeout(() => {
     if (hosts.get(id) !== host) return; // exited, or already relaunched
     try { host.pty.kill('SIGKILL'); } catch {}
-  }, STOP_ESCALATE_MS).unref();
+  }, stopEscalateMs()).unref();
 }
 
 function findClaudeTranscriptIn(projectsRoot, uuid, preferredSlug) {
