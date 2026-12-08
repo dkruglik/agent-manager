@@ -269,6 +269,26 @@ check('vibe: typed text reads text', () => assert.equal(reading(vibeTyped), 'tex
 // Read off the live mistral-agent-1 pane (tail API) with a line typed and not submitted: two spaces after the marker.
 const vibeTypedLive = vibeScreen(['>  clear-test-line zz 1111', '', ''], 2, 26);
 check('vibe: a typed line read off a live pane reads text', () => assert.equal(reading(vibeTypedLive), 'text'));
+// A real Vibe tool-approval dialog (ask mode), read off the live mistral-agent-1 pane with the tail API and
+// not answered. No composer is on screen, so `clear` must never write Ctrl+U here.
+const vibeApproval = [
+  '■ Running 1 command, loaded 2 skills, th… █', '',
+  '┌─────────────────────────────────────────┐',
+  '│                                         │',
+  '│   1. Allow once                         │',
+  '│   2. Allow for remainder of this sessi… │',
+  '│   3. Always allow (this exact command)  │',
+  '│   4. Deny                               │',
+  '└─────────────────────────────────────────┘',
+  '…/ForkAgentManager ⧉ usage ▆ 71% · ctx ▁ 6%',
+];
+check('vibe: an approval dialog reads unreadable wherever the cursor is', () => {
+  for (let cursorRow = 0; cursorRow < vibeApproval.length; cursorRow++) {
+    const g = grid(vibeApproval, cursorRow, 3);
+    assert.equal(reading(g), 'unreadable', `cursor on row ${cursorRow}`);
+    assert.equal(reading(g, undefined, false), 'unreadable', `not quiet, cursor on row ${cursorRow}`);
+  }
+});
 check('vibe: a multi-row line reads text', () => assert.equal(reading(vibeMulti), 'text'));
 check('vibe: a narrow pane (short leading run) still locates its own composer, never a rule higher up', () => {
   const top = '─'.repeat(4) + ' Mistral Large 4 (strong)[high] · auto approve ─';
