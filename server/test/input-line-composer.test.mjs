@@ -266,6 +266,9 @@ check('vibe: the empty composer is located and reads empty', () => {
   assert.equal(reading(vibeEmpty), 'empty');
 });
 check('vibe: typed text reads text', () => assert.equal(reading(vibeTyped), 'text'));
+// Read off the live mistral-agent-1 pane (tail API) with a line typed and not submitted: two spaces after the marker.
+const vibeTypedLive = vibeScreen(['>  clear-test-line zz 1111', '', ''], 2, 26);
+check('vibe: a typed line read off a live pane reads text', () => assert.equal(reading(vibeTypedLive), 'text'));
 check('vibe: a multi-row line reads text', () => assert.equal(reading(vibeMulti), 'text'));
 check('vibe: a narrow pane (short leading run) still locates its own composer, never a rule higher up', () => {
   const top = '─'.repeat(4) + ' Mistral Large 4 (strong)[high] · auto approve ─';
