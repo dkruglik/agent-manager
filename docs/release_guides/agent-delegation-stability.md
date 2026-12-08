@@ -94,7 +94,7 @@ Action (clears the unsent line of the target; safe because it only sends Ctrl+U 
 curl -s -X POST "<AM_URL>/api/agents/<TARGET_ID>/input-line?from=<AM_ID>" -H 'content-type: application/json' -d '{"action":"clear"}'
 ```
 
-Allowed for the operator or the parent of an active delegation (otherwise `403`). Expected: a 200 answer once the line is verified empty. `409 input-line-unreadable` means nothing was written; `409 input-line-not-cleared` means the line still holds text after 3 writes. This is the expected answer on Vibe panes (see Known limits).
+Allowed for the operator or the parent of an active delegation (otherwise `403`). Expected: a 200 answer once the line is verified empty. `409 input-line-unreadable` means nothing was written; `409 input-line-not-cleared` means the line still holds text after 3 writes. On Vibe panes the empty composer was recorded from a live pane, but Ctrl+U on a typed Vibe line is not live-verified: `input-line-not-cleared` there means Ctrl+U did not empty it (see Known limits).
 
 ### 5. Notify delegation completes for a CLI without a reader
 
@@ -134,7 +134,7 @@ No database migration needs undoing.
 
 ## Known limits
 
-- TODO(operator): the `clear` input-line route does not work on Vibe panes. No Vibe composer was recorded (Vibe needs credentials to show one), so it answers `409 input-line-unreadable`. The plan (Context and REQ-2, it-2 left `in_progress`) must be amended before merge to say `clear` does not cover Vibe, or a Vibe composer must be recorded first. The Vibe incident that motivated the plan is therefore not fixed by this route.
+- TODO(operator): live-verify `clear` on a typed Vibe line. The empty Vibe composer was recorded from a live pane and the route now covers Vibe, but the typed-line grids are synthesized and Ctrl+U on a real typed Vibe line has not been observed. The route verifies after writing and answers `409 input-line-not-cleared` if it does not work.
 - A `requestId` is idempotent for about 25 h (1 h TTL plus 24 h pruning).
 - The state tier is an inference from screen quiet, not an exact transcript match.
 - Plan items it-2 and it-6 are still `in_progress` in the plan front matter.

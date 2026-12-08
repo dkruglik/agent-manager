@@ -199,9 +199,11 @@ the audited origin. Errors are `409`:
 | `input-pane-view` | The pane shows a view (agents or transcript view); nothing was written. |
 | `input-not-ready` | The session is not running or was replaced. |
 
-`clear` does **not** work on Vibe panes yet. No real Vibe composer has been
-recorded (Vibe needs credentials to show one), so `clear` answers
-`409 input-line-unreadable` there until one is.
+`clear` covers Vibe panes. Vibe's composer (a rule with a title above a `>`
+row) is located like the other ruled composers, and its empty state was recorded
+from a live Vibe pane. Ctrl+U on a typed Vibe line is not live-verified: the
+route verifies after writing and answers `409 input-line-not-cleared` if the
+line is still not empty.
 
 ### Observe a peer without requesting a callback
 

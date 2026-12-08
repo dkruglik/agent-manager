@@ -243,5 +243,38 @@ check('a reading never mutates the snapshot or the recorded picture', () => {
   assert.equal(JSON.stringify([snap, empty]), before);
 });
 
+
+console.log('\n# Vibe: a composer whose top rule carries a title');
+// Only `vibeEmpty` was read off a live Vibe pane (the tail API, nothing typed
+// into it). `vibeTyped` and `vibeMulti` are SYNTHESIZED from it: the same
+// screen with the text on the composer row and the cursor after it.
+const VIBE_TOP = '─'.repeat(65) + ' Mistral Large 4 (strong)[high] · auto approve ─';
+const VIBE_RULE = '─'.repeat(VIBE_TOP.length);
+const vibeScreen = (composer, cursorRow, cursorCol, below = []) => grid([
+  ' '.repeat(92) + '○ 11 agents · ≡ 3/15',
+  VIBE_TOP,
+  ...composer,
+  VIBE_RULE,
+  '← sessions · /data/workspaces/ReverseATS-3                                usage ████▎  70% · ctx ████▏  279k/400k',
+  ...below,
+], cursorRow, cursorCol);
+const vibeEmpty = vibeScreen(['>', '', ''], 2, 2);
+const vibeTyped = vibeScreen(['> hello there', '', ''], 2, 13);
+const vibeMulti = vibeScreen(['> hello there', '  second line', '  third'], 4, 7);
+check('vibe: the empty composer is located and reads empty', () => {
+  assert.equal(composerShape(vibeEmpty).located, true);
+  assert.equal(reading(vibeEmpty), 'empty');
+});
+check('vibe: typed text reads text', () => assert.equal(reading(vibeTyped), 'text'));
+check('vibe: a multi-row line reads text', () => assert.equal(reading(vibeMulti), 'text'));
+check('vibe: a menu under the box stays unreadable', () => {
+  assert.equal(reading(vibeScreen(['> hello there', '', ''], 2, 13, ['  1. Yes', '  Esc to cancel'])), 'unreadable');
+  assert.equal(reading(vibeScreen(['>', '', ''], 2, 2, ['  1. Yes'])), 'unreadable');
+});
+check('a titled rule with no prompt row under it is not a box', () => {
+  const g = grid(['  answer', VIBE_TOP, '  plain text', '', VIBE_RULE, '  footer'], 0, 0);
+  assert.equal(composerShape(g).located, false);
+});
+
 if (failed) { console.log(`\ninput-line-composer: ${failed} failed`); process.exit(1); }
 console.log('\ninput-line-composer: the composer is the box, not the cursor\'s row');

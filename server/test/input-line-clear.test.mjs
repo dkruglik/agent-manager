@@ -57,7 +57,9 @@ const RULE = '\\u2500'.repeat(60);
 let lines = (mode().prefill || '').split('\\n');
 const draw = () => {
   const m = mode();
-  const rows = ['  an earlier answer', RULE, ...lines.map((l, i) => (i ? '  ' : '\\u276f\\u00a0') + l), RULE, '  Opus footer', ...(m.footer || [])];
+  const rows = m.vibe
+    ? ['  \\u25cb 11 agents', '\\u2500'.repeat(30) + ' Mistral Large 4 (strong)[high] \\u00b7 auto approve \\u2500', ...lines.map((l, i) => (i ? '  ' : '> ') + l), '', '', RULE, '\\u2190 sessions', ...(m.footer || [])]
+    : ['  an earlier answer', RULE, ...lines.map((l, i) => (i ? '  ' : '\\u276f\\u00a0') + l), RULE, '  Opus footer', ...(m.footer || [])];
   const row = 3 + lines.length - 1, col = 2 + lines[lines.length - 1].length;
   process.stdout.write('\\x1b[2J\\x1b[H' + rows.join('\\r\\n') + '\\x1b[' + (row) + ';' + (col + 1) + 'H');
 };
@@ -320,10 +322,26 @@ try {
   plain.ws.close();
 
   console.log('\n# Vibe');
-  await check('clear is not offered on a CLI with no recorded composer', () => {
-    assert.equal(runner.clearSupported('vibe'), false);
+  await check('clear is offered on every CLI, Vibe included', () => {
+    assert.equal(runner.clearSupported('vibe'), true);
     assert.equal(runner.clearSupported('claude'), true);
   });
+  // A Vibe-shaped screen: the top rule carries a title, `>` is the prompt.
+  const vibeOk = await boxed({ vibe: true, prefill: 'a vibe draft', ctrlU: 'all' });
+  const vibeCleared = await clear(vibeOk.id);
+  await check('a typed Vibe line is cleared and verified empty', async () => {
+    assert.equal(vibeCleared.status, 200, `answered ${vibeCleared.status}`);
+    assert.equal((await vibeCleared.json()).cleared, true);
+    assert.equal(writes(), 1);
+  });
+  vibeOk.ws.close();
+  const vibeStuck = await boxed({ vibe: true, prefill: 'a vibe draft', ctrlU: 'none' });
+  const vibeNot = await clear(vibeStuck.id);
+  await check('a Vibe line that Ctrl+U does not empty answers input-line-not-cleared', async () => {
+    assert.equal(vibeNot.status, 409);
+    assert.equal((await vibeNot.json()).code, 'input-line-not-cleared');
+  });
+  vibeStuck.ws.close();
 
   console.log('\n# the parent of an active delegation job (REQ-4)');
   const parent = await opts('test-repaint', 'parent');

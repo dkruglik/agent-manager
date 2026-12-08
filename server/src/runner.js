@@ -2726,10 +2726,20 @@ const isRule = (text) => {
   return bare.length >= 8 && /^[\u2500-\u257f\s]+$/.test(bare) && /[\u2500-\u257f]/.test(bare);
 };
 
+/**
+ * A rule that carries a title (Vibe: `──── Mistral Large 4 (strong)[high] · auto approve ─`):
+ * a run of box-drawing characters, a label, a box-drawing character at the end.
+ * It only counts as a box border when the row under it opens with a prompt
+ * marker, so a titled divider elsewhere is not taken for a composer.
+ */
+const isTitledRule = (text) => /^[\u2500-\u257f]{8,} \S.*[\u2500-\u257f]$/.test(String(text || '').trim());
+
 /** The lowest ruled box holding a prompt: its top and bottom rule rows, -1 when none. */
 function locateBox(lines) {
   const rules = [];
-  for (let i = lines.length - 1; i >= 0; i--) if (isRule(lines[i].text)) rules.push(i);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (isRule(lines[i].text) || (isTitledRule(lines[i].text) && i + 1 < lines.length && startsWithMarker(lines[i + 1].text))) rules.push(i);
+  }
   let top = -1, bottom = -1;
   for (let r = 0; r + 1 < rules.length && top < 0; r++) {
     const [low, high] = [rules[r], rules[r + 1]];
@@ -3136,10 +3146,10 @@ export function busyLine(id) {
 // Ctrl+U deletes to the start of the current line only, so a multi-line paste
 // needs repeats; past this the operator clears it by hand.
 export const CLEAR_MAX_WRITES = 3;
-// A CLI whose composer has no recording that proves it can be read positively
-// (docs: Vibe gate of the delegation stability plan): `clear` answers unreadable.
-const CLEAR_UNVERIFIED = new Set(['vibe']);
-export const clearSupported = (cli) => !CLEAR_UNVERIFIED.has(cli);
+// Every CLI is offered `clear`; whether it worked is decided by reading the
+// composer afterwards, never assumed. (Vibe's empty composer was recorded from
+// a live pane; Ctrl+U on a typed Vibe line is not live-verified.)
+export const clearSupported = (_cli) => true;
 
 export function unsubmittedInput(id) {
   const host = hosts.get(id);
