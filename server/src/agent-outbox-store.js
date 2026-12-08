@@ -17,14 +17,14 @@ export const validRow=r=>STATES.has(r.state) && isStr(r.text) && ['key','parentI
   && isNum(r.createdAt) && isNum(r.expiresAt) && isNum(r.attempts) && optNum(r.lastAttemptAt) && optNum(r.nextAttemptAt) && optNum(r.endedAt)
   && (r.reason===undefined || r.reason===null || isStr(r.reason)) && (r.answered===undefined || typeof r.answered==='boolean');
 
-/** Every row on disk. A file that is not JSON or whose version, id or name is wrong fails the whole load; a row with a bad field is skipped and logged once. */
-export function loadRows(dir) {
+/** Every row on disk. A file that is not JSON or whose version, id or name is wrong fails the whole load; a row with a bad field is skipped and logged once, and its id goes into `quarantined` so it stays reserved. */
+export function loadRows(dir,quarantined=new Set()) {
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   const rows=new Map();
   for(const name of fs.readdirSync(dir).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
     const row=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));
     if(!row || row.version!==1 || !uuid(row.id) || name!==row.id+'.json')throw new Error('Invalid outbox journal');
-    if(!validRow(row)){logOnce('outbox-load:'+row.id,new Error('invalid outbox row skipped'),{scope:'outbox',id:row.id});continue;}
+    if(!validRow(row)){logOnce('outbox-load:'+row.id,new Error('invalid outbox row skipped'),{scope:'outbox',id:row.id});quarantined.add(row.id);continue;}
     rows.set(row.id,row);
   }
   return rows;

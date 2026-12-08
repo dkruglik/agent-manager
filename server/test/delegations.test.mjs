@@ -539,19 +539,18 @@ test('B1: create refuses delegation-busy while an outbox attempt holds the targe
 
 test('A4: a tick failure that is not a lock or identity code is logged once per job and code',async t=>{
  const w=capture(t);const f=fixture(t);const id=await start(f);
- const real=f.options.identity;f.d.identity=sid=>{throw Object.assign(new Error('identity boom'),{code:'EIDBOOM'})};
+ f.d.identity=sid=>{throw Object.assign(new Error('identity boom'),{code:'EIDBOOM'})};
  await f.d.tick();await f.d.tick();
  assert.equal(w.filter(m=>m.includes(id)&&m.includes('EIDBOOM')).length,1,JSON.stringify(w));
  f.d.identity=sid=>{throw Object.assign(new Error('gone'),{code:'codex-unmapped'})};w.length=0;
  const g=fixture(t);const id2=await start(g);g.d.identity=f.d.identity;await g.d.tick();assert.equal(w.filter(m=>m.includes(id2)).length,0,'an identity code is expected');
- void real;
 });
 
 test('A4: a failed save after the notification paste is logged once with the job id and code',async t=>{
  const w=capture(t);const f=fixture(t);const id=await start(f);f.append(answer());f.state.parent='waiting';
  const real=f.d.save.bind(f.d);f.d.save=j=>{if(j.state==='delivered')throw Object.assign(new Error('disk full'),{code:'ENOSPC'});return real(j)};
  await f.d.tick();await settle(f);
- assert.ok(w.some(m=>m.includes(id)&&m.includes('ENOSPC')&&m.includes('disk full')),JSON.stringify(w));
+ assert.ok(w.some(m=>m.includes(id)&&m.includes('ENOSPC')&&!m.includes('disk full')),JSON.stringify(w));
 });
 
 test('A4: a classify port that throws is logged once per job and code, and the job is dispatch-uncertain',async t=>{
@@ -567,7 +566,7 @@ test('A2: the interval tick logs a rejected tick once per code; the store loss a
  f.d.tick=()=>Promise.reject(Object.assign(new Error('tick broke'),{code:'EDTICK'}));
  const stop=f.d.start();for(let i=0;i<2;i++){t.mock.timers.tick(5000);await new Promise(r=>setImmediate(r));}stop();
  assert.equal(w.filter(m=>m.includes('EDTICK')).length,1,JSON.stringify(w));
- w.length=0;const g=fixture(t);const id=await start(g);
+ w.length=0;const g=fixture(t);await start(g);
  g.lock(true);await g.d.tick();await g.d.tick();assert.equal(w.filter(m=>m.includes('unwritable')).length,1,JSON.stringify(w));
- g.lock(false);await g.d.tick();await g.d.tick();assert.equal(w.filter(m=>m.includes('writable again')).length,1,JSON.stringify(w));void id;
+ g.lock(false);await g.d.tick();await g.d.tick();assert.equal(w.filter(m=>m.includes('writable again')).length,1,JSON.stringify(w));
 });

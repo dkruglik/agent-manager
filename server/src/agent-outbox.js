@@ -24,7 +24,8 @@ export class AgentOutbox {
   constructor({dir,identity,state,deliver,assertWritable,now=Date.now,claimedElsewhere=()=>false,targetBusy=()=>false}) {
     Object.assign(this,{dir,identity,state,deliver,assertWritable,now,claimedElsewhere,targetBusy});
     this.busy=false;this.inflight=new Set();this.attemptingTargets=new Map(); // target id -> ids of the rows with a live attempt
-    this.rows=loadRows(dir);
+    this.quarantined=new Set(); // ids of journal files skipped for a bad field: they may already have been typed, so the id stays taken
+    this.rows=loadRows(dir,this.quarantined);
     // A crash mid-attempt reads as "may have been typed": submitted, before any tick can run.
     for(const row of this.rows.values())if(row.state==='sending'){row.state='submitted';row.reason='restart';row.endedAt=this.now();this.save(row);}
   }
@@ -34,7 +35,7 @@ export class AgentOutbox {
   view(row) {return {id:row.id,state:row.state,reason:row.reason ?? null,attempts:row.attempts,lastAttemptAt:row.lastAttemptAt ?? null,expiresAt:row.expiresAt};}
   delivery(row) {const v=this.view(row);return v.reason ? {state:v.state,reason:v.reason} : {state:v.state};}
   /** The id namespace check the delegation store consults: a row that still exists holds its id. */
-  claims(id) {return this.rows.has(id);}
+  claims(id) {return this.rows.has(id) || this.quarantined.has(id);}
   attempting(targetId) {return (this.attemptingTargets.get(targetId)?.size ?? 0)>0;}
   mark(row) {const set=this.attemptingTargets.get(row.targetId) ?? new Set();set.add(row.id);this.attemptingTargets.set(row.targetId,set);}
   /** Releases only this row's claim: another live attempt on the same target keeps it held. */
@@ -69,6 +70,7 @@ export class AgentOutbox {
   async send(parentId,targetId,{requestId,text,parentCli,targetCli,signal=null}) {
     if(!uuid(requestId) || typeof text!=='string' || !text.trim() || text.length>40000)throw new ApiError(400,'invalid-input','A UUID requestId and text of at most 40000 characters are required.');
     this.assertWritable();
+    if(this.quarantined.has(requestId))throw fail('delegation-conflict','This requestId belongs to an unreadable journal row.');
     const key=hash(JSON.stringify([parentId,targetId,text])),existing=this.rows.get(requestId);
     if(existing){
       if(existing.key!==key)throw fail('delegation-conflict','This requestId belongs to different work.');

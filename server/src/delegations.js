@@ -26,7 +26,6 @@ export class Delegations {
     this.inflight=new Set();this.callbackInflight=new Set(); // detached re-dispatches and callback pastes
     this.lastFind=new Map();
     this.jobs=new Map();this.written=new Map();this.busy=false;this.creating=new Map();
-    this.scanLogged=new Set(); // job id + error code -> already logged
     fs.mkdirSync(dir,{recursive:true,mode:0o700});
     for(const name of fs.readdirSync(dir).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
       const j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));
@@ -193,11 +192,7 @@ export class Delegations {
     const code=(e&&e.code)||'UNKNOWN';
     j.evidence.outcome='uncertain';
     j.evidence.reason='trace-unavailable-or-changed:'+code;
-    const key=j.id+':'+code;
-    if(!this.scanLogged.has(key)){
-      this.scanLogged.add(key);
-      console.warn(`[delegations] scan of ${j.cli} job ${j.id} failed (${code}): ${e&&e.message?e.message:e}`);
-    }
+    logOnce('delegation-scan:'+j.id+':'+code,e,{scope:'delegations',id:j.id,cli:j.cli});
   }
   start() {const t=setInterval(()=>this.tick().catch(e=>logOnce('delegation-interval:'+codeOf(e),e,{scope:'delegations'})),5000);t.unref();return ()=>clearInterval(t);}
 }

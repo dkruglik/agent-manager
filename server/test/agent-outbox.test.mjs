@@ -325,11 +325,11 @@ test('A1: a tick logs an unexpected failure once per row and code, and stays qui
  f.o.state=async()=>{throw Object.assign(new Error('state boom'),{code:'EAONE'})};
  f.time(7000);await f.o.tick();await f.o.tick();
  const mine=w.filter(m=>m.includes(a));
- assert.equal(mine.length,1,`one log for the row, got ${JSON.stringify(w)}`);assert.ok(mine[0].includes('EAONE')&&mine[0].includes('state boom'));
+ assert.equal(mine.length,1,`one log for the row, got ${JSON.stringify(w)}`);assert.ok(mine[0].includes('EAONE')&&!mine[0].includes('state boom'));
  assert.equal(w.filter(m=>m.includes(b)).length,1,'each row logs on its own');
  assert.equal(w.some(m=>m.includes('review this')),false,'prompt text is never logged');
  f.o.state=async()=>{throw Object.assign(new Error('gone'),{code:'codex-unmapped'})};
- const c=await queued(f);w.length=0;await f.o.tick();assert.equal(w.length,0,'an identity code is expected and silent');
+ await queued(f);w.length=0;await f.o.tick();assert.equal(w.length,0,'an identity code is expected and silent');
 });
 
 test('A2: the interval tick logs a rejected tick once per code',async t=>{
@@ -349,17 +349,18 @@ test('A2: the tick logs once when the store becomes unwritable and once when it 
  assert.equal(w.filter(m=>m.includes('writable again')).length,1,JSON.stringify(w));
 });
 
-test('A3: an unexpected delivery failure ends failed with its code and is logged once with ids, code and message',async t=>{
+test('A3: an unexpected delivery failure ends failed with its code and is logged once with ids and code, never the message',async t=>{
  const w=capture(t);const f=fixture(t);const id=await queued(f);
  f.impl=async()=>{throw Object.assign(new Error('weird failure'),{code:'EWEIRD'})};
  f.time(7000);await tick(f);
  assert.equal(f.o.get(id,'parent').state,'failed');assert.equal(f.o.get(id,'parent').reason,'EWEIRD');
  const mine=w.filter(m=>m.includes(id));
  assert.equal(mine.length,1,JSON.stringify(w));
- for(const part of ['EWEIRD','weird failure','target'])assert.ok(mine[0].includes(part),`${part} missing: ${mine[0]}`);
+ for(const part of ['EWEIRD','target'])assert.ok(mine[0].includes(part),`${part} missing: ${mine[0]}`);
+ assert.equal(mine[0].includes('weird failure'),false);
  assert.equal(w.some(m=>m.includes('review this')),false);
  const id2=await queued(f);f.impl=async()=>{throw new Error('no code here')};f.time(20000);await tick(f);
- assert.equal(f.o.get(id2,'parent').reason,'error');assert.ok(w.some(m=>m.includes(id2)&&m.includes('no code here')),'a failure without a code is logged too');
+ assert.equal(f.o.get(id2,'parent').reason,'error');assert.ok(w.some(m=>m.includes(id2)&&m.includes('UNKNOWN')&&!m.includes('no code here')),'a failure without a code is logged too');
 });
 
 test('A3: a settle whose save fails logs the save error before downgrading',async t=>{
@@ -367,7 +368,7 @@ test('A3: a settle whose save fails logs the save error before downgrading',asyn
  f.o.save=row=>{if(row.state==='delivered')throw Object.assign(new Error('disk full'),{code:'ENOSPC'});return realSave(row)};
  await f.send({},id);
  assert.equal(f.o.rows.get(id).state,'submitted');
- assert.ok(w.some(m=>m.includes(id)&&m.includes('ENOSPC')&&m.includes('disk full')),JSON.stringify(w));
+ assert.ok(w.some(m=>m.includes(id)&&m.includes('ENOSPC')&&!m.includes('disk full')),JSON.stringify(w));
 });
 
 test('B2: a settle that cannot save anything leaves the row sending in memory and on disk, frees the target, and the deadline settles it later',async t=>{
@@ -376,7 +377,7 @@ test('B2: a settle that cannot save anything leaves the row sending in memory an
  await f.send({},id).catch(()=>{});
  assert.equal(f.o.rows.get(id).state,'sending','memory matches the journal');assert.equal(readRow(f.dir,id).state,'sending');
  assert.equal(f.o.attempting('target'),false,'a failed settle never holds the target');
- assert.ok(w.some(m=>m.includes('disk full')));
+ assert.ok(w.some(m=>m.includes('outbox-settle')));
  f.o.save=realSave;f.time(1000+300000);await f.o.tick();
  assert.equal(f.o.rows.get(id).state,'submitted');assert.equal(readRow(f.dir,id).state,'submitted');assert.equal(readRow(f.dir,id).reason,'attempt-timeout');
 });
@@ -422,4 +423,39 @@ test('B3: a row without a numeric expiresAt is skipped and logged once, a valid 
  assert.equal(o.rows.has(good),true);
  for(const id of [bad,badState,badTarget,badCreated]){assert.equal(o.rows.has(id),false,id);assert.equal(w.filter(m=>m.includes(id)).length,1,`${id} logged once: ${JSON.stringify(w)}`);}
  assert.equal(w.some(m=>m.includes('queued text')),false);
+});
+
+test('I1: a row skipped for a bad field keeps its id reserved: a send with it is refused 409, nothing is typed, the file is untouched',async t=>{
+ capture(t);const f=fixture(t);const bad=rowFile();delete bad.expiresAt;const id=putRow(f,bad);
+ const before=fs.readFileSync(path.join(f.dir,id+'.json'),'utf8');
+ const o=new AgentOutbox(f.options);
+ assert.equal(o.claims(id),true);
+ await assert.rejects(()=>o.send('parent','target',{requestId:id,text:'queued text',parentCli:'claude',targetCli:'claude'}),{statusCode:409,code:'delegation-conflict'});
+ assert.equal(f.calls.length,0);assert.equal(fs.readFileSync(path.join(f.dir,id+'.json'),'utf8'),before);
+});
+
+// A failing save in each settle branch rolls the row back to sending; the attempt's finally then downgrades it (submitted) or, when that cannot save either, leaves it sending.
+const rollbackTick=async(t,f,id)=>{
+ const real=f.o.save.bind(f.o);f.o.save=row=>{if(row.state!=='sending')throw new Error('disk full');return real(row)};
+ f.time(7000);await tick(f);
+ assert.equal(f.o.rows.get(id).state,'sending','memory rolled back');assert.equal(readRow(f.dir,id).state,'sending','journal unchanged');
+ assert.equal(f.o.rows.get(id).endedAt,undefined);assert.equal(f.o.attempting('target'),false);
+};
+const failSettle=async(t,setup,expectErr)=>{
+ capture(t);const f=fixture(t);const id=randomUUID();setup(f);
+ const real=f.o.save.bind(f.o);f.o.save=row=>{if(row.state!=='sending')throw new Error('disk full');return real(row)};
+ await f.send({},id).catch(()=>{});
+ assert.equal(f.o.rows.get(id).state,'sending','memory rolled back');assert.equal(readRow(f.dir,id).state,'sending','journal unchanged');
+ assert.equal(f.o.rows.get(id).reason,null);assert.equal(f.o.rows.get(id).endedAt,undefined);assert.equal(f.o.attempting('target'),false);
+};
+test('settle rollback: a failing save on the pending backoff keeps the row sending',t=>failSettle(t,f=>{f.impl=async()=>{throw busy()}}));
+test('settle rollback: a failing save on attempts-exhausted keeps the row sending',async t=>{
+ capture(t);const f=fixture(t);const id=await queued(f);f.o.rows.get(id).attempts=59;
+ f.impl=async()=>{throw busy()};await rollbackTick(t,f,id);
+ assert.equal(f.o.rows.get(id).attempts,60);
+});
+test('settle rollback: a failing save on space-locked keeps the row sending',t=>failSettle(t,f=>{f.impl=async()=>{throw Object.assign(new Error('locked'),{code:'locked',statusCode:403})}}));
+test('settle rollback: a failing save on failed keeps the row sending',async t=>{
+ capture(t);const f=fixture(t);const id=await queued(f);f.impl=async()=>{throw Object.assign(new Error('weird'),{code:'EWEIRD'})};
+ await rollbackTick(t,f,id);
 });

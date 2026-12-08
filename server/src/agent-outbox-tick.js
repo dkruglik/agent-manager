@@ -1,5 +1,5 @@
 // The outbox tick (F2, F10): expiry, stale marking, the sending deadline, the prune and due retries.
-// It never awaits an attempt; a due attempt starts detached and is tracked in `o.inflight`.
+// It awaits only the target's state check (`o.state`); a due attempt starts detached and is tracked in `o.inflight`.
 import {backoffMs} from './delegation-dispatch.js';
 import {TERMINAL,removeRowFile,commitRow} from './agent-outbox-store.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
