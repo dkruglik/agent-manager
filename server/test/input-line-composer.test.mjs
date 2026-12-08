@@ -267,6 +267,17 @@ check('vibe: the empty composer is located and reads empty', () => {
 });
 check('vibe: typed text reads text', () => assert.equal(reading(vibeTyped), 'text'));
 check('vibe: a multi-row line reads text', () => assert.equal(reading(vibeMulti), 'text'));
+check('vibe: a narrow pane (short leading run) still locates its own composer, never a rule higher up', () => {
+  const top = '─'.repeat(4) + ' Mistral Large 4 (strong)[high] · auto approve ─';
+  for (const [composer, col, want] of [[['>', '', ''], 2, 'empty'], [['> hello there', '', ''], 13, 'text']]) {
+    const g = grid([
+      'Some answer text', '─'.repeat(45), 'more answer',
+      top, ...composer, '─'.repeat(top.length), '← sessions',
+    ], 4, col);
+    assert.notEqual(reading(g), want === 'empty' ? 'text' : 'empty');
+    assert.equal(reading(g), want);
+  }
+});
 check('vibe: a menu under the box stays unreadable', () => {
   assert.equal(reading(vibeScreen(['> hello there', '', ''], 2, 13, ['  1. Yes', '  Esc to cancel'])), 'unreadable');
   assert.equal(reading(vibeScreen(['>', '', ''], 2, 2, ['  1. Yes'])), 'unreadable');

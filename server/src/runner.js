@@ -2732,7 +2732,7 @@ const isRule = (text) => {
  * It only counts as a box border when the row under it opens with a prompt
  * marker, so a titled divider elsewhere is not taken for a composer.
  */
-const isTitledRule = (text) => /^[\u2500-\u257f]{8,} \S.*[\u2500-\u257f]$/.test(String(text || '').trim());
+const isTitledRule = (text) => /^[\u2500-\u257f]{2,} \S.*[\u2500-\u257f]$/.test(String(text || '').trim());
 
 /** The lowest ruled box holding a prompt: its top and bottom rule rows, -1 when none. */
 function locateBox(lines) {
