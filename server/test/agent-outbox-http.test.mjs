@@ -169,7 +169,10 @@ try {
   const clear = (from) => post(`/api/agents/${target.id}/input-line?from=${from}`, { action: 'clear' });
   await check('the parent of that row is not refused (403) and a non-parent is', async () => {
     const asParent = await clear(parent.id);
-    assert.notEqual(asParent.status, 403, `the row's parent was refused: ${JSON.stringify(await asParent.json().catch(() => ({})))}`);
+    // Past the permission gate: the route went on to the pane, which is not running after this restart, so the clear itself is refused 409 input-not-ready.
+    const body = await asParent.json().catch(() => ({}));
+    assert.equal(asParent.status, 409, `the row's parent was not accepted: ${asParent.status} ${JSON.stringify(body)}`);
+    assert.equal(body.code, 'input-not-ready');
     assert.equal((await clear(peer.id)).status, 403);
   });
   await check('once the row is cancelled the parent is refused again', async () => {

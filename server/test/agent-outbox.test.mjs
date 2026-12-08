@@ -315,3 +315,111 @@ test('a cancel whose save fails answers the error and leaves the row pending in 
  assert.equal(f.o.get(id,'parent').state,'pending');assert.equal(readRow(f.dir,id).state,'pending');assert.equal(f.o.rows.get(id).endedAt,undefined);
  f.o.save=real;assert.equal(f.o.cancel(id,'parent').state,'cancelled');assert.equal(readRow(f.dir,id).state,'cancelled');
 });
+
+// ---- review fixes: silent catches (A1-A3), save-failure policy (B2), row validation (B3) ----
+const capture=t=>{const w=[];t.mock.method(console,'warn',(...a)=>w.push(a.join(' ')));return w;};
+const queued=async(f,id=randomUUID())=>{const g=f.impl;f.impl=async()=>{throw busy()};await f.send({},id);f.impl=g;return id;}; // a pending, answered row
+
+test('A1: a tick logs an unexpected failure once per row and code, and stays quiet for identity codes',async t=>{
+ const w=capture(t);const f=fixture(t);const a=await queued(f),b=await queued(f);
+ f.o.state=async()=>{throw Object.assign(new Error('state boom'),{code:'EAONE'})};
+ f.time(7000);await f.o.tick();await f.o.tick();
+ const mine=w.filter(m=>m.includes(a));
+ assert.equal(mine.length,1,`one log for the row, got ${JSON.stringify(w)}`);assert.ok(mine[0].includes('EAONE')&&mine[0].includes('state boom'));
+ assert.equal(w.filter(m=>m.includes(b)).length,1,'each row logs on its own');
+ assert.equal(w.some(m=>m.includes('review this')),false,'prompt text is never logged');
+ f.o.state=async()=>{throw Object.assign(new Error('gone'),{code:'codex-unmapped'})};
+ const c=await queued(f);w.length=0;await f.o.tick();assert.equal(w.length,0,'an identity code is expected and silent');
+});
+
+test('A2: the interval tick logs a rejected tick once per code',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});const w=capture(t);const f=fixture(t);
+ f.o.tick=()=>Promise.reject(Object.assign(new Error('tick broke'),{code:'ETICKBROKE'}));
+ const stop=f.o.start();
+ for(let i=0;i<2;i++){t.mock.timers.tick(5000);await new Promise(r=>setImmediate(r));}
+ stop();
+ assert.equal(w.filter(m=>m.includes('ETICKBROKE')).length,1,JSON.stringify(w));
+});
+
+test('A2: the tick logs once when the store becomes unwritable and once when it recovers',async t=>{
+ const w=capture(t);const f=fixture(t);
+ f.lock=true;await f.o.tick();await f.o.tick();
+ assert.equal(w.filter(m=>m.includes('unwritable')).length,1,JSON.stringify(w));
+ f.lock=false;await f.o.tick();await f.o.tick();
+ assert.equal(w.filter(m=>m.includes('writable again')).length,1,JSON.stringify(w));
+});
+
+test('A3: an unexpected delivery failure ends failed with its code and is logged once with ids, code and message',async t=>{
+ const w=capture(t);const f=fixture(t);const id=await queued(f);
+ f.impl=async()=>{throw Object.assign(new Error('weird failure'),{code:'EWEIRD'})};
+ f.time(7000);await tick(f);
+ assert.equal(f.o.get(id,'parent').state,'failed');assert.equal(f.o.get(id,'parent').reason,'EWEIRD');
+ const mine=w.filter(m=>m.includes(id));
+ assert.equal(mine.length,1,JSON.stringify(w));
+ for(const part of ['EWEIRD','weird failure','target'])assert.ok(mine[0].includes(part),`${part} missing: ${mine[0]}`);
+ assert.equal(w.some(m=>m.includes('review this')),false);
+ const id2=await queued(f);f.impl=async()=>{throw new Error('no code here')};f.time(20000);await tick(f);
+ assert.equal(f.o.get(id2,'parent').reason,'error');assert.ok(w.some(m=>m.includes(id2)&&m.includes('no code here')),'a failure without a code is logged too');
+});
+
+test('A3: a settle whose save fails logs the save error before downgrading',async t=>{
+ const w=capture(t);const f=fixture(t);const id=randomUUID();const realSave=f.o.save.bind(f.o);
+ f.o.save=row=>{if(row.state==='delivered')throw Object.assign(new Error('disk full'),{code:'ENOSPC'});return realSave(row)};
+ await f.send({},id);
+ assert.equal(f.o.rows.get(id).state,'submitted');
+ assert.ok(w.some(m=>m.includes(id)&&m.includes('ENOSPC')&&m.includes('disk full')),JSON.stringify(w));
+});
+
+test('B2: a settle that cannot save anything leaves the row sending in memory and on disk, frees the target, and the deadline settles it later',async t=>{
+ const w=capture(t);const f=fixture(t);const id=randomUUID();const realSave=f.o.save.bind(f.o);
+ f.o.save=row=>{if(row.state!=='sending')throw new Error('disk full');return realSave(row)};
+ await f.send({},id).catch(()=>{});
+ assert.equal(f.o.rows.get(id).state,'sending','memory matches the journal');assert.equal(readRow(f.dir,id).state,'sending');
+ assert.equal(f.o.attempting('target'),false,'a failed settle never holds the target');
+ assert.ok(w.some(m=>m.includes('disk full')));
+ f.o.save=realSave;f.time(1000+300000);await f.o.tick();
+ assert.equal(f.o.rows.get(id).state,'submitted');assert.equal(readRow(f.dir,id).state,'submitted');assert.equal(readRow(f.dir,id).reason,'attempt-timeout');
+});
+
+test('B2: an expiry whose save fails keeps the row pending, in memory and on disk, and the next tick ends it',async t=>{
+ capture(t);const f=fixture(t);const id=await queued(f);const real=f.o.save.bind(f.o);
+ f.o.save=()=>{throw new Error('disk full')};
+ f.time(1000+3600000);await f.o.tick();
+ assert.equal(f.o.rows.get(id).state,'pending');assert.equal(readRow(f.dir,id).state,'pending');assert.equal(f.o.rows.get(id).endedAt,undefined);
+ f.o.save=real;await f.o.tick();
+ assert.equal(f.o.rows.get(id).state,'expired');assert.equal(readRow(f.dir,id).state,'expired');
+});
+
+test('B2: a stale mark whose save fails is not lost: the row stays pending and is marked stale once the store recovers',async t=>{
+ capture(t);const f=fixture(t);const id=await queued(f);const real=f.o.save.bind(f.o);
+ f.identities.target='t2';f.o.save=()=>{throw new Error('disk full')};
+ f.time(7000);await f.o.tick();
+ assert.equal(f.o.rows.get(id).state,'pending');assert.equal(readRow(f.dir,id).state,'pending');
+ f.o.save=real;await f.o.tick();
+ assert.equal(readRow(f.dir,id).state,'stale');assert.equal(readRow(f.dir,id).reason,'identity-changed');assert.equal(f.calls.length,1,'nothing was typed');
+});
+
+test('B2: an attempt timeout whose save fails leaves the row sending and holding its target until the store recovers',async t=>{
+ capture(t);const f=fixture(t);const hang=gate();f.impl=()=>hang.p;const id=randomUUID();const p=f.send({},id).catch(()=>{});
+ const real=f.o.save.bind(f.o);f.o.save=()=>{throw new Error('disk full')};
+ f.time(1000+300000);await f.o.tick();
+ assert.equal(f.o.rows.get(id).state,'sending');assert.equal(readRow(f.dir,id).state,'sending');assert.equal(f.o.attempting('target'),true);
+ f.o.save=real;await f.o.tick();
+ assert.equal(readRow(f.dir,id).state,'submitted');assert.equal(f.o.attempting('target'),false);
+ hang.release();await p;
+});
+
+const rowFile=(over={})=>{const id=randomUUID();return {version:1,id,key:'k',parentId:'parent',targetId:'target',parentIdentity:'p1',targetIdentity:'t1',parentCli:'claude',targetCli:'claude',text:'queued text',
+ state:'pending',reason:'delegation-busy',attempts:0,lastAttemptAt:null,createdAt:1000,expiresAt:1000+3600000,answered:true,nextAttemptAt:5000,...over};};
+const putRow=(f,row)=>{fs.mkdirSync(f.dir,{recursive:true});fs.writeFileSync(path.join(f.dir,row.id+'.json'),JSON.stringify(row));return row.id;};
+
+test('B3: a row without a numeric expiresAt is skipped and logged once, a valid sibling still loads, and boot does not throw',async t=>{
+ const w=capture(t);const f=fixture(t);
+ const good=putRow(f,rowFile());
+ const noExpiry=rowFile();delete noExpiry.expiresAt;const bad=putRow(f,noExpiry);
+ const badState=putRow(f,rowFile({state:'weird'})),badTarget=putRow(f,rowFile({targetId:7})),badCreated=putRow(f,rowFile({createdAt:'x'}));
+ const o=new AgentOutbox(f.options);new AgentOutbox(f.options);
+ assert.equal(o.rows.has(good),true);
+ for(const id of [bad,badState,badTarget,badCreated]){assert.equal(o.rows.has(id),false,id);assert.equal(w.filter(m=>m.includes(id)).length,1,`${id} logged once: ${JSON.stringify(w)}`);}
+ assert.equal(w.some(m=>m.includes('queued text')),false);
+});

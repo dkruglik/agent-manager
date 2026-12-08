@@ -5,7 +5,8 @@ import path from 'node:path';
 import {ApiError} from './api-errors.js';
 import {hash} from './delegation-text.js';
 import {retryableBeforeTyping,backoffMs} from './delegation-dispatch.js';
-import {uuid,TERMINAL,loadRows,writeRow,removeRowFile} from './agent-outbox-store.js';
+import {uuid,TERMINAL,loadRows,writeRow,removeRowFile,commitRow} from './agent-outbox-store.js';
+import {logOnce,codeOf} from './log-once.js';
 import {tickOutbox} from './agent-outbox-tick.js';
 export {SENDING_DEADLINE_MS} from './agent-outbox-tick.js';
 
@@ -28,6 +29,8 @@ export class AgentOutbox {
     for(const row of this.rows.values())if(row.state==='sending'){row.state='submitted';row.reason='restart';row.endedAt=this.now();this.save(row);}
   }
   save(row) {writeRow(this.dir,row);}
+  commit(row,mutate) {commitRow(r=>this.save(r),row,mutate);}
+  log(key,e,row) {logOnce(key+':'+row.id+':'+codeOf(e),e,{scope:'outbox',id:row.id,targetId:row.targetId});}
   view(row) {return {id:row.id,state:row.state,reason:row.reason ?? null,attempts:row.attempts,lastAttemptAt:row.lastAttemptAt ?? null,expiresAt:row.expiresAt};}
   delivery(row) {const v=this.view(row);return v.reason ? {state:v.state,reason:v.reason} : {state:v.state};}
   /** The id namespace check the delegation store consults: a row that still exists holds its id. */
@@ -58,9 +61,7 @@ export class AgentOutbox {
     this.get(id,parentId);this.assertWritable();const row=this.rows.get(id);
     if(row.state==='sending')throw fail('outbox-busy','An attempt is in flight; retry cancellation after it settles.');
     if(row.state==='pending'){
-      const before={...row};
-      row.state='cancelled';row.reason='cancelled';row.endedAt=this.now();delete row.nextAttemptAt;
-      try {this.save(row);} catch(e) {for(const k of Object.keys(row))delete row[k];Object.assign(row,before);throw e;} // memory must match the journal
+      this.commit(row,r=>{r.state='cancelled';r.reason='cancelled';r.endedAt=this.now();delete r.nextAttemptAt;}); // a failed save rolls back: memory matches the journal
     }
     return this.view(row);
   }
@@ -98,13 +99,13 @@ export class AgentOutbox {
       try {started=await this.deliver(row,{signal,onCommitted:()=>{committed=true;}});} catch(e) {failure=e || new Error('delivery failed');}
       return this.settle(row,failure,committed,started);
     } finally {
-      if(row.state==='sending')this.finish(row,'submitted','attempt-failed'); // a failed settle never holds cancel or the cap
+      try {if(row.state==='sending')this.finish(row,'submitted','attempt-failed');} // a settle that could not save is retried here
+      catch(e) {this.log('outbox-finish',e,row);} // the row stays sending in memory and on disk; the tick's deadline ends it
       this.unmark(row);
     }
   }
   finish(row,state,reason) {
-    row.state=state;row.reason=reason;row.endedAt=this.now();delete row.nextAttemptAt;
-    this.save(row);
+    this.commit(row,r=>{r.state=state;r.reason=reason;r.endedAt=this.now();delete r.nextAttemptAt;});
   }
   settle(row,failure,committed,started) {
     if(row.state!=='sending'){console.warn(`[outbox] late-settle ${row.id} (row is ${row.state})`);return {started:false};}
@@ -114,19 +115,21 @@ export class AgentOutbox {
       if(lockAbort(failure)){this.finish(row,'cancelled','space-locked');return {started:false,error:failure};}
       if(retryableBeforeTyping('tui',failure)) {
         if(row.attempts>=MAX_ATTEMPTS)this.finish(row,'expired','attempts-exhausted');
-        else {row.state='pending';row.reason=failure.code;row.nextAttemptAt=this.now()+backoffMs(row.attempts);this.save(row);}
+        else this.commit(row,r=>{r.state='pending';r.reason=failure.code;r.nextAttemptAt=this.now()+backoffMs(r.attempts);});
         return {started:false};
       }
       if(!row.answered){removeRowFile(this.dir,row.id);this.rows.delete(row.id);row.state='removed';return {started:false,error:failure};}
+      this.log('outbox-failed',failure,row);
       this.finish(row,'failed',typeof failure.code==='string' ? failure.code : 'error');
       return {started:false,error:failure};
-    } catch {
-      try {this.finish(row,'submitted','attempt-failed');} catch {row.state='submitted';}
+    } catch(e) {
+      this.log('outbox-settle',e,row);
+      try {this.finish(row,'submitted','attempt-failed');} catch(e2) {this.log('outbox-finish',e2,row);} // still sending, as the journal says
       return {started:false};
     }
   }
   tick() {return tickOutbox(this);}
   /** Resolves when every detached attempt has settled (tests, shutdown). */
   async settled() {while(this.inflight.size)await Promise.all([...this.inflight]);}
-  start() {const t=setInterval(()=>this.tick().catch(()=>{}),5000);t.unref();return ()=>clearInterval(t);}
+  start() {const t=setInterval(()=>this.tick().catch(e=>logOnce('outbox-interval:'+codeOf(e),e,{scope:'outbox'})),5000);t.unref();return ()=>clearInterval(t);}
 }

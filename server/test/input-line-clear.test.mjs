@@ -328,6 +328,8 @@ try {
   console.log('\n# the parent of an active delegation job (REQ-4)');
   const parent = await opts('test-repaint', 'parent');
   const finished = await opts('test-repaint', 'finished-parent');
+  const queuedBusy = await opts('test-repaint', 'queued-busy-parent');
+  const queuedOther = await opts('test-repaint', 'queued-other-parent');
   setMode({ ctrlU: 'all' });
   const target = await open('test-claude', 'delegate');
   await stopBackend();
@@ -339,6 +341,12 @@ try {
   const active = job('watching');
   // A parent whose only job on this target has ended is not an allowed caller.
   const done = { ...job('delivered'), id: randomUUID(), parentId: finished.id, parentIdentity: identity(finished.id) };
+  // Outbox rows are the other way to hold a claim: only a queued prompt held back by a busy line counts.
+  const queuedRow = (from, reason) => { const id = randomUUID(), now = Date.now(); return { version: 1, id, key: 'k', parentId: from.id, targetId: target.id,
+    parentIdentity: identity(from.id), targetIdentity: identity(target.id), parentCli: 'test-repaint', targetCli: 'test-claude', text: 'queued text',
+    state: 'pending', reason, attempts: 1, lastAttemptAt: now, nextAttemptAt: now + 3600000, createdAt: now, expiresAt: now + 3600000, answered: true }; };
+  fs.mkdirSync(path.join(DATA_DIR, 'agent-outbox'), { recursive: true });
+  for (const r of [queuedRow(queuedBusy, 'input-line-busy'), queuedRow(queuedOther, 'delegation-busy')]) fs.writeFileSync(path.join(DATA_DIR, 'agent-outbox', `${r.id}.json`), JSON.stringify(r));
   fs.mkdirSync(path.join(DATA_DIR, 'delegations'), { recursive: true });
   for (const j of [active, done]) fs.writeFileSync(path.join(DATA_DIR, 'delegations', `${j.id}.json`), JSON.stringify(j));
   await boot();
@@ -356,6 +364,15 @@ try {
   await check('an agent that is not that parent is still 403', () => assert.equal(asPeer.status, 403));
   const asFinished = await clear(target.id, finished.id);
   await check('the parent of only a terminal (delivered) job is 403', () => assert.equal(asFinished.status, 403));
+  const asQueuedBusy = await clear(target.id, queuedBusy.id);
+  await check('the parent whose only claim is a queued input-line-busy prompt is accepted (200)', async () => {
+    assert.equal(asQueuedBusy.status, 200, `answered ${asQueuedBusy.status}: ${JSON.stringify(await asQueuedBusy.json().catch(() => ({})))}`);
+  });
+  const asQueuedOther = await clear(target.id, queuedOther.id);
+  await check('the parent of a queued prompt waiting for another reason is 403', async () => {
+    assert.equal(asQueuedOther.status, 403, `answered ${asQueuedOther.status}`);
+    assert.equal((await asQueuedOther.json()).code, 'input-line-forbidden');
+  });
   ws.close();
 } finally {
   await stopBackend();

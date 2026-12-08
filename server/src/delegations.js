@@ -6,6 +6,7 @@ import {ApiError} from './api-errors.js';
 import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote,stampConfidence} from './delegation-delivery.js';
 import {hash,inputText} from './delegation-text.js';
 import {TERMINAL_STATES,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier} from './delegation-dispatch.js';
+import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
 export {delegationSupported} from './delegation-capabilities.js';
@@ -75,6 +76,8 @@ export class Delegations {
     if(active.some(j=>j.targetId===targetId || j.targetId===parentId || j.parentId===targetId))throw fail('delegation-busy','Target or parent participates in an incompatible outstanding delegation.');
     // The id namespace is shared with the prompt outbox: its rows hold their ids, and the check runs in the same step as `creating.set`.
     if(this.claimedElsewhere(requestId))throw fail('delegation-conflict','This requestId belongs to a queued prompt.');
+    // A queued prompt's attempt may be typing into this target right now: refuse here, as the re-dispatch does.
+    if(this.attemptingElsewhere(targetId))throw fail('delegation-busy','Another prompt is being typed into the target.');
     this.creating.set(targetId,{id:requestId,parentId,targetId});
     try {
       const parentIdentity=this.identity(parentId),targetIdentity=this.identity(targetId);
@@ -99,7 +102,7 @@ export class Delegations {
     try {
       for(const j of this.jobs.values()) {
         if(terminal.has(j.state))continue;
-        try {this.assertWritable();}catch{break;}
+        if(!noteWritable(this,()=>this.assertWritable(),'delegations'))break;
         try {
           // Expiry is judged before the creating slot, so a hung re-dispatch still resolves at expiresAt.
           if(pastExpiry(this,j)){if(expireJob(this,j))continue;}
@@ -160,7 +163,10 @@ export class Delegations {
           // The paste is detached (V-2): a hung parent holds only its own job.
           this.callbackInflight.add(j.id);
           await detach(this,this.paste(j).finally(()=>this.callbackInflight.delete(j.id)));
-        }catch { /* Identity or storage unavailable: fail closed; next tick rechecks. */ }
+        }catch(e) {
+          // Fail closed; the next tick rechecks. A lock or a moved Codex identity is expected, anything else is logged once per job and code.
+          if(!expectedCode(e))logOnce('delegation-tick:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id,targetId:j.targetId});
+        }
       }
     }finally{this.busy=false;}
   }
@@ -178,7 +184,7 @@ export class Delegations {
     if(j.state!=='notifying')return; // expired or stale while the paste hung: a settled job keeps its state
     j.state=state;if(state==='delivered')j.notification=notification;else j.reason=reason;
     endAttempt(j,state==='delivered' ? null : reason);
-    try {this.save(j);} catch { /* storage unavailable: the receipt guards a repeat */ }
+    try {this.save(j);} catch(e) {logOnce('delegation-paste-save:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});} // the receipt guards a repeat
   }
   // A scan throw keeps its error code in the persisted reason and logs once
   // per job+code, so a recurring failure is visible instead of collapsing into
@@ -193,6 +199,6 @@ export class Delegations {
       console.warn(`[delegations] scan of ${j.cli} job ${j.id} failed (${code}): ${e&&e.message?e.message:e}`);
     }
   }
-  start() {const t=setInterval(()=>this.tick().catch(()=>{}),5000);t.unref();return ()=>clearInterval(t);}
+  start() {const t=setInterval(()=>this.tick().catch(e=>logOnce('delegation-interval:'+codeOf(e),e,{scope:'delegations'})),5000);t.unref();return ()=>clearInterval(t);}
 }
 export {notifyClaudeOnce,readNotifyReceipt,writeNotifyReceipt,clearNotifyReceipt} from './delegation-delivery.js';

@@ -2,6 +2,7 @@
 // may be typed again, the backoff, the attempt cap, and the 24 h resolutions.
 // delegations.js owns the tick; this module owns the dispatch-side state moves.
 import {classifyDeliveryError} from './delivery-outcome.js';
+import {logOnce,codeOf} from './log-once.js';
 import {decideState} from './delegation-scan.js';
 
 export const TERMINAL_STATES=new Set(['delivered','cancelled','expired','stale','notification-uncertain','notification-review','failed']);
@@ -92,7 +93,7 @@ export async function attemptDispatch(d,j,payload) {
     return d.save(j);
   }
   let verdict='uncertain';
-  try {verdict=d.classify ? d.classify(j,failure) : 'uncertain';} catch {}
+  try {verdict=d.classify ? d.classify(j,failure) : 'uncertain';} catch(e) {logOnce('delegation-classify:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
   j.reason=failure?.code || 'dispatch-uncertain';
   if(verdict==='stale')j.state='stale';
   else if(verdict==='retry' && j.dispatchAttempt<MAX_DISPATCH_ATTEMPTS){

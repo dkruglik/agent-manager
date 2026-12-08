@@ -1,16 +1,16 @@
 // The outbox tick (F2, F10): expiry, stale marking, the sending deadline, the prune and due retries.
 // It never awaits an attempt; a due attempt starts detached and is tracked in `o.inflight`.
 import {backoffMs} from './delegation-dispatch.js';
-import {TERMINAL,removeRowFile} from './agent-outbox-store.js';
+import {TERMINAL,removeRowFile,commitRow} from './agent-outbox-store.js';
+import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 
 export const SENDING_DEADLINE_MS=300000;
 export const RETENTION_MS=86400000;
 const RESTING=['waiting','idle','stopped','unloaded'];
 
+/** Ends a row. A failed save rolls the row back and throws: it stays what the journal says, and the next tick judges it again (expiry, identity and the deadline do not go away). */
 function end(o,row,state,reason) {
-  row.state=state;row.reason=reason;row.endedAt=o.now();delete row.nextAttemptAt;
-  // A failed write leaves the journal one step behind. After a restart a `sending` row reads submitted and a `pending` one is judged again by the tick (expiry, stale), so nothing is typed that this tick had ended.
-  try{o.save(row)}catch{/* the row is terminal in memory; the tick does not revisit terminal rows */}
+  commitRow(r=>o.save(r),row,r=>{r.state=state;r.reason=reason;r.endedAt=o.now();delete r.nextAttemptAt;});
 }
 
 /** A `sending` row older than the deadline belongs to a hung attempt: submitted, and its target is freed. */
@@ -41,21 +41,24 @@ async function due(o,row) {
   const before={state:row.state,attempts:row.attempts,lastAttemptAt:row.lastAttemptAt,nextAttemptAt:row.nextAttemptAt};
   row.state='sending';row.attempts+=1;row.lastAttemptAt=o.now();delete row.nextAttemptAt;
   try{o.save(row)}catch(e){Object.assign(row,before);throw e;}
-  const run=o.attempt(row).catch(()=>{}).finally(()=>o.inflight.delete(run));
+  const run=o.attempt(row).catch(e=>logOnce('outbox-attempt:'+row.id+':'+codeOf(e),e,{scope:'outbox',id:row.id,targetId:row.targetId})).finally(()=>o.inflight.delete(run));
   o.inflight.add(run);
 }
 
 export async function tickOutbox(o) {
   if(o.busy)return;o.busy=true;
   try {
-    try{o.assertWritable()}catch{return}
+    if(!noteWritable(o,()=>o.assertWritable(),'outbox'))return;
     prune(o);
     for(const row of [...o.rows.values()]) {
       if(TERMINAL.has(row.state) || o.rows.get(row.id)!==row)continue;
       try {
         if(row.state==='sending'){if(o.now()-row.lastAttemptAt>=SENDING_DEADLINE_MS)ageOut(o,row);continue;}
         await due(o,row);
-      } catch { /* identity or storage unavailable: fail closed, the next tick looks again */ }
+      } catch(e) {
+        // Fail closed: the next tick looks again. A lock or a moved Codex identity is expected; anything else is logged once per row and code.
+        if(!expectedCode(e))logOnce('outbox-tick:'+row.id+':'+codeOf(e),e,{scope:'outbox',id:row.id,targetId:row.targetId});
+      }
     }
   } finally {o.busy=false;}
 }
