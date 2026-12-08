@@ -3148,7 +3148,7 @@ export function busyLine(id) {
 export const CLEAR_MAX_WRITES = 3;
 // Every CLI is offered `clear`; whether it worked is decided by reading the
 // composer afterwards, never assumed. (Vibe's empty composer was recorded from
-// a live pane; Ctrl+U on a typed Vibe line is not live-verified.)
+// a live pane, and Ctrl+U on a typed Vibe line was checked live on Vibe 3.2.1.)
 export const clearSupported = (_cli) => true;
 
 export function unsubmittedInput(id) {

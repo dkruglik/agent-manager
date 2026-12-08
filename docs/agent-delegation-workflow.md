@@ -201,9 +201,10 @@ the audited origin. Errors are `409`:
 
 `clear` covers Vibe panes. Vibe's composer (a rule with a title above a `>`
 row) is located like the other ruled composers, and its empty state was recorded
-from a live Vibe pane. Ctrl+U on a typed Vibe line is not live-verified: the
-route verifies after writing and answers `409 input-line-not-cleared` if the
-line is still not empty.
+from a live Vibe pane. Ctrl+U on a typed Vibe line was checked on a live pane
+(Vibe 3.2.1): the route answered 200 `cleared:true` and the line was empty. The
+route still verifies after writing and answers `409 input-line-not-cleared` if
+a line is not empty.
 
 ### Observe a peer without requesting a callback
 

@@ -134,7 +134,7 @@ No database migration needs undoing.
 
 ## Known limits
 
-- TODO(operator): live-verify `clear` on a typed Vibe line. The empty Vibe composer was recorded from a live pane and the route now covers Vibe, but the typed-line grids are synthesized and Ctrl+U on a real typed Vibe line has not been observed. The route verifies after writing and answers `409 input-line-not-cleared` if it does not work.
+- Vibe `clear` was checked live on a Vibe 3.2.1 pane: an unsent line was typed, `clear` answered 200 `cleared:true`, and the line and `busyLine` were empty. The typed-line grids in the unit tests are still synthesized from the recorded empty screen, apart from one typed line read off a live pane. The route verifies after writing and answers `409 input-line-not-cleared` if a line is not empty.
 - A `requestId` is idempotent for about 25 h (1 h TTL plus 24 h pruning).
 - The state tier is an inference from screen quiet, not an exact transcript match.
 - Plan items it-2 and it-6 are still `in_progress` in the plan front matter.
