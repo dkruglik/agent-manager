@@ -3,25 +3,25 @@ name: Agent-to-agent delegation stability and CLI parity
 overview: "Make AM delegation stable, quick and CLI-agnostic: a durable retrying outbox behind fire-and-forget prompts (row-before-attempt, idempotent by requestId, terminal-state guarded against in-flight races), a capability-based completion-subscription matrix with an explicit reader registry, two-tier completion detection (exact transcript matching where a reader exists; an armed, 120 s-quiet state observation otherwise), a notify-dispatch retry that only ever re-sends an attempt proven untyped and never replays a restored in-flight dispatch, a verified clear-only input-line route on the per-pane send chain, and honest trust-model wording. Directly unblocks the unattended agent-to-agent pipelines that the 2026-12-01 input-line-busy wedge stopped, on both delivery channels."
 todos:
   - id: it-0-approvals
-    content: Approvals: decisions in section 2 accepted; no new npm dependency
+    content: "Approvals: decisions in section 2 accepted; no new npm dependency"
     status: completed
   - id: it-1-split
-    content: Pure refactor, no behavior change - split delegations.js (scan/text modules) and add the file-size test before any iteration grows it
+    content: "Pure refactor, no behavior change - split delegations.js (scan/text modules) and add the file-size test before any iteration grows it"
     status: completed
   - id: it-2-input-line
-    content: Busy-line flag on GET /api/agents/:id (detail only) + audited clear route on the send chain, verified by a positive three-way composer reading
-    status: in_progress
+    content: "Busy-line flag on GET /api/agents/:id (detail only) + audited clear route on the send chain, verified by a positive three-way composer reading"
+    status: completed
   - id: it-3-outbox
-    content: Durable terminal-state-guarded outbox for agent prompts + untyped-failure retry of notify dispatches (dispatch-pending state)
+    content: "Durable terminal-state-guarded outbox for agent prompts + untyped-failure retry of notify dispatches (dispatch-pending state)"
     status: completed
   - id: it-4-matrix
-    content: Capability matrix with reader registry; receipts generalized, created exclusively by link-commit
+    content: "Capability matrix with reader registry; receipts generalized, created exclusively by link-commit"
     status: completed
   - id: it-5-completion
-    content: Two-tier completion: transcript tier kept, armed + 120 s-quiet + screen-verified state-observation tier for the rest
+    content: "Two-tier completion: transcript tier kept, armed + 120 s-quiet + screen-verified state-observation tier for the rest"
     status: completed
   - id: it-6-docs-verify
-    content: Workflow doc + delegation skill updates, parity sync, full npm test
+    content: "Workflow doc + delegation skill updates, parity sync, full npm test"
     status: in_progress
 isProject: false
 ---
@@ -88,7 +88,7 @@ findings; rows and flows changed by it are marked (R3, <id>):
 | Z-1 | A notify retry needs the prompt, and the job journal held only a hash. A job in `dispatch-pending` now persists `dispatchPayload` (the text to re-type) and drops it on any other transition, so the retry survives a restart; a `dispatching` job never has one and stays unreplayable. §3.8 names this surface (§2, §3, §5, F6, REQ-15). |
 | Z-2, Z-9 | The tick re-reads the row after its awaited resting check and writes `sending` only if it is still `pending`, in one synchronous block. The attempt runs in try/finally so a dead attempt never leaves `sending`, and a `sending` row with no settle for 5 min becomes `submitted` (`attempt-timeout`) (F10, REQ-13). |
 | Z-3 | The outbox uses the same pre-typing allowlist as notify dispatch (shared `retryableBeforeTyping`) and the messenger's `committed()` rule; every other untyped failure ends the row `submitted` and keeps today's 409 (F2b, REQ-7). |
-| Z-4 | The incident pane was Vibe, which no fixture reads. it-2 records a Vibe composer first and is not complete until `clear` works on it; otherwise the plan is amended before merge and says `clear` does not cover Vibe (it-2, REQ-2). |
+| Z-4 | The incident pane was Vibe, which no fixture reads. it-2 records a Vibe composer first and is not complete until `clear` works on it; otherwise the plan is amended before merge and says `clear` does not cover Vibe (it-2, REQ-2). **Amended 2026-12-08:** the gate is met. Vibe's composer (a titled top rule over a `>` row) is located by `locateBox`; the empty screen was recorded from a live Vibe 3.2.1 pane (`input-line-composer.test.mjs`, not a `vibe` key in `input-lines.json`), a typed line was read off a live pane, and `clear` was run on a live Vibe pane (200, line empty). `clear` covers Vibe; it-3 and it-4 proceed unchanged. |
 | Z-5, Z-F15 | Arming uses the pane's change clock (`changedAt >= confirmedAt + 3 s`), not a sampled `working`; `quiet` is `age > BUSY_SECS` so row 8 never fires on a `working` pane (§2, F9, REQ-20). |
 | Z-6 | A privacy-lock abort of an attempt ends the row `cancelled` (`space-locked`) and is never replayed; `docs/privacy-lock.md` is updated in it-6 (F2b, REQ-9). |
 | Z-7 | The outbox boots and starts in its own try block; a prompt with a `requestId` answers 503 `outbox-unavailable` while it is down (§4, §8, new REQ-25). |
@@ -294,7 +294,7 @@ review-driven rows marked (R2) and (R3):
   `input-pane-view`, `input-not-ready`) plus the dispatch port's own
   `delegation-busy`; it-3 enumerates them from `runner.js` and `index.js:566-571`
   and a test fails when a new pre-write code appears without a decision.
-- Assumption (R7, Z-4): Vibe's composer can be read positively (a box with the cursor inside, or a stable empty picture). The incident pane was Vibe, whose config has no screen capture, `promptDetector` or `confirmSubmit` (`config.js:431-432`), and `input-lines.json` has no `vibe` key. it-2 records the fixture first; if Vibe cannot be read, `clear` does not cover it, and the plan and docs are amended before merge.
+- Assumption (R7, Z-4): Vibe's composer can be read positively (a box with the cursor inside, or a stable empty picture). The incident pane was Vibe, whose config has no screen capture, `promptDetector` or `confirmSubmit` (`config.js:431-432`), and `input-lines.json` has no `vibe` key. it-2 records the fixture first; if Vibe cannot be read, `clear` does not cover it, and the plan and docs are amended before merge. **Amended 2026-12-08:** the gate is met. Vibe's composer (a titled top rule over a `>` row) is located by `locateBox`; the empty screen was recorded from a live Vibe 3.2.1 pane (`input-line-composer.test.mjs`, not a `vibe` key in `input-lines.json`), a typed line was read off a live pane, and `clear` was run on a live Vibe pane (200, line empty). `clear` covers Vibe; it-3 and it-4 proceed unchanged.
 - Assumption (R8, W-F3, W-F5): a swallowed paste followed by a later repaint on a CLI with no `confirmSubmit` (antigravity) can read `idle` after 120 s and report `completed`; the label and the "verify" text are the only mitigation. A retry of `input-not-ready` happens only after the target reads resting (the `index.js:548` gate), which covers the 30 s boot-timeout case only as far as that state is accurate. Both are accepted limits.
 - Open question: should the outbox also cover `POST /api/sessions/:id/input`
   (the Overview reply box)? Current decision: no — that route is
@@ -744,7 +744,7 @@ join the outbox fixture):
   never carries it; a detail poll over a no-grid repaint leaves the guard armed (busyLine is a pure read)" (REQ-1)
 - "the input-line route answers 403 to an unrelated agent and records the
   actor for the operator; a `?from=` naming an allowed parent is accepted as attribution, not refused (R10-1)" (REQ-4)
-- **Vibe gate (R7, Z-4).** First record a real Vibe composer (idle empty, with a typed line, and with a multi-line paste; one new `input-lines.json` key `vibe`) and add it to the grids: "a recorded Vibe composer with text reads `text`, empty reads `empty`, and `clear` on it succeeds" (REQ-2, REQ-3). The multi-line recording must clear within `CLEAR_MAX_WRITES` writes, or the fallback below applies. The iteration is not complete until that passes. If the recording shows Vibe cannot be read positively, `clear` answers `unreadable` there, and before merge Context, REQ-2 and the docs are amended to say `clear` does not cover Vibe; bash-PTY tests alone do not prove the incident class.
+- **Vibe gate (R7, Z-4).** First record a real Vibe composer (idle empty, with a typed line, and with a multi-line paste; one new `input-lines.json` key `vibe`) and add it to the grids: "a recorded Vibe composer with text reads `text`, empty reads `empty`, and `clear` on it succeeds" (REQ-2, REQ-3). The multi-line recording must clear within `CLEAR_MAX_WRITES` writes, or the fallback below applies. The iteration is not complete until that passes. If the recording shows Vibe cannot be read positively, `clear` answers `unreadable` there, and before merge Context, REQ-2 and the docs are amended to say `clear` does not cover Vibe; bash-PTY tests alone do not prove the incident class. **Amended 2026-12-08:** the gate is met. Vibe's composer (a titled top rule over a `>` row) is located by `locateBox`; the empty screen was recorded from a live Vibe 3.2.1 pane (`input-line-composer.test.mjs`, not a `vibe` key in `input-lines.json`), a typed line was read off a live pane, and `clear` was run on a live Vibe pane (200, line empty). `clear` covers Vibe; it-3 and it-4 proceed unchanged. The recording lives in `input-line-composer.test.mjs` (empty, typed, multi-row, and a live typed line) and the live `clear` run is recorded in `docs/release_guides/agent-delegation-stability.md`; the `input-lines.json` key was not added.
 - "clear during an in-flight send waits for the send chain, never
   interleaves" (REQ-5)
 Implementation: `runner.js` exports `busyLine`, `composerReading` (pure, beside
@@ -972,7 +972,7 @@ by ISO/IEC 25010:2023 in brackets after the scenario. Tests live in
   - Scenario: *Given* a target with a dirty line, *When* an allowed caller
     POSTs `input-line {action:"clear"}`, *Then* the line is empty, the next
     prompt is accepted, and an audit row records actor, target and action;
-    *And* an `action` other than `clear` is rejected 400 and writes nothing; *And* the same holds for a recorded Vibe composer, the pane class of the incident. [25010: Operability]
+    *And* an `action` other than `clear` is rejected 400 and writes nothing; *And* the same holds for a recorded Vibe composer, the pane class of the incident. [25010: Operability] (Amended 2026-12-08: the Vibe composer is recorded in `input-line-composer.test.mjs`, and `clear` was observed on a live Vibe pane.)
   - Trace: `input-line-clear.test.mjs` · it-2 · flag drop `clearPaneInput`
     (`runner.js:3010`); Ctrl+U byte precedent `runner.js:3125`.
 - **REQ-3** The `clear` action shall decide from a positive reading of the
