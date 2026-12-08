@@ -4,3 +4,5 @@ One guide per feature branch, written by the release-guide step of an unattended
 
 - File name: `<feature-slug>.md`, or `combined-release-<date>.md` for a combined guide.
 - No IPs, hostnames, emails, passwords, or connection strings. Use variable names and placeholders.
+
+- [Agent delegation stability](agent-delegation-stability.md) — 2026-12-08 — durable outbox with requestId, notify dispatch retry, capability matrix, state-tier completion, input-line clear route
