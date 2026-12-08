@@ -94,7 +94,7 @@ Action (clears the unsent line of the target; safe because it only sends Ctrl+U 
 curl -s -X POST "<AM_URL>/api/agents/<TARGET_ID>/input-line?from=<AM_ID>" -H 'content-type: application/json' -d '{"action":"clear"}'
 ```
 
-Expected: `{ok:true,cleared:true}`, or `cleared:false` when the line was already empty. `409 input-line-unreadable` means nothing was written. This is the expected answer on Vibe panes (see Known limits).
+Allowed for the operator or the parent of an active delegation (otherwise `403`). Expected: a 200 answer once the line is verified empty. `409 input-line-unreadable` means nothing was written; `409 input-line-not-cleared` means the line still holds text after 3 writes. This is the expected answer on Vibe panes (see Known limits).
 
 ### 5. Notify delegation completes for a CLI without a reader
 
@@ -105,7 +105,7 @@ Start a delegation with `completion:"notify"` to a short task, following `docs/a
 Restore after restart: with a delegation or queued prompt in flight, restart Agent Manager, then read the job.
 
 ```bash
-curl -s "<AM_URL>/api/delegations/<REQUEST_ID>"
+curl -s "<AM_URL>/api/delegations/<REQUEST_ID>?from=<AM_ID>"
 curl -s "<AM_URL>/api/outbox/<REQUEST_ID>?from=<AM_ID>"
 ```
 
