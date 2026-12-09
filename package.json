@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "test": "node scripts/test-all.mjs"
+    "test": "node scripts/test-all.mjs",
+    "verify": "node scripts/verify.mjs"
   }
 }

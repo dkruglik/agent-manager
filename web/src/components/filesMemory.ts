@@ -65,7 +65,7 @@ export function remember(id: string, patch: Partial<FilesMemory>) {
 
 export function forget(id: string) {
   mem.delete(id);
-  try { localStorage.removeItem(key(id)); } catch {}
+  try { localStorage.removeItem(key(id)); } catch { /* storage unavailable: the in-memory entry is already gone */ }
 }
 
 // One sticky preference rather than a per-file one: wrapping is about how you
@@ -75,5 +75,5 @@ export const readWrap = (): boolean => {
   try { return localStorage.getItem(WRAP) === '1'; } catch { return false; }
 };
 export const writeWrap = (on: boolean) => {
-  try { localStorage.setItem(WRAP, on ? '1' : '0'); } catch {}
+  try { localStorage.setItem(WRAP, on ? '1' : '0'); } catch { /* over quota or private mode: the preference is simply not remembered */ }
 };

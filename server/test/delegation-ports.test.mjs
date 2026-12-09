@@ -1,0 +1,101 @@
+// The prepare and notify ports of index.js, built by delegation-ports.js (REQ-16, REQ-17, REQ-18).
+// Run with: node test/delegation-ports.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
+import { makePrepare, makeNotify } from '../src/delegation-ports.js';
+
+const sessions = {
+  vibe: { id: 'vibe', cli: 'vibe', name: 'v', sessionUuid: 'vs' }, cursor: { id: 'cursor', cli: 'cursor', name: 'u', sessionUuid: 'cs' },
+  gemini: { id: 'gemini', cli: 'gemini', name: 'g' }, local: { id: 'local', cli: 'codex', name: 'l' }, claude: { id: 'claude', cli: 'claude', name: 'c' },
+  shared: { id: 'shared', cli: 'codex', name: 'x', shared: true }, remote: { id: 'remote', cli: 'remote', name: 'r' },
+  opencode: { id: 'opencode', cli: 'opencode', name: 'o' }, child: { id: 'child', cli: 'claude', name: 'kid' },
+};
+const shared = (s) => s?.shared === true;
+const store = { get: (id) => sessions[id] };
+const tmp = (t) => { const r = fs.mkdtempSync(path.join(os.tmpdir(), 'am-ports-')); t.after(() => fs.rmSync(r, { recursive: true, force: true })); return r; };
+const codexInput = (log) => ({ agentSource: (id) => ({ id, name: id }), context: () => {}, sendFromAgent: async (...a) => { log.push(a); return { ok: true }; } });
+
+function notifyFixture(t) {
+  const dir = tmp(t), delivered = [], sent = [];
+  const notify = makeNotify({ store, shared, codexInput: codexInput(sent), dir,
+    deliver: async (parent, ...rest) => { delivered.push(parent.id); assert.ok(fs.existsSync(path.join(dir, 'notify', callbackId + '.json')), 'receipt must exist before the paste'); return true; } });
+  let callbackId = randomUUID();
+  const job = (parentId) => ({ id: randomUUID(), parentId, targetId: 'child', callbackId, evidence: { outcome: 'completed', reason: 'end-turn' } });
+  return { dir, delivered, sent, notify, job, newId: () => (callbackId = randomUUID()), receipt: () => path.join(dir, 'notify', callbackId + '.json') };
+}
+const code = async (p) => { try { await p; } catch (e) { return e.code; } return null; };
+
+for (const parent of ['vibe', 'cursor', 'gemini', 'local', 'claude']) {
+  test(`notify: a ${parent} parent is pasted through the receipt, once per callback id`, async (t) => {
+    const f = notifyFixture(t), job = f.job(parent);
+    await f.notify(job, () => {});
+    assert.deepEqual(f.delivered, [parent]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.receipt(), 'utf8')), { status: 'accepted' });
+    assert.deepEqual(await f.notify(job, () => {}), { ok: true, repeated: true });
+    assert.deepEqual(f.delivered, [parent]);
+    assert.deepEqual(f.sent, []);
+  });
+}
+
+test('notify: a callback whose receipt already reads sending is never pasted and is notification-uncertain', async (t) => {
+  const f = notifyFixture(t), job = f.job('vibe');
+  fs.mkdirSync(path.join(f.dir, 'notify'), { recursive: true }); fs.writeFileSync(f.receipt(), JSON.stringify({ status: 'sending' }));
+  assert.equal(await code(f.notify(job, () => {})), 'delegation-notify-uncertain');
+  assert.deepEqual(f.delivered, []);
+});
+
+test('notify: a remote or missing parent is 409 delegation-unsupported and nothing is delivered', async (t) => {
+  const f = notifyFixture(t);
+  for (const id of ['remote', 'gone']) assert.equal(await code(f.notify(f.job(id), () => {})), 'delegation-unsupported', id);
+  assert.deepEqual(f.delivered, []);
+  assert.equal(fs.existsSync(path.join(f.dir, 'notify')), false);
+});
+
+test('notify: a shared Codex parent goes to sendFromAgent and writes no notify receipt', async (t) => {
+  const f = notifyFixture(t), job = f.job('shared');
+  await f.notify(job, () => {});
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0][0], 'shared');
+  assert.equal(f.sent[0][1].requestId, job.callbackId);
+  assert.deepEqual(f.delivered, []);
+  assert.equal(fs.existsSync(path.join(f.dir, 'notify')), false);
+});
+
+function prepareFixture(overrides = {}) {
+  const calls = [];
+  const prepare = makePrepare({ store, shared, codexInput: codexInput([]), state: async () => 'waiting', refreshCursorPin: () => {}, refreshVibePin: () => {},
+    sharedCodexRollout: async () => '/rollout', cursorTranscriptPath: async () => '/cursor', vibeTranscriptPath: async () => '/vibe',
+    traceLocation: async (s) => { calls.push(s.id); return { path: '/sqlite.db' }; }, traceCheckpoint: (file) => ({ file, size: 0 }), ...overrides });
+  return { prepare, calls };
+}
+
+test('prepare: a remote parent or target, or a missing session, is 409 delegation-unsupported, never delegation-trace', async () => {
+  const { prepare, calls } = prepareFixture({ traceLocation: async () => null });
+  for (const [parent, target] of [['remote', 'claude'], ['claude', 'remote'], ['gone', 'claude'], ['claude', 'gone']]) {
+    assert.equal(await code(prepare(parent, target, 'x')), 'delegation-unsupported', `${parent}->${target}`);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('prepare: a state-tier target is prepared with tier "state", no trace and no trace lookup', async () => {
+  const { prepare, calls } = prepareFixture({ traceLocation: async () => null });
+  for (const [parent, target] of [['claude', 'gemini'], ['claude', 'opencode'], ['claude', 'local'], ['gemini', 'opencode']]) {
+    const out = await prepare(parent, target, 'x');
+    assert.equal(out.tier, 'state', `${parent}->${target}`); assert.equal(out.cursor.file, null);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await prepareFixture().prepare('gemini', 'vibe', 'x')).tier, 'transcript');
+});
+
+test('prepare: any promptable parent with a transcript-tier target is prepared; the trace is required only for those targets', async () => {
+  const { prepare } = prepareFixture({ vibeTranscriptPath: async () => null, cursorTranscriptPath: async () => null, traceLocation: async () => null, sharedCodexRollout: async () => null });
+  // claude has no pinned trace here, so a transcript-tier target fails with delegation-trace
+  assert.equal(await code(prepare('gemini', 'child', 'x')), 'delegation-trace');
+  const ok = prepareFixture();
+  const out = await ok.prepare('gemini', 'child', 'x');
+  assert.equal(out.cli, 'claude'); assert.equal(out.cursor.file, '/sqlite.db');
+  assert.equal((await ok.prepare('gemini', 'vibe', 'x')).vibe.chat, 'vs');
+  assert.equal((await ok.prepare('local', 'cursor', 'x')).cursor.chat, 'cs');
+  assert.equal((await ok.prepare('claude', 'shared', 'x')).cursor.file, '/rollout');
+});

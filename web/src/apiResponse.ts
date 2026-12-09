@@ -15,6 +15,7 @@ export class ApiError extends Error {
 }
 
 const safeText = (value: unknown): value is string => typeof value === 'string'
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point of this check
   && value.length > 0 && value.length <= 1024 && !/[<>\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value);
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const codes: Record<number, string> = { 400: 'bad-request', 403: 'forbidden', 404: 'not-found', 409: 'conflict', 413: 'payload-too-large', 415: 'unsupported-media-type', 429: 'rate-limited' };
@@ -53,6 +54,10 @@ export function httpError(status: number, body: unknown): ApiError {
 }
 
 const ERROR_BYTES = 64 * 1024;
+// The API client's one trust boundary: a reply takes the shape its caller's
+// return type declares, so the default stays `any` rather than forcing a cast
+// at every call site.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function decodeJsonText<T = any>(text: string, status: number): T {
   const ok = status >= 200 && status < 300;
   let body: unknown;
@@ -95,6 +100,7 @@ export function connectionError(error: unknown, status: number | null = null): E
   return new ApiError(offline ? 'This device is offline.' : 'The connection was interrupted before the result was confirmed.', status, offline ? 'offline' : 'network-error');
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- same boundary as decodeJsonText
 export async function decodeResponse<T = any>(response: Response, format: 'json' | 'text' = 'json'): Promise<T> {
   let text: string;
   try { text = response.ok ? await response.text() : await errorText(response); }

@@ -136,17 +136,23 @@ test('archiving a parent during observation invalidates callback instead of retr
 });
 
 const sharedOf=s=>s.shared===true;
-test('notify allows shared Codex to Claude, Codex, or Cursor, and Claude to Cursor',()=>{
+test('notify is capability based: a promptable parent and a transcript-tier target',()=>{
  const claude={id:'c',cli:'claude'},cursor={id:'u',cli:'cursor'},codex={id:'x',cli:'codex',shared:true},local={id:'y',cli:'codex'};
  assert.equal(delegationSupported(codex,claude,sharedOf),true);
  assert.equal(delegationSupported(codex,{...codex,id:'z'},sharedOf),true);
  assert.equal(delegationSupported(codex,cursor,sharedOf),true);
  assert.equal(delegationSupported(claude,cursor,sharedOf),true);
- assert.equal(delegationSupported(claude,claude,sharedOf),false);
- assert.equal(delegationSupported(claude,codex,sharedOf),false);
- assert.equal(delegationSupported(cursor,cursor,sharedOf),false);
- assert.equal(delegationSupported(local,cursor,sharedOf),false);
+ assert.equal(delegationSupported(claude,claude,sharedOf),true); // capability only; delegation-self still refuses a self-target at create
+ assert.equal(delegationSupported(claude,codex,sharedOf),true);
+ assert.equal(delegationSupported(cursor,cursor,sharedOf),true);
+ assert.equal(delegationSupported(local,cursor,sharedOf),true);
+ assert.equal(delegationSupported(claude,local,sharedOf),true); // a non-shared Codex pane is a state-tier target, accepted since it-5
  assert.equal(delegationSupported(null,cursor,sharedOf),false);
+});
+
+test('a self-target is still refused by the create-time check, though the capability rule allows claude→claude',async t=>{
+ const f=fixture(t);
+ await assert.rejects(()=>f.d.create('parent','parent',{requestId:randomUUID(),text:'x'}),e=>e.code==='delegation-self');
 });
 
 const cursorUser=text=>({role:'user',message:{content:[{type:'text',text:`<timestamp>Tuesday, Nov 3, 2026, 5:44 PM (UTC)</timestamp>\n<user_query>\n${text}\n</user_query>`}]}});
@@ -257,7 +263,7 @@ test('Cursor retry stays one dispatch, a torn rewrite is not final, and the tail
 test('Cursor job on a chat with no transcript yet waits for it, then completes',async t=>{
  const f=fixture(t),CHAT=randomUUID(),pending=path.join(path.dirname(f.file),'pending.jsonl');let payload='',located=0;
  f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:{file:null,chat:CHAT}});
- f.d.locate=async chat=>{located++;assert.equal(chat,CHAT);return fs.existsSync(pending)?pending:null;};
+ f.d.locate=async (cli,chat)=>{located++;assert.equal(cli,"cursor");assert.equal(chat,CHAT);return fs.existsSync(pending)?pending:null;};
  f.d.dispatch=async(j,text)=>{payload=text;j.expectedHash=hash(text);};
  const id=await start(f),job=()=>f.d.jobs.get(id);
  assert.deepEqual(job().cursor,{file:null,chat:CHAT});
@@ -392,4 +398,175 @@ test('Cursor match tolerates a leading attached-skills block, but not other text
  const a={};consumeEvidence(a,turn(skills),expected,'cursor');assert.equal(a.matched,true);
  const b={};consumeEvidence(b,turn(skills,'different task'),expected,'cursor');assert.notEqual(b.matched,true);
  const c={};consumeEvidence(c,turn('stray text '),expected,'cursor');assert.notEqual(c.matched,true);
+});
+
+// it-3: notify dispatch retry (dispatch-pending), callback window, detached callback paste.
+import {classifyDispatchError,retryableBeforeTyping} from '../src/delegation-dispatch.js';
+const busy=(code='input-line-busy',extra={})=>Object.assign(new Error('nothing typed'),{code,...extra});
+const tui=(j,e)=>classifyDispatchError('tui',e);
+const settle=async f=>{await Promise.all([...f.d.inflight]);};
+// A dispatch that fails with `errors` in turn, then types; records the typed payloads.
+function flaky(errors){const typed=[];let n=0;return {typed,calls:()=>n,dispatch:async(j,payload)=>{const e=errors[n++];if(e)throw e;typed.push(payload);}};}
+const DAY=86400000;
+const readJournal=(f,id)=>JSON.parse(fs.readFileSync(path.join(f.options.dir,id+'.json'),'utf8'));
+
+test('a pre-typing failure becomes dispatch-pending and the tick types the same bytes again',async t=>{
+ const g=flaky([busy()]);const f=fixture(t,{dispatch:g.dispatch,classify:tui});
+ const id=await start(f);let j=f.d.jobs.get(id);
+ assert.equal(j.state,'dispatch-pending');assert.equal(j.dispatchAttempt,1);assert.equal(j.dispatchRetryAt,6000);assert.match(j.dispatchPayload,/review/);
+ const payload=j.dispatchPayload;
+ await f.d.tick();assert.equal(g.calls(),1,'not due yet');
+ f.time(6000);await f.d.tick();await settle(f);
+ j=f.d.jobs.get(id);assert.equal(j.state,'watching');assert.equal(j.dispatchAttempt,2);assert.equal(g.typed[0],payload);assert.equal(j.dispatchPayload,undefined);
+});
+test('typed, codex, remote, unclassified and unwired failures stay dispatch-uncertain and are never re-dispatched',async t=>{
+ const cases=[['typed',busy('input-line-busy',{typed:true}),tui],['codex',busy(),(j,e)=>classifyDispatchError('codex',e)],['remote',busy(),(j,e)=>classifyDispatchError('remote',e)],
+  ['unclassified',Error('lost ack'),tui],['no port',busy(),undefined]];
+ for(const [name,error,classify] of cases){
+  const g=flaky([error]);const f=fixture(t,{dispatch:g.dispatch,...(classify?{classify}:{})});const id=await start(f);
+  assert.equal(f.d.get(id,'parent').state,'dispatch-uncertain',name);
+  f.time(100000);await f.d.tick();await settle(f);assert.equal(g.calls(),1,name);assert.equal(f.d.jobs.get(id).dispatchPayload,undefined,name);
+ }
+ assert.equal(retryableBeforeTyping('tui',busy('input-not-ready')),true);assert.equal(retryableBeforeTyping('tui',busy('locked')),false);
+});
+test("the dispatch port's own delegation-busy retries and its delegation-stale ends the job stale",async t=>{
+ const f=fixture(t,{dispatch:flaky([busy('delegation-busy')]).dispatch,classify:tui});assert.equal(f.d.get(await start(f),'parent').state,'dispatch-pending');
+ const g=fixture(t,{dispatch:flaky([busy('delegation-stale')]).dispatch,classify:tui});assert.equal(g.d.get(await start(g),'parent').state,'stale');
+});
+test('a restored dispatching job resolves at once, a restored dispatch-uncertain job waits for expiresAt',async t=>{
+ const f=fixture(t),id=await start(f);const j=f.d.jobs.get(id);j.state='dispatching';j.tier='state';f.d.save(j);
+ const r=f.create();await r.tick();let v=r.get(id,'parent');
+ assert.equal(v.state,'dispatch-uncertain');assert.equal(v.outcome,'uncertain');assert.equal(v.reason,'dispatch-not-confirmed');
+ const g=fixture(t,{dispatch:flaky([Error('lost ack')]).dispatch}),gid=await start(g);
+ const r2=g.create();await r2.tick();assert.equal(r2.get(gid,'parent').outcome,null);
+ g.time(1000+DAY+1);await r2.tick();assert.equal(r2.get(gid,'parent').outcome,'uncertain');
+});
+test('re-dispatch attempts stop at 60',async t=>{
+ const g=flaky(Array(100).fill(busy()));const f=fixture(t,{dispatch:g.dispatch,classify:tui});const id=await start(f);let at=1000;
+ for(let i=0;i<80;i++){at+=60000;f.time(at);await f.d.tick();await settle(f);}
+ const j=f.d.jobs.get(id);assert.equal(g.calls(),60);assert.equal(j.state,'dispatch-uncertain');assert.equal(j.reason,'attempts-exhausted');assert.equal(j.dispatchAttempt,60);
+});
+test('cancel during a re-dispatch is refused; a dispatch-pending job can be cancelled and drops its prompt',async t=>{
+ let release;const hold=new Promise(r=>release=r);let n=0;
+ const f=fixture(t,{classify:tui,dispatch:async()=>{if(n++===0)throw busy();await hold;}});const id=await start(f);
+ f.time(6000);await f.d.tick();assert.throws(()=>f.d.cancel(id,'parent'),{code:'delegation-busy'});release();await settle(f);
+ const g=fixture(t,{classify:tui,dispatch:flaky([busy()]).dispatch}),gid=await start(g);
+ assert.ok(readJournal(g,gid).dispatchPayload);g.d.cancel(gid,'parent');assert.equal(readJournal(g,gid).dispatchPayload,undefined);
+});
+test('dispatch-pending keeps its prompt across a restart and the journal drops it on leaving that state',async t=>{
+ const g=flaky([busy()]);const f=fixture(t,{dispatch:g.dispatch,classify:tui});const id=await start(f);
+ const saved=readJournal(f,id).dispatchPayload;assert.ok(saved);
+ const r=f.create();f.time(6000);await r.tick();await Promise.all([...r.inflight]);
+ assert.equal(g.typed[0],saved);assert.equal(readJournal(f,id).dispatchPayload,undefined);assert.equal(readJournal(f,id).state,'watching');
+});
+test('an unconfirmed job at its 24 h expiry resolves dispatch-not-confirmed, in both tiers, and the callback is delivered',async t=>{
+ for(const tier of ['transcript','state']){
+  const f=fixture(t,{dispatch:flaky([Error('lost ack')]).dispatch});const id=await start(f);
+  if(tier==='state'){const j=f.d.jobs.get(id);j.tier='state';f.d.save(j);}
+  f.state.parent='waiting';f.time(1000+DAY+1);await f.d.tick();
+  const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain',tier);assert.equal(v.outcomeReason,'dispatch-not-confirmed',tier);assert.equal(v.state,'delivered',tier);
+  assert.equal(f.d.jobs.get(id).expiresAt,1000+DAY+1+DAY,tier);assert.equal(f.counts().notifications,1,tier);
+ }
+});
+test('an undelivered callback ends expired with callback-undelivered after its own 24 h window, outcome kept',async t=>{
+ const f=fixture(t,{dispatch:flaky([Error('lost ack')]).dispatch});const id=await start(f);
+ f.time(1000+DAY+1);await f.d.tick();assert.equal(f.d.get(id,'parent').state,'dispatch-uncertain');assert.equal(f.counts().notifications,0);
+ f.time(1000+2*DAY);await f.d.tick();assert.equal(f.d.get(id,'parent').state,'dispatch-uncertain','still inside the window');
+ f.time(1000+2*DAY+2);await f.d.tick();const v=f.d.get(id,'parent');
+ assert.equal(v.state,'expired');assert.equal(v.reason,'callback-undelivered');assert.equal(v.delivery.reason,'callback-undelivered');assert.equal(v.outcome,'uncertain');
+});
+test('a dispatch-pending job past expiresAt never types again and its prompt leaves the journal',async t=>{
+ const g=flaky([busy()]);const f=fixture(t,{dispatch:g.dispatch,classify:tui});const id=await start(f);
+ f.time(1000+DAY+1);await f.d.tick();await settle(f);
+ assert.equal(g.calls(),1);assert.equal(f.d.jobs.get(id).state,'dispatch-uncertain');assert.equal(readJournal(f,id).dispatchPayload,undefined);assert.equal(readJournal(f,id).dispatchRetryAt,undefined);
+});
+test('a late settle after an outcome writes no state, only evidence',async t=>{
+ for(const late of ['typed','failed']){
+  let release;const hold=new Promise(r=>release=r);let n=0;
+  const f=fixture(t,{classify:tui,dispatch:async()=>{if(n++===0)throw busy();await hold;if(late==='failed')throw busy();}});const id=await start(f);
+  f.time(6000);await f.d.tick();f.time(1000+DAY+1);await f.d.tick();
+  assert.equal(f.d.jobs.get(id).state,'dispatch-uncertain');assert.equal(f.d.jobs.get(id).evidence.outcome,'uncertain');
+  release();await settle(f);const j=f.d.jobs.get(id);
+  assert.equal(j.state,'dispatch-uncertain',late);assert.equal(j.evidence.reason,'dispatch-not-confirmed',late);
+  assert.equal(late==='typed' ? j.evidence.lateTyped : j.evidence.lateSettle,true,late);assert.equal(j.evidence.outcomeAt,1000+DAY+1,late);
+ }
+});
+test('a hung parent paste holds only its own job: another job still expires and no second paste starts',async t=>{
+ const hung=new Promise(()=>{});const pasted=[];
+ const f=fixture(t,{dispatch:async (j,payload)=>{if(j.targetId==='target2')throw Error('lost ack');j.expectedHash=hash(payload);f.append(input(payload));},
+  notify:async j=>{pasted.push(j.id);if(j.parentId==='parent')return hung;return {ok:true};}});
+ f.identities.parent2='p2';f.identities.target2='t2';f.state.parent2='waiting';f.state.target2='waiting';
+ const a=await start(f);f.append(answer());f.state.parent='waiting';
+ const b=(await f.d.create('parent2','target2',{requestId:randomUUID(),text:'other'})).id;
+ await f.d.tick();assert.deepEqual(pasted,[a]);await f.d.tick();assert.deepEqual(pasted,[a],'one paste per job');
+ f.time(1000+DAY+1);await f.d.tick();
+ assert.equal(f.d.get(b,'parent2').outcome,'uncertain');assert.equal(f.d.get(b,'parent2').state,'delivered');assert.equal(f.d.get(a,'parent').state,'expired','the hung job is expired by the tick too');
+});
+
+// V-3: a retry types only while now < expiresAt, even when the clock moves during the resting check.
+for(const [name,offset] of [['after',5],['exactly at',0]]) test(`the clock reaching expiresAt during the resting check (${name}) never lets a retry type`,async t=>{
+ const g=flaky([busy()]);const f=fixture(t,{dispatch:g.dispatch,classify:tui});const id=await start(f);
+ const expiresAt=f.d.jobs.get(id).expiresAt;f.time(6000);
+ f.d.state=async sid=>{if(sid==='target')f.time(expiresAt+offset);return 'waiting';};
+ await f.d.tick();await settle(f);
+ assert.equal(g.calls(),1);assert.equal(f.d.jobs.get(id).dispatchAttempt,1);assert.equal(f.d.jobs.get(id).state,'dispatch-pending');
+});
+test('a tick at exactly expiresAt resolves a dispatch-pending job instead of typing',async t=>{
+ const g=flaky([busy()]);const f=fixture(t,{dispatch:g.dispatch,classify:tui});const id=await start(f);
+ f.time(f.d.jobs.get(id).expiresAt);await f.d.tick();await settle(f);
+ assert.equal(g.calls(),1);assert.equal(f.d.jobs.get(id).state,'dispatch-uncertain');assert.equal(f.d.jobs.get(id).evidence.reason,'dispatch-not-confirmed');
+});
+test('a late settle with an error outside the pre-typing allowlist counts as possibly typed',async t=>{
+ let release;const hold=new Promise(r=>release=r);let n=0;
+ const f=fixture(t,{classify:tui,dispatch:async()=>{if(n++===0)throw busy();await hold;throw Error('lost ack');}});const id=await start(f);
+ f.time(6000);await f.d.tick();f.time(1000+DAY+1);await f.d.tick();release();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(j.evidence.lateTyped,true);assert.equal(j.evidence.lateSettle,undefined);
+});
+test('a restored transcript-tier dispatching job is never dispatched again',async t=>{
+ const f=fixture(t),id=await start(f);const j=f.d.jobs.get(id);j.state='dispatching';f.d.save(j);
+ const r=f.create();f.time(100000);await r.tick();await settle({d:r});
+ assert.equal(f.counts().dispatches,1);assert.notEqual(r.jobs.get(id).state,'dispatch-pending');
+});
+
+// ---- review fixes: B1 create refuses a busy target, A2/A4 silent catches ----
+const capture=t=>{const w=[];t.mock.method(console,'warn',(...a)=>w.push(a.join(' ')));return w;};
+test('B1: create refuses delegation-busy while an outbox attempt holds the target, creating nothing',async t=>{
+ let held=true;const f=fixture(t,{attemptingElsewhere:id=>held && id==='target'});
+ await assert.rejects(()=>f.d.create('parent','target',{requestId:randomUUID(),text:'review'}),{code:'delegation-busy'});
+ assert.equal(f.counts().dispatches,0);assert.equal(f.d.jobs.size,0);assert.equal(f.d.creating.size,0);
+ held=false;assert.ok(await start(f),'free again once the attempt settles');
+});
+
+test('A4: a tick failure that is not a lock or identity code is logged once per job and code',async t=>{
+ const w=capture(t);const f=fixture(t);const id=await start(f);
+ f.d.identity=sid=>{throw Object.assign(new Error('identity boom'),{code:'EIDBOOM'})};
+ await f.d.tick();await f.d.tick();
+ assert.equal(w.filter(m=>m.includes(id)&&m.includes('EIDBOOM')).length,1,JSON.stringify(w));
+ f.d.identity=sid=>{throw Object.assign(new Error('gone'),{code:'codex-unmapped'})};w.length=0;
+ const g=fixture(t);const id2=await start(g);g.d.identity=f.d.identity;await g.d.tick();assert.equal(w.filter(m=>m.includes(id2)).length,0,'an identity code is expected');
+});
+
+test('A4: a failed save after the notification paste is logged once with the job id and code',async t=>{
+ const w=capture(t);const f=fixture(t);const id=await start(f);f.append(answer());f.state.parent='waiting';
+ const real=f.d.save.bind(f.d);f.d.save=j=>{if(j.state==='delivered')throw Object.assign(new Error('disk full'),{code:'ENOSPC'});return real(j)};
+ await f.d.tick();await settle(f);
+ assert.ok(w.some(m=>m.includes(id)&&m.includes('ENOSPC')&&!m.includes('disk full')),JSON.stringify(w));
+});
+
+test('A4: a classify port that throws is logged once per job and code, and the job is dispatch-uncertain',async t=>{
+ const w=capture(t);const id=randomUUID();
+ const f=fixture(t,{dispatch:async()=>{throw Error('lost ack')},classify:()=>{throw Object.assign(new Error('bad classify'),{code:'ECLASS'})}});
+ await start(f,id);await f.d.tick();
+ assert.equal(f.d.get(id,'parent').state,'dispatch-uncertain');
+ assert.equal(w.filter(m=>m.includes(id)&&m.includes('ECLASS')).length,1,JSON.stringify(w));
+});
+
+test('A2: the interval tick logs a rejected tick once per code; the store loss and recovery are logged once each',async t=>{
+ t.mock.timers.enable({apis:['setInterval']});const w=capture(t);const f=fixture(t);
+ f.d.tick=()=>Promise.reject(Object.assign(new Error('tick broke'),{code:'EDTICK'}));
+ const stop=f.d.start();for(let i=0;i<2;i++){t.mock.timers.tick(5000);await new Promise(r=>setImmediate(r));}stop();
+ assert.equal(w.filter(m=>m.includes('EDTICK')).length,1,JSON.stringify(w));
+ w.length=0;const g=fixture(t);await start(g);
+ g.lock(true);await g.d.tick();await g.d.tick();assert.equal(w.filter(m=>m.includes('unwritable')).length,1,JSON.stringify(w));
+ g.lock(false);await g.d.tick();await g.d.tick();assert.equal(w.filter(m=>m.includes('writable again')).length,1,JSON.stringify(w));
 });

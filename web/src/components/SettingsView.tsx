@@ -47,7 +47,7 @@ const cuLine = (i: api.CliUpdateItem) => {
 // browser, and the buttons are the ways back: Retry for a write that failed,
 // and, when someone else got there first, a choice between their version and
 // this one. Nothing here overwrites anything without being clicked.
-function SaveFlag({ kind, onAdopt }: { kind: Kind; onAdopt: (value: any) => void }) {
+function SaveFlag({ kind, onAdopt }: { kind: Kind; onAdopt: (value: unknown) => void }) {
   const state = useSaverState(saverFor(kind));
   const slot = useSettingsSlot(kind);
   if (state.status === 'idle') return null;
@@ -310,7 +310,7 @@ export default function SettingsView({
   const [secretKeys, setSecretKeys] = useState<string[]>([]);
   // Reopening shows the value still owed to the server, not the older one a
   // fresh read would put over it.
-  const [notes, setNotes] = useState<Record<string, string>>(() => pendingSettings('secrets') || {});
+  const [notes, setNotes] = useState<Record<string, string>>(() => (pendingSettings('secrets') as Record<string, string> | null) || {});
   // What the server has been asked for, so loading a value doesn't read as an
   // edit of it. Compared as JSON because these are rebuilt objects, not the ones
   // that came back.

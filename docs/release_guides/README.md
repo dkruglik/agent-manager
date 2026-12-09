@@ -1,0 +1,8 @@
+# Release guides
+
+One guide per feature branch, written by the release-guide step of an unattended feature run (`.claude/skills/release-guide/SKILL.md`) before the merge request. A guide covers what the feature does for users, what to prepare before deploy, every new or changed environment variable (secret values stay out of the repository), the deploy commands, migrations, and the checks after deploy.
+
+- File name: `<feature-slug>.md`, or `combined-release-<date>.md` for a combined guide.
+- No IPs, hostnames, emails, passwords, or connection strings. Use variable names and placeholders.
+
+- [Agent delegation stability](agent-delegation-stability.md) — 2026-12-08 — durable outbox with requestId, notify dispatch retry, capability matrix, state-tier completion, input-line clear route

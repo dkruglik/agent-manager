@@ -211,7 +211,6 @@ try {
     + fs.readFileSync(path.join(web, 'src/conversation.css'), 'utf8') });
   await p.addScriptTag({ path: bundle });
   const TARGET = await p.evaluate(() => window.HISTORY_TARGET_EXCHANGES);
-  const MAX = await p.evaluate(() => window.HISTORY_MAX_EXCHANGES);
   const MAX_REQUESTS = await p.evaluate(() => window.FILL_MAX_REQUESTS);
 
   const settled = async (least) => {

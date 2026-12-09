@@ -397,7 +397,6 @@ function LogMap({ rows, names }: { rows: api.Operation[]; names: Map<string, str
   const lo = win ? win.a : 0;
   const hi = win ? win.b : 1;
   const inWin = (t: number) => t >= lo - 1e-9 && t <= hi + 1e-9;
-  const xOf = (t: number) => LEFT + ((t - lo) / (hi - lo)) * PLOT;
   const clampX = (t: number) => LEFT + Math.min(1, Math.max(0, (t - lo) / (hi - lo))) * PLOT;
   // A time for any point on the axis, so a brushed edge can be named.
   const timeAt = (t: number) => {

@@ -64,7 +64,7 @@ function Level({ path, depth, value, onPick }: {
               <button
                 className="fp-caret"
                 aria-label={expanded ? 'Collapse' : 'Expand'}
-                onClick={() => setOpen((s) => { const n = new Set(s); n.has(f) ? n.delete(f) : n.add(f); return n; })}
+                onClick={() => setOpen((s) => { const n = new Set(s); if (n.has(f)) n.delete(f); else n.add(f); return n; })}
               >{expanded ? '▾' : '▸'}</button>
               <FolderGlyph className="fp-ico" open={expanded} />
               <button className="fp-name" onClick={() => onPick(p)}>{f}</button>

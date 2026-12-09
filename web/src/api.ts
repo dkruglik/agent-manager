@@ -322,25 +322,29 @@ export class SettingsConflict extends Error {
 // Settings writes share one shape: whole-resource replacement, guarded by the
 // revision being replaced (`base`), the way the file editor's save is guarded by
 // its content tag. A 409 is a conflict to show, not a failure to retry blindly.
-const settingsWrite = async (route: string, body: unknown, base: string | null) => {
+type SettingsWriteReply = {
+  error?: string; code?: 'stale' | 'base-required' | 'unreadable'; rev?: string | null; value?: unknown;
+  details?: Array<{ field?: string; message?: unknown } | null>;
+};
+const settingsWrite = async <R extends object>(route: string, body: unknown, base: string | null): Promise<R> => {
   const r = await fetch(`${route}${base ? `?base=${encodeURIComponent(base)}` : ''}`, {
     method: 'PUT', headers: HEADERS, body: JSON.stringify(body),
   });
-  const payload = await r.json().catch(() => ({} as any));
+  const payload: SettingsWriteReply & Partial<R> = await r.json().catch(() => ({}));
   if (r.status === 409) {
     throw new SettingsConflict(payload.error || 'these settings changed elsewhere',
       payload.code || 'stale', payload.rev ?? null, payload.value ?? null);
   }
   if (!r.ok) {
     const failedPath = Array.isArray(payload.details)
-      ? payload.details.find((detail: any) => detail?.field === 'path' && typeof detail.message === 'string')?.message
+      ? payload.details.find((detail) => detail?.field === 'path' && typeof detail.message === 'string')?.message
       : null;
     // 5xx prose is intentionally generic. The relative filename is its safe,
     // structured diagnostic and tells the operator which settings resource to
     // inspect without exposing an absolute container path.
     throw new Error(failedPath ? `${failedPath} could not be saved.` : (payload.error || `${r.status}`));
   }
-  return payload;
+  return payload as R;
 };
 
 // The outcome of the work a save sets off, asked for on its own. A save's
@@ -733,13 +737,13 @@ export const uploadFile = (
   });
   request.upload.onload = () => onProgress?.({ loaded: file.size, total: file.size });
   request.onload = () => {
-    let body: any = {};
-    try { body = JSON.parse(request.responseText || '{}'); } catch {}
+    let body: Partial<WorkspaceFileCollision> & { error?: string; ok?: boolean; path?: string; size?: number; mtime?: number } = {};
+    try { body = JSON.parse(request.responseText || '{}'); } catch { /* not JSON: report the HTTP status below */ }
     if (request.status < 200 || request.status >= 300) {
       finish(() => reject(new WorkspaceUploadError(body.error || `Upload failed (HTTP ${request.status}).`, request.status, body)));
       return;
     }
-    finish(() => resolve(body));
+    finish(() => resolve(body as { ok: boolean; path: string; size: number; mtime: number }));
   };
   request.onerror = () => finish(() => reject(new WorkspaceUploadError(
     typeof navigator !== 'undefined' && navigator.onLine === false

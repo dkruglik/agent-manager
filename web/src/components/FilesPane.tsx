@@ -970,7 +970,7 @@ export function FileView({ sessionId, path, zoom, raw, scripts, onInfo, onSaved,
       const next = `${JSON.stringify(JSON.parse(src), null, 2)}\n`;
       if (next !== src) onEdit(next);
       setFmtErr(null);
-    } catch (e: any) {
+    } catch (e) {
       // Say where it broke — "Expected double-quoted property name at position
       // 15" is the useful half of this feature when a file is half-written.
       setFmtErr(`not valid JSON — ${String(e?.message || e).replace(/^JSON\.parse: /, '')}`);
@@ -1480,7 +1480,7 @@ export function FilesBrowser({
       await (creating === 'folder' ? api.createFolder : api.createFile)(sid, dest, name);
       setCreating(null); setNewName('');
       setReloadKey((k) => k + 1);
-    } catch (e: any) {
+    } catch (e) {
       setActErr(String(e?.message || e));
     } finally {
       setActing(false);
@@ -1498,7 +1498,7 @@ export function FilesBrowser({
       if (viewing === from) setViewing(next);
       else if (viewing && viewing.startsWith(`${from}/`)) setViewing(`${next}${viewing.slice(from.length)}`);
       setReloadKey((k) => k + 1);
-    } catch (e: any) {
+    } catch (e) {
       setActErr(String(e?.message || e));
     }
   };
@@ -1513,7 +1513,7 @@ export function FilesBrowser({
       if (viewing === p) setViewing(next);
       else if (viewing && viewing.startsWith(`${p}/`)) setViewing(`${next}${viewing.slice(p.length)}`);
       setReloadKey((k) => k + 1);
-    } catch (e: any) {
+    } catch (e) {
       setActErr(String(e?.message || e));
     }
   };
@@ -1528,7 +1528,7 @@ export function FilesBrowser({
       if (viewing && (viewing === pendingDel.path || viewing.startsWith(`${pendingDel.path}/`))) setViewing(null);
       setPendingDel(null);
       setReloadKey((k) => k + 1);
-    } catch (e: any) {
+    } catch (e) {
       setActErr(String(e?.message || e));
     } finally {
       setActing(false);

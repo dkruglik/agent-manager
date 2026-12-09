@@ -55,7 +55,7 @@ function Fields({ o, skip }: { o: Record<string, unknown>; skip?: Set<string> })
   );
 }
 
-export default function ToolCall({ name, text }: { name: string; text: string }) {
+export default function ToolCall({ text }: { name: string; text: string }) {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return <Block>{text}</Block>; }
   if (!parsed || typeof parsed !== 'object') return <Block>{String(parsed)}</Block>;

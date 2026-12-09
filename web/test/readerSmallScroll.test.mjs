@@ -133,12 +133,6 @@ await build({
   } }],
 });
 
-const ansi = (rows) => rows.join('\r\n') + '\r\n';
-const shellScreen = ansi(['you/workspaces $ ls', 'docs  server  web', 'you/workspaces $ ']);
-// The case that hit the 20-second cap: nothing in the upper two-thirds.
-const bottomOnlyScreen = ansi(Array.from({ length: 22 }, () => '').concat(['> ask me anything']));
-const tuiScreen = ansi(['\x1b[?1049h'].concat(Array.from({ length: 20 }, (_, i) => `  row ${i} of the TUI`), ['> prompt']));
-const bigScreen = ansi(Array.from({ length: 2000 }, (_, i) => `line ${i} of retained scrollback with detail`));
 
 
 

@@ -3,9 +3,16 @@
 ### Delegate with a durable completion reply
 
 For a supported parent delegating to an existing child, request completion
-delivery explicitly when dispatching the task. A shared Codex parent can target
-an existing Claude session, a shared Codex session, or a Cursor session. A
-Claude parent can target an existing Cursor session. Other pairs are refused.
+delivery explicitly when dispatching the task. Support depends on capability,
+not on a fixed pair of CLIs:
+
+| Role | Who qualifies |
+|------|---------------|
+| Parent | Any promptable session: a pane or a shared Codex thread that takes a prompt. |
+| Target, transcript tier | `claude`, `cursor`, `vibe`, and a shared Codex session. Completion comes from the target's own transcript. |
+| Target, state tier | Every other promptable, non-remote pane. Completion is inferred from the pane (see "Confidence tiers"). |
+| Refused | Remote agents (no pane here), shells and other passive sessions, as parent or target. |
+
 First resolve your own exact thread with `am-context resolve`. A resolved mapping
 is an association, not permission to send: check `archivedAt` and
 `messaging.allowed` when provided. An archived AM session may still be active in
@@ -91,6 +98,113 @@ new work: do not add it to an active task; the current result may become uncerta
 if another input displaces the tracked exchange. Wait/reconcile first, then use a
 new request ID for the next authorized task. Reusing a child's session does not
 mean reusing the previous task's subscription.
+
+### Confidence tiers and the 120 s quiet rule
+
+A transcript-tier outcome is read from exact harness records:
+`confidence` is `transcript`. A state-tier target has no reader, so
+AM watches the pane: the job arms once the pane repaints after the confirmed
+dispatch, and it completes only after 120 s of continuous screen quiet with an
+idle empty composer on screen. The outcome is **inferred**
+(`confidence:"state-observation"`, also in `evidence.confidence` and the job
+view) and the callback text starts with a line saying so. A long silent tool
+run can look quiet, so verify before relying on it. Other state-tier results:
+a dialog on screen at quiet time is `blocked` (`dialog-on-screen`); a quiet
+screen AM cannot classify is `uncertain` (`quiet-unverified`); a pane that never
+repainted within 5 minutes is `uncertain` (`target-never-started`); a target
+relaunched after the dispatch is `uncertain` (`target-restarted`); a stopped
+process is `failed`; a job still running at its 24 h expiry resolves
+`uncertain` (`still-running-at-expiry`) and still gets its callback.
+
+### Dispatch states and callback window
+
+The dispatch is journaled as `dispatching` before the first byte is typed.
+If AM refuses before typing (input line busy, a pane view open, target not
+ready, another attempt on the target), the job becomes `dispatch-pending` and
+AM retries with backoff (up to 60 attempts, never after the 24 h expiry). A
+failure that may have typed leaves the job `dispatch-uncertain`. A job found in
+`dispatching` after a restart is **never replayed**: a state-tier job resolves
+`uncertain` (`dispatch-not-confirmed`); a transcript-tier job is only
+observed, so the turn is matched if it was typed (otherwise it ends
+`dispatch-uncertain` at expiry). Typing
+the task twice is worse than reporting uncertainty.
+
+Once an outcome is known the callback has a 24 h window. If it has not landed
+by then the job ends `expired` with reason `callback-undelivered` and the
+recorded outcome stays readable. A crash while typing the callback is
+`notification-uncertain`; AM never pastes it a second time.
+
+### Queued prompts: the outbox and the requestId
+
+An ordinary prompt (no `completion`) to a pane target that carries a
+`requestId` goes through a durable outbox. The `requestId` must be a UUID
+(nothing else is accepted) and is read from the body or the
+`X-AM-Message-Id` header; an invalid value is `400 invalid-input`. Shared
+Codex targets keep their own request-id handling and remote targets are not
+queued.
+
+- The row is journaled before the first byte. If another attempt holds the
+  target, or the target is not ready, the call answers `200` with
+  `delivery.state:"pending"` and `delivery.reason`; AM types it when the target
+  rests. `started` says whether this call typed it.
+- Idempotent: the same `requestId` and the same sender, target and text
+  returns the row's current `delivery` and types nothing. A different body
+  under the same id is `409 delegation-conflict`, as is an id owned by a
+  delegation. Terminal rows are pruned 24 h after they end, so an id is
+  idempotent for about 25 h (1 h TTL plus 24 h), not forever.
+- States: `pending`, `sending`, then `delivered`, `submitted` (may have been
+  typed; never retried, including after a restart), `failed`, `expired`
+  (1 h TTL, or 60 attempts), `cancelled`, `stale` (parent or target identity
+  changed, or the target is gone).
+- `answered`: a row is marked answered before any `200` that carries it.
+  While the first call's attempt is still running, a re-POST of the same
+  `requestId` finds the row, marks it answered and gets `200` (`sending` or
+  `pending`). If that attempt then fails before typing for a reason that will
+  not clear, the row ends `failed` (a promise was made) and the first POST
+  gets the `409`. So a first POST can see `409` while its re-POST saw `200`;
+  `GET /api/outbox/ID` shows the truth (`failed`, with the code). A failure
+  with no `200` out yet removes the row and only returns the error.
+- Caps: at most 100 non-terminal rows and 10000 rows in total
+  (`409 outbox-limit`).
+- `GET /api/outbox/ID?from=$AM_ID` reads a row and
+  `POST /api/outbox/ID/cancel?from=$AM_ID` cancels a `pending` row (parent
+  only; `409 outbox-busy` while an attempt is in flight). A sent row cannot
+  be recalled.
+- If the journal could not be opened at boot, these routes and
+  requestId prompts answer `503 outbox-unavailable`; prompts without a
+  `requestId` still work.
+
+### A busy input line and `input-line`
+
+`GET /api/agents/ID` returns `busyLine`: `{"code":"input-line-busy",
+"length":N}` when AM knows unsent text sits in the composer, else `null`. It
+carries the length only, never the text. AM refuses to type over such a line
+(`input-line-busy`) and a queued prompt waits.
+
+`POST /api/agents/ID/input-line?from=$AM_ID` with `{"action":"clear"}` is the
+only remedy AM offers: it sends Ctrl+U (at most 3 writes, since Ctrl+U clears
+one line) and re-reads the composer. It answers `{ok:true,cleared:true}` only
+when the line is provably empty afterwards, and `cleared:false` when it
+already was. Allowed callers: the operator; the parent of an active
+delegation job to that target; the parent of a queued prompt row to that
+target that is waiting on `input-line-busy`. Anyone else gets
+`403 input-line-forbidden`. The `from` value is attribution, not
+authentication: it is accepted when it names an allowed parent and matches
+the audited origin. Errors are `409`:
+
+| Code | Meaning |
+|------|---------|
+| `input-line-unreadable` | The composer cannot be read with certainty; nothing was written. |
+| `input-line-not-cleared` | Text remained after 3 writes; the guard stays armed. Clear it in the terminal. |
+| `input-pane-view` | The pane shows a view (agents or transcript view); nothing was written. |
+| `input-not-ready` | The session is not running or was replaced. |
+
+`clear` covers Vibe panes. Vibe's composer (a rule with a title above a `>`
+row) is located like the other ruled composers, and its empty state was recorded
+from a live Vibe pane. Ctrl+U on a typed Vibe line was checked on a live pane
+(Vibe 3.2.1): the route answered 200 `cleared:true` and the line was empty. The
+route still verifies after writing and answers `409 input-line-not-cleared` if
+a line is not empty.
 
 ### Observe a peer without requesting a callback
 

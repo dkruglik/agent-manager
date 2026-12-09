@@ -43,7 +43,7 @@ export function installTerminalFileLinks(term: Terminal, session: string, open?:
         }
       }
       const links: ILink[] = [];
-      for (const match of text.matchAll(/[^\s<>"'`()\[\]{}]+/g)) {
+      for (const match of text.matchAll(/[^\s<>"'`()[\]{}]+/g)) {
         const value = match[0].replace(/[.,;:]+$/, '');
         if (!looksLikeFile(value)) continue;
         const request = fileRequest(value, { session }, false);

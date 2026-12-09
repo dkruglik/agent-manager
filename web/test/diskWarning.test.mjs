@@ -25,6 +25,12 @@ const check = async (what, fn) => {
 process.env.AM_DISK_LIMIT_BYTES = String(LIMIT_BYTES);
 process.env.AM_DISK_WARN_BYTES = String(WARN_BYTES);
 process.env.AM_DISK_CHECK_SECONDS = '1';
+// The probe also sizes every adapter state dir (CODEX_HOME, GEMINI_LIVE, ...) to
+// judge next-boot headroom. A host that has these set (an agent's own state is
+// gigabytes) would trip bootRisk against this test's 20 MiB quota, so the test
+// server must not inherit them.
+for (const name of ['CODEX_HOME', 'GEMINI_LIVE', 'OPENCLAW_STATE_DIR', 'OPENCODE_LIVE', 'HERMES_LIVE',
+  'FX_LIVE', 'ANTIGRAVITY_LIVE', 'AM_DURABLE_HOME', 'AM_LIVE_HOME']) delete process.env[name];
 
 const dist = buildWeb(spawnSync, 'am-disk-dist-');
 let localDir;

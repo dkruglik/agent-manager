@@ -20,7 +20,7 @@ import { EDGE_REFUSED, EDGE_STREAK } from './lib/edgeRefusal';
 import OverviewSearchBox from './components/OverviewSearchBox';
 import Welcome from './components/Welcome';
 import BucketPrompt, { NoBucketBanner } from './components/BucketPrompt';
-import { configuredCount, keepOffering } from './components/WelcomeSetup';
+import { keepOffering } from './components/WelcomeSetup';
 import * as api from './api';
 import { pinnedSessionIds } from './lib/pinned';
 import { quietSessionIds } from './lib/idleWindow';

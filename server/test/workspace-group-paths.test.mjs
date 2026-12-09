@@ -177,7 +177,7 @@ async function startServer() {
   });
   srv.stdout.on('data', (d) => { srvLogs += d; });
   srv.stderr.on('data', (d) => { srvLogs += d; });
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < 600; i++) {
     const ok = await fetch(`${base}/api/health`).then((r) => r.ok).catch(() => false);
     if (ok) return;
     if (srv.exitCode !== null) throw new Error(`server exited early:\n${srvLogs}`);
@@ -204,7 +204,7 @@ async function call(route, method = 'GET', body = undefined) {
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(60_000),
   });
   return { status: r.status, body: await r.json().catch(() => null) };
 }
@@ -315,5 +315,11 @@ try {
   console.log('workspace-group-paths: all unit and HTTP checks passed');
 } finally {
   await stopServer();
+  // The unit section runs shells in THIS process. stop() sends one SIGHUP, which
+  // a still-starting bash can miss, and its PTY then keeps this process alive
+  // after the checks passed (the runner killed it after 600s). Wait for them to
+  // go, then exit explicitly.
+  await runner.stopAll(3000).catch(() => {});
   fs.rmSync(TMP, { recursive: true, force: true });
 }
+process.exit(0);

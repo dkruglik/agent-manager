@@ -152,7 +152,7 @@ function saveTerminalPreview(id: string, term: Terminal) {
     localStorage.setItem(`${PREVIEW_PREFIX}${id}`, JSON.stringify(saved));
 
     let previous: string[] = [];
-    try { previous = JSON.parse(localStorage.getItem(PREVIEW_INDEX) || '[]'); } catch {}
+    try { previous = JSON.parse(localStorage.getItem(PREVIEW_INDEX) || '[]'); } catch { /* unreadable index: start from an empty one */ }
     const next = [id, ...previous].filter((value, i, all) =>
       typeof value === 'string' && all.indexOf(value) === i).slice(0, MAX_PREVIEWS);
     localStorage.setItem(PREVIEW_INDEX, JSON.stringify(next));

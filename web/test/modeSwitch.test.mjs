@@ -630,7 +630,7 @@ try {
   console.log('\nthe cover is driven by the parse, not by a timer');
   const source = fs.readFileSync(path.join(web, 'src/components/TerminalPane.tsx'), 'utf8');
   check('the boot probe runs in the write completion callback', () => {
-    const write = source.match(/term\.write\(d, \(\) => \{.*?\n        \}\);/s);
+    const write = source.match(/term\.write\(d, \(\) => \{.*?\n {8}\}\);/s);
     assert.ok(write, 'output is no longer written with a completion callback');
     assert.match(write[0], /bootLive && screenHasContent\(\) *\) *endBoot\(\)/);
   });

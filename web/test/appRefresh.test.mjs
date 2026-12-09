@@ -352,9 +352,41 @@ try {
       tree: state.calls.filter((c) => resource(c.url) === 'tree').length,
       meta: state.calls.filter((c) => resource(c.url) === 'meta').length,
     });
+    // The app polls on its own timers: the tree on a setInterval, the metadata on a
+    // self-rearming setTimeout. Their phase against the test's waits made exact
+    // read counts and "fail/freeze the next read" injection flaky on a loaded
+    // machine: a tick could land just before the read under test and take its
+    // place. So the harness holds those two callbacks back (recognised by the
+    // `refresh('poll')` call they make) and the test fires them with runPolls().
+    // Everything else the app does, including its real coalescing and deadline
+    // timers, runs unmodified.
+    const heldPolls = new Map();
+    let nextHeld = -1;
+    const isPoll = (cb) => typeof cb === 'function'
+      && /\.refresh\((['"])poll\1\)/.test(Function.prototype.toString.call(cb));
+    const realSetTimeout = window.setTimeout.bind(window);
+    const realSetInterval = window.setInterval.bind(window);
+    const realClearTimeout = window.clearTimeout.bind(window);
+    const realClearInterval = window.clearInterval.bind(window);
+    const hold = (cb, repeat) => { const id = nextHeld--; heldPolls.set(id, { cb, repeat }); return id; };
+    window.setTimeout = (cb, ms, ...args) => (isPoll(cb) ? hold(cb, false) : realSetTimeout(cb, ms, ...args));
+    window.setInterval = (cb, ms, ...args) => (isPoll(cb) ? hold(cb, true) : realSetInterval(cb, ms, ...args));
+    window.clearTimeout = (id) => { if (!heldPolls.delete(id)) realClearTimeout(id); };
+    window.clearInterval = (id) => { if (!heldPolls.delete(id)) realClearInterval(id); };
+    // Fire the held polls as their timers would: the tree poll is the interval,
+    // the metadata poll a one-shot that re-arms itself.
+    const runPolls = ({ tree = true, meta = true } = {}) => {
+      for (const [id, poll] of [...heldPolls]) {
+        if (poll.repeat ? !tree : !meta) continue;
+        if (!poll.repeat) heldPolls.delete(id);
+        poll.cb();
+      }
+    };
     window.__refreshHarness = {
       state,
       counts,
+      runPolls,
+      heldPollCount: () => heldPolls.size,
       setVersion(version) { state.version = version; },
       freezeNext(kind) { state.freeze[kind]++; },
       failNext(kind) { state.fail[kind]++; },
@@ -382,6 +414,11 @@ try {
   await page.waitForFunction(() => document.querySelector('.ov-name')?.textContent === 'agent-1');
   await page.waitForFunction(() => document.querySelector('.ov-answer-wrap')?.textContent.includes('answer-1'));
 
+  // Guard for the harness itself: the tree interval and the metadata timer are
+  // both held. If the app's poll callbacks stop matching, the test would
+  // silently fall back to real timers and become flaky again.
+  assert.equal(await page.evaluate(() => window.__refreshHarness.heldPollCount()), 2,
+    'the harness holds exactly the two app poll timers');
   const initial = await page.evaluate(() => window.__refreshHarness.counts());
   await page.evaluate(() => window.__refreshHarness.initialPageShow());
   await page.waitForTimeout(30);
@@ -413,7 +450,8 @@ try {
     window.__refreshHarness.setVersion(2);
   });
   const hiddenCounts = await page.evaluate(() => window.__refreshHarness.counts());
-  await page.waitForTimeout(2_700);
+  // Both poll clocks come due while the page is hidden.
+  await page.evaluate(() => window.__refreshHarness.runPolls());
   assert.deepEqual(await page.evaluate(() => window.__refreshHarness.counts()), hiddenCounts,
     'hidden time does not add polling work');
   await page.evaluate(() => {
@@ -454,6 +492,7 @@ try {
   await page.evaluate(() => {
     window.__refreshHarness.freezeNext('tree');
     window.__refreshHarness.freezeNext('meta');
+    window.__refreshHarness.runPolls();
   });
   await page.waitForFunction(() => window.__refreshHarness.frozen('tree') === 1
     && window.__refreshHarness.frozen('meta') === 1, null, { timeout: 5_000 });
@@ -479,8 +518,21 @@ try {
   // A post-mutation tree read uses the same replacement path. Start another
   // frozen ordinary tree poll, rename the group through the real Sidebar, and
   // verify its refresh neither waits for nor loses to the old poll.
-  await page.evaluate(() => window.__refreshHarness.freezeNext('tree'));
-  await page.waitForFunction(() => window.__refreshHarness.frozen('tree') === 1, null, { timeout: 4_000 });
+  await page.evaluate(() => {
+    window.__refreshHarness.freezeNext('tree');
+    window.__refreshHarness.runPolls({ meta: false });
+  });
+  try {
+    await page.waitForFunction(() => window.__refreshHarness.frozen('tree') === 1, null, { timeout: 4_000 });
+  } catch (error) {
+    const seen = await page.evaluate(() => ({
+      held: window.__refreshHarness.heldPollCount(),
+      frozen: window.__refreshHarness.frozen('tree'),
+      hidden: document.hidden,
+      calls: window.__refreshHarness.state.calls.slice(-6).map((c) => `${c.method} ${c.url}${c.aborted ? ' (aborted)' : ''}`),
+    }));
+    throw new Error(`the held tree poll did not freeze a read: ${JSON.stringify(seen)}`, { cause: error });
+  }
   await page.hover('.group-head');
   await page.click('.group-head button[title="Rename"]');
   await page.fill('.group-head input.rename', 'Renamed after mutation');
@@ -567,6 +619,8 @@ try {
   // Unmount removes all timers/listeners/publication rights; remount creates one
   // fresh set rather than accumulating another loop.
   await page.evaluate(() => window.__appUnmount());
+  assert.equal(await page.evaluate(() => window.__refreshHarness.heldPollCount()), 0,
+    'unmount clears both poll timers');
   const unmountedCounts = await page.evaluate(() => window.__refreshHarness.counts());
   await page.waitForTimeout(300);
   await page.evaluate(() => window.__refreshHarness.focusReturn());
@@ -578,6 +632,8 @@ try {
     window.__appMount();
   });
   await page.waitForFunction(() => document.querySelector('.ov-name')?.textContent === 'agent-6');
+  assert.equal(await page.evaluate(() => window.__refreshHarness.heldPollCount()), 2,
+    'remount creates one fresh set of poll timers rather than accumulating another loop');
   const remounted = await page.evaluate(() => window.__refreshHarness.counts());
   await page.waitForTimeout(300);
   await page.evaluate(() => window.__refreshHarness.focusReturn());

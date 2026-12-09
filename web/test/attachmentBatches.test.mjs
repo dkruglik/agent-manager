@@ -81,7 +81,7 @@ await build({
           }
           finish(() => reject(new Error('Upload was canceled before it completed.')));
         };
-        const number = Number((file.name.match(/(\d+)/) || [0,0])[1]);
+        const number = Number((file.name.match(/(\\d+)/) || [0,0])[1]);
         const timer = setTimeout(() => finish(() => {
           if(file.name === 'fail-once.txt' && metrics.attempts[key] === 1) return reject(new Error('connection interrupted'));
           onProgress?.({loaded:file.size,total:file.size});

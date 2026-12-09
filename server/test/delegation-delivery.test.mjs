@@ -13,6 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
 import { Delegations, hash, traceCheckpoint, notifyClaudeOnce } from '../src/delegations.js';
+import { notifyOnce } from '../src/delegation-delivery.js';
 import * as delivery from '../src/delegation-delivery.js';
 
 const input = (text) => ({ type: 'user', message: { content: text } });
@@ -147,4 +148,92 @@ test('a crash after the receipt was written: the resumed call is uncertain and n
   assert.equal(calls, 0, 'the callback was pasted again');
   assert.equal(v.state, 'notification-uncertain');
   assert.deepEqual(v.delivery, { state: 'uncertain', reason: 'delegation-notify-uncertain', attempts: 2, lastAttemptAt: 9000 });
+});
+
+// REQ-17, REQ-18: the callback receipt is created exclusively by link-commit and guards every pane parent.
+const receiptFile = (root, id) => path.join(root, 'notify', id + '.json');
+const tmpFiles = (root) => fs.readdirSync(path.join(root, 'notify')).filter((n) => n.endsWith('.tmp'));
+const tmpRoot = (t) => { const r = fs.mkdtempSync(path.join(os.tmpdir(), 'am-receipt-')); t.after(() => fs.rmSync(r, { recursive: true, force: true })); return r; };
+
+test('createExclusive creates the receipt once, refuses a second creator and leaves no temporary file', (t) => {
+  const root = tmpRoot(t), id = randomUUID();
+  assert.equal(delivery.createExclusive(root, id, { status: 'sending' }), true);
+  assert.equal(delivery.createExclusive(root, id, { status: 'sending' }), false);
+  assert.deepEqual(delivery.readNotifyReceipt(root, id), { status: 'sending' });
+  assert.deepEqual(tmpFiles(root), []);
+  assert.equal(fs.statSync(receiptFile(root, id)).nlink, 1);
+  assert.equal(fs.statSync(receiptFile(root, id)).mode & 0o777, 0o600);
+});
+
+test('createExclusive validates the callback id before any path use', (t) => {
+  const root = tmpRoot(t);
+  for (const bad of ['../x', 'a/b', '', undefined, 'not-a-uuid']) assert.throws(() => delivery.createExclusive(root, bad, { status: 'sending' }), (e) => e.code === 'delegation-notify-uncertain');
+  assert.equal(fs.existsSync(path.join(root, 'notify')) ? fs.readdirSync(path.join(root, 'notify')).length : 0, 0);
+});
+
+test('two concurrent callback writers for one callback id: exactly one paste and one notification-uncertain', async (t) => {
+  const root = tmpRoot(t), id = randomUUID(); let pastes = 0;
+  const send = async () => { pastes++; await new Promise((r) => setTimeout(r, 20)); return { ok: true }; };
+  const results = await Promise.allSettled([notifyOnce(root, id, send), notifyOnce(root, id, send)]);
+  assert.equal(pastes, 1);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  const refused = results.find((r) => r.status === 'rejected');
+  assert.equal(refused.reason.code, 'delegation-notify-uncertain');
+});
+
+test('a second instance that lost the link race pastes nothing', async (t) => {
+  const root = tmpRoot(t), id = randomUUID(); let pastes = 0;
+  assert.equal(delivery.createExclusive(root, id, { status: 'sending' }), true); // the other instance won
+  await assert.rejects(() => notifyOnce(root, id, async () => { pastes++; }), (e) => e.code === 'delegation-notify-uncertain');
+  assert.equal(pastes, 0);
+});
+
+test('a failed write of the accepted receipt never deletes the sending receipt and reads notification-uncertain', async (t) => {
+  const root = tmpRoot(t), id = randomUUID(); let pastes = 0;
+  const failing = (dir, cb, rec) => { if (rec.status === 'accepted') throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); return delivery.writeNotifyReceipt(dir, cb, rec); };
+  await assert.rejects(() => notifyOnce(root, id, async () => { pastes++; return { ok: true }; }, failing), (e) => e.code === 'delegation-notify-uncertain');
+  assert.equal(pastes, 1);
+  assert.deepEqual(delivery.readNotifyReceipt(root, id), { status: 'sending' });
+  await assert.rejects(() => notifyOnce(root, id, async () => { pastes++; }), (e) => e.code === 'delegation-notify-uncertain');
+  assert.equal(pastes, 1);
+});
+
+test('an untyped failure before the paste clears the receipt so the next tick can retry', async (t) => {
+  const root = tmpRoot(t), id = randomUUID();
+  await assert.rejects(() => notifyOnce(root, id, async () => { throw Object.assign(new Error('busy'), { code: 'input-line-busy' }); }), (e) => e.code === 'input-line-busy');
+  assert.equal(delivery.readNotifyReceipt(root, id), null);
+  assert.deepEqual(await notifyOnce(root, id, async () => ({ ok: true })), { ok: true });
+});
+
+test('createExclusive pins link-commit: a receipt that appears at the link moment is not overwritten and nothing is pasted', async (t) => {
+  const root = tmpRoot(t), id = randomUUID(); let pastes = 0;
+  const real = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (from, to) => { fs.writeFileSync(to, JSON.stringify({ status: 'sending' })); return real(from, to); });
+  await assert.rejects(() => notifyOnce(root, id, async () => { pastes++; }), (e) => e.code === 'delegation-notify-uncertain');
+  assert.equal(pastes, 0);
+  assert.deepEqual(tmpFiles(root), []);
+});
+
+test('createExclusive falls back to an exclusive open when link() fails for a reason other than EEXIST', (t) => {
+  const root = tmpRoot(t), id = randomUUID();
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('no links'), { code: 'EPERM' }); });
+  assert.equal(delivery.createExclusive(root, id, { status: 'sending' }), true);
+  assert.equal(delivery.createExclusive(root, id, { status: 'sending' }), false);
+  assert.deepEqual(delivery.readNotifyReceipt(root, id), { status: 'sending' });
+  assert.deepEqual(tmpFiles(root), []);
+});
+
+test('createExclusive removes a receipt it created when making it durable fails, so the next tick can retry', (t) => {
+  for (const linkBroken of [false, true]) {
+    const root = tmpRoot(t), id = randomUUID();
+    const realFsync = fs.fsyncSync; let calls = 0;
+    if (linkBroken) t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('no links'), { code: 'EPERM' }); });
+    // the temporary file is fsynced first; fail the next fsync (the receipt body in the fallback, the directory after a link)
+    t.mock.method(fs, 'fsyncSync', (fd) => { if (++calls === 2) throw Object.assign(new Error('io'), { code: 'EIO' }); return realFsync(fd); });
+    assert.throws(() => delivery.createExclusive(root, id, { status: 'sending' }), (e) => e.code === 'EIO');
+    assert.equal(fs.existsSync(receiptFile(root, id)), false, linkBroken ? 'fallback' : 'link');
+    assert.deepEqual(tmpFiles(root), []);
+    t.mock.restoreAll();
+    assert.equal(delivery.createExclusive(root, id, { status: 'sending' }), true);
+  }
 });

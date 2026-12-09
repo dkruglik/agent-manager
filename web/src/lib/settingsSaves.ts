@@ -49,12 +49,17 @@ const TIMEOUT_MS = 15_000;
 
 // Compare only the fields that are actually stored: a response carries derived
 // status, the default Space and a revision, none of which are the value.
-const configShape = (c: any) => JSON.stringify({
-  artifacts: c?.artifacts, jobs: c?.jobs, archive: c?.archive, revive: c?.revive, backup: c?.backup,
-});
+const configShape = (value: unknown) => {
+  const c = value as Partial<ConfigValue> | null | undefined;
+  return JSON.stringify({
+    artifacts: c?.artifacts, jobs: c?.jobs, archive: c?.archive, revive: c?.revive, backup: c?.backup,
+  });
+};
 // Key order is not content: the same descriptions rebuilt by a form and the
 // same descriptions read back from disk must compare equal.
-const notesShape = (n: any) => JSON.stringify(Object.fromEntries(Object.entries(n || {}).sort()));
+const notesShape = (value: unknown) => JSON.stringify(Object.fromEntries(
+  Object.entries((value || {}) as NotesValue).sort(),
+));
 
 /**
  * What the server holds, after our own answer went missing.
@@ -70,17 +75,17 @@ const notesShape = (n: any) => JSON.stringify(Object.fromEntries(Object.entries(
  *  - different value, revision moved → someone else is there. That is a
  *    conflict, and replacing it is the operator's call, not a recovery step.
  */
-async function reconcileWith<T, R extends { rev?: string | null; derived?: api.DerivedStatus }>(
+async function reconcileWith<T, R extends { rev?: string | null; readError?: string | null; derived?: api.DerivedStatus }>(
   kind: Kind,
   sent: T,
   read: () => Promise<R>,
-  shape: (v: any) => string,
+  shape: (v: unknown) => string,
   valueOf: (r: R) => unknown,
 ): Promise<Reconciled<R>> {
   const slot = slots[kind];
   const current = await read();
   slot.derived = current.derived ?? slot.derived;
-  slot.readError = (current as any).readError ?? null;
+  slot.readError = current.readError ?? null;
   if (shape(valueOf(current)) === shape(sent)) {
     slot.rev = current.rev ?? null;
     announce();
@@ -161,7 +166,7 @@ export const secretsSaver: SaverHandle<NotesValue, api.SecretsData> = createSave
   reconcile: (notes) => reconcileWith('secrets', notes, api.getSecrets, notesShape, (d) => d.notes),
 });
 
-export const saverFor = (kind: Kind) => (kind === 'config' ? configSaver : secretsSaver) as SaverHandle<any, any>;
+export const saverFor = (kind: Kind) => (kind === 'config' ? configSaver : secretsSaver) as SaverHandle<unknown, unknown>;
 
 /**
  * What a read told us. The revision is only adopted when nothing of ours is

@@ -1,0 +1,125 @@
+// One notify dispatch attempt and what follows a failure (F6): which failures
+// may be typed again, the backoff, the attempt cap, and the 24 h resolutions.
+// delegations.js owns the tick; this module owns the dispatch-side state moves.
+import {classifyDeliveryError} from './delivery-outcome.js';
+import {logOnce,codeOf} from './log-once.js';
+import {decideState} from './delegation-scan.js';
+
+export const TERMINAL_STATES=new Set(['delivered','cancelled','expired','stale','notification-uncertain','notification-review','failed']);
+export const MAX_DISPATCH_ATTEMPTS=60;
+export const CALLBACK_WINDOW_MS=86400000;
+const BACKOFF_MS=[5000,15000,60000];
+// Pre-write throws of typeAndSubmitSteps, plus the dispatch port's own refusal
+// that says nothing was submitted. A new pre-write code needs a decision here.
+const PRE_TYPING=new Set(['input-line-busy','input-pane-view','input-not-ready','delegation-busy']);
+const UNCONFIRMED=new Set(['dispatch-pending','dispatching','dispatch-uncertain']);
+
+/** True only for a pane runtime, an untyped error and a code known to leave nothing submitted. */
+export const retryableBeforeTyping=(runtime,error)=>
+  runtime==='tui' && error?.typed!==true && PRE_TYPING.has(error?.code) && classifyDeliveryError(runtime,error)==='pending';
+
+/** The `classify` port's verdict: 'retry' | 'stale' | 'uncertain'. */
+export function classifyDispatchError(runtime,error) {
+  if(error?.typed!==true && error?.code==='delegation-stale')return 'stale';
+  return retryableBeforeTyping(runtime,error) ? 'retry' : 'uncertain';
+}
+
+/** Expiry as the tick judges it: a retry never types at or after expiresAt, so a pending job is due at the boundary. */
+export const pastExpiry=(d,j)=>j.state==='dispatch-pending' ? d.now()>=j.expiresAt : d.now()>j.expiresAt;
+export const stateTier=j=>j.tier==='state';
+export const backoffMs=attempt=>BACKOFF_MS[Math.min(Math.max(attempt,1),BACKOFF_MS.length)-1];
+
+/** Set the outcome once and open its 24 h callback window; a second call changes nothing. */
+export function setOutcome(d,j,outcome,reason) {
+  if(j.evidence.outcome)return;
+  const at=d.now();
+  Object.assign(j.evidence,{outcome,reason,outcomeAt:at});j.expiresAt=at+CALLBACK_WINDOW_MS;
+}
+function resolveUnconfirmed(d,j) {
+  setOutcome(d,j,'uncertain','dispatch-not-confirmed');
+  j.state='dispatch-uncertain';delete j.dispatchPayload;delete j.dispatchRetryAt;
+  d.save(j);
+}
+
+/**
+ * The tick's expiry branch. True when the job ended; false when an unconfirmed
+ * job just got its outcome and the callback path should run in this pass.
+ */
+export function expireJob(d,j) {
+  if(!j.evidence.outcome && UNCONFIRMED.has(j.state)){resolveUnconfirmed(d,j);return false;}
+  // A confirmed state-tier job still running at its 24 h expiry keeps its state and gets its callback.
+  if(!j.evidence.outcome && stateTier(j)){setOutcome(d,j,'uncertain','still-running-at-expiry');d.save(j);return false;}
+  j.state='expired';if(j.evidence.outcomeAt)j.reason='callback-undelivered';
+  d.save(j);return true;
+}
+
+/** A dispatching job nobody holds was cut off by a restart: observe it, or resolve it when it has no reader. */
+export function resolveRestored(d,j) {
+  if(j.state!=='dispatching' || j.evidence.outcome || d.creating.get(j.targetId)?.id===j.id || !stateTier(j))return;
+  resolveUnconfirmed(d,j);
+}
+
+/** One tick's look at a confirmed state-tier job (F9): arm it, or give it its outcome. */
+export async function observeStateTier(d,j) {
+  if(j.state!=='watching' || j.evidence.outcome)return;
+  const state=await d.state(j.targetId),seen=(await d.observe(j.targetId)) || {};
+  if(TERMINAL_STATES.has(j.state) || j.evidence.outcome)return; // a cancel or expiry that landed during the awaits wins
+  const r=decideState(j.evidence.stateObs,{...seen,state,now:d.now()});
+  if(r.stale){j.state='stale';return d.save(j);}
+  if(r.armedAt!==undefined)j.evidence.stateObs={...j.evidence.stateObs,armedAt:r.armedAt};
+  if(r.outcome)setOutcome(d,j,r.outcome,r.reason);
+  if(r.armedAt!==undefined || r.outcome)d.save(j);
+}
+
+// A late settle is a fact in the record, not a success and not a state move.
+function late(d,j,error) {
+  // Only a known pre-typing refusal proves nothing was typed; anything else may have been.
+  if(error && error.typed!==true && PRE_TYPING.has(error.code))j.evidence.lateSettle=true;else j.evidence.lateTyped=true;
+  d.save(j);
+}
+
+/** One attempt, the first included: save `dispatching` before the PTY effect, then settle. */
+export async function attemptDispatch(d,j,payload) {
+  d.assertWritable();
+  const before={state:j.state,dispatchPayload:j.dispatchPayload,dispatchRetryAt:j.dispatchRetryAt,dispatchAttempt:j.dispatchAttempt,reason:j.reason};
+  j.state='dispatching';j.dispatchAttempt=(j.dispatchAttempt||0)+1;delete j.dispatchRetryAt;delete j.reason;
+  try {d.save(j);} catch(e) {Object.assign(j,before);throw e;}
+  let failure=null;
+  try {await d.dispatch(j,payload);} catch(error) {failure=error||new Error('dispatch failed');}
+  if(TERMINAL_STATES.has(j.state) || j.evidence.outcome)return late(d,j,failure);
+  if(!failure){
+    j.state='watching';
+    if(stateTier(j))j.evidence.stateObs={...j.evidence.stateObs,confirmedAt:d.now()};
+    return d.save(j);
+  }
+  let verdict='uncertain';
+  try {verdict=d.classify ? d.classify(j,failure) : 'uncertain';} catch(e) {logOnce('delegation-classify:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
+  j.reason=failure?.code || 'dispatch-uncertain';
+  if(verdict==='stale')j.state='stale';
+  else if(verdict==='retry' && j.dispatchAttempt<MAX_DISPATCH_ATTEMPTS){
+    j.state='dispatch-pending';j.dispatchPayload=payload;j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);
+  } else {
+    j.state='dispatch-uncertain';if(verdict==='retry')j.reason='attempts-exhausted';
+  }
+  d.save(j);
+}
+
+// Detached attempts must not hold the tick, yet a quick one is observed in the
+// same pass: wait one macrotask, no longer.
+export async function detach(d,run) {
+  const p=run.catch(()=>{}).finally(()=>d.inflight.delete(p));
+  d.inflight.add(p);
+  await Promise.race([p,new Promise(r=>setImmediate(r))]);
+}
+
+/** The tick's re-dispatch of a `dispatch-pending` job. Never types after expiry or when the target is not resting. */
+export async function redispatch(d,j) {
+  if(d.now()>=j.expiresAt || d.now()<(j.dispatchRetryAt||0) || d.attemptingElsewhere(j.targetId))return;
+  if(!['waiting','idle','stopped','unloaded'].includes(await d.state(j.targetId)))return;
+  if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || d.creating.has(j.targetId) || d.attemptingElsewhere(j.targetId) || !d.valid(j))return;
+  d.assertWritable();
+  const payload=j.dispatchPayload;
+  if(typeof payload!=='string')return;
+  d.creating.set(j.targetId,{id:j.id,parentId:j.parentId,targetId:j.targetId});
+  await detach(d,(async()=>{try {await attemptDispatch(d,j,payload);} finally {d.creating.delete(j.targetId);}})());
+}

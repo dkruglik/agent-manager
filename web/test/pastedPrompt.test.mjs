@@ -375,7 +375,7 @@ try {
     await p.locator('.ov-live textarea').fill(FOLLOWUP);
     await p.locator('button[aria-label="Send"]').click();
     await p.waitForTimeout(1400);
-    const bands = await p.evaluate((n) => [...document.querySelectorAll('.cx-prompt')]
+    const bands = await p.evaluate((_followup) => [...document.querySelectorAll('.cx-prompt')]
       .map((el) => el.textContent.replace(/\s+/g, ' ').trim()), FOLLOWUP);
     const echoed = bands.filter((t) => t === FOLLOWUP).length;
     console.log(`  prompt bands: ${JSON.stringify(bands)}`);
