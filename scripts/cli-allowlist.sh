@@ -243,11 +243,11 @@ am_install_vibe() {
   # no matching release) leaves the binary absent and is reported as
   # unavailable, it does not fail the build.
   if [ -n "$py" ]; then
-    if ! UV_PYTHON_INSTALL_DIR="$py" UV_TOOL_DIR="$dest" UV_TOOL_BIN_DIR="$bindir" uv tool install --python 3.14 'mistral-vibe==3.2.1'; then
+    if ! UV_PYTHON_INSTALL_DIR="$py" UV_TOOL_DIR="$dest" UV_TOOL_BIN_DIR="$bindir" uv tool install --python 3.14 'mistral-vibe==3.2.2'; then
       echo "vibe install failed: uv tool install mistral-vibe (see uv output above)" >&2
       return 0
     fi
-  elif ! UV_TOOL_DIR="$dest" UV_TOOL_BIN_DIR="$bindir" uv tool install --python 3.14 'mistral-vibe==3.2.1'; then
+  elif ! UV_TOOL_DIR="$dest" UV_TOOL_BIN_DIR="$bindir" uv tool install --python 3.14 'mistral-vibe==3.2.2'; then
     echo "vibe install failed: uv tool install mistral-vibe (see uv output above)" >&2
     return 0
   fi
