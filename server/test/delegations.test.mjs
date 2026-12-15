@@ -86,6 +86,9 @@ test('foreign source cannot read or cancel a follow-up',async t=>{
 test('Claude bracketed paste is matched as a whole; quoted or mismatched wrappers are not',()=>{
  const expected='[message from parent:] review\n\n[AM delegation 123]';
  for(const [text,match] of [[`\n\n<pasted_content id="0040">\n${expected}\n</pasted_content id="0040">\n`,true],
+  [`\n\n<pasted_content id="7f31">\n${expected}\n</pasted_content id="7f31">\n`,true],
+  [`<pasted_content id="dfa5">\n${expected}\n</pasted_content id="dfa5">`,true],
+  [`<pasted_content id="7f3g">\n${expected}\n</pasted_content id="7f3g">`,false],
   [`quoted: ${expected}`,false],[`<pasted_content id="0040">\n${expected}\n</pasted_content id="0041">`,false]]){
   const e={};consumeEvidence(e,input(text),hash(expected),'claude');assert.equal(!!e.matched,match);
  }
