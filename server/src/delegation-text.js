@@ -3,11 +3,11 @@ import {createHash} from 'node:crypto';
 export const hash = s => createHash('sha256').update(s).digest('hex');
 export const textOf = content => typeof content === 'string' ? content : (content || []).filter(x => ['text','input_text','output_text'].includes(x.type)).map(x=>x.text || '').join('');
 // Claude TUI persists bracketed paste as one exact wrapper. Strip only a full,
-// matching numeric wrapper, never arbitrary quoted/tool markup or a substring.
+// matching wrapper (hex id: Claude labels pastes like 7f31 or 1384), never arbitrary quoted/tool markup or a substring.
 export function inputText(text, cli) {
   const value=text.trim();
   if(cli==='claude'){
-    const paste=/^<pasted_content id="([0-9]{1,12})">\n([\s\S]*)\n<\/pasted_content id="\1">$/.exec(value);
+    const paste=/^<pasted_content id="([0-9a-f]{1,12})">\n([\s\S]*)\n<\/pasted_content id="\1">$/.exec(value);
     return paste ? paste[2].trim() : value;
   }
   // Cursor persists the typed prompt inside <timestamp> and <user_query>.
