@@ -56,13 +56,13 @@ export function expireJob(d,j) {
 }
 
 /**
- * Transcript-tier deadline (F2, F3): a confirmed job whose prompt never showed in the
+ * Match deadline (F2, F3): a confirmed transcript-tier job whose prompt never showed in the
  * transcript, or an unconfirmed job nobody settled, gets an uncertain outcome after 5 minutes.
  * Cursor writes nothing until its turn ends, so it keeps the 24 h rule. Run it after the scan.
  */
 export function matchDeadline(d,j) {
-  if(stateTier(j) || j.cli==='cursor' || j.evidence.outcome || j.evidence.matched===true)return;
-  if(j.state==='watching' && d.now()-(j.confirmedAt ?? j.createdAt)>=MATCH_DEADLINE_MS){setOutcome(d,j,'uncertain','turn-not-matched');return d.save(j);}
+  if(j.cli==='cursor' || j.evidence.outcome || j.evidence.matched===true)return;
+  if(!stateTier(j) && j.state==='watching' && d.now()-(j.confirmedAt ?? j.createdAt)>=MATCH_DEADLINE_MS){setOutcome(d,j,'uncertain','turn-not-matched');return d.save(j);}
   const held=j.state==='dispatching' && d.creating.get(j.targetId)?.id===j.id;
   if((j.state==='dispatch-uncertain' || (j.state==='dispatching' && !held)) && d.now()-(j.dispatchedAt ?? j.updatedAt)>=MATCH_DEADLINE_MS)resolveUnconfirmed(d,j);
 }
@@ -75,7 +75,7 @@ export function resolveRestored(d,j) {
 
 /** One tick's look at a confirmed state-tier job (F9): arm it, or give it its outcome. */
 export async function observeStateTier(d,j) {
-  if(j.state!=='watching' || j.evidence.outcome)return;
+  if(j.state!=='watching' || j.evidence.outcome){matchDeadline(d,j);return;} // an unconfirmed state-tier job gets the 5-minute rule (F2)
   const state=await d.state(j.targetId),seen=(await d.observe(j.targetId)) || {};
   if(TERMINAL_STATES.has(j.state) || j.evidence.outcome)return; // a cancel or expiry that landed during the awaits wins
   const r=decideState(j.evidence.stateObs,{...seen,state,now:d.now()});

@@ -796,3 +796,36 @@ test('a cancel that lands during the re-prepare wins and nothing is typed',async
  f.d.jobs.get(id).state='cancelled';release();await tick;await settle(f);
  assert.equal(f.counts().dispatches,0);assert.equal(f.d.jobs.get(id).state,'cancelled');
 });
+
+// F2/F4: the unconfirmed 5-minute rule covers every non-Cursor target; the match deadline is transcript-tier only.
+test('a state-tier job left dispatch-uncertain resolves dispatch-not-confirmed 5 minutes after its last dispatch attempt, not at 24 h',async t=>{
+ const stateTierPrepare=async()=>({cli:'gemini',tier:'state',expectedText:'x',cursor:{file:null}});
+ const f=fixture(t,{dispatch:flaky([Error('lost ack')]).dispatch});f.d.prepare=stateTierPrepare;
+ const id=await start(f);assert.equal(f.d.jobs.get(id).tier,'state');assert.equal(f.d.get(id,'parent').state,'dispatch-uncertain');
+ f.state.parent='waiting';f.time(1000+5*MIN-1000);await f.d.tick();assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'dispatch-not-confirmed');assert.equal(v.state,'delivered');assert.equal(f.counts().notifications,1);
+ const CHAT=randomUUID(),c=fixture(t,{dispatch:flaky([Error('lost ack')]).dispatch});c.d.prepare=async()=>({cli:'cursor',tier:'state',expectedText:'x',cursor:{file:null,chat:CHAT}});
+ const cid=await start(c);assert.equal(c.d.get(cid,'parent').state,'dispatch-uncertain');c.time(1000+10*MIN);await c.d.tick();assert.equal(c.d.get(cid,'parent').outcome,null);
+});
+test('a state-tier watching job is not resolved by the match deadline',async t=>{
+ const f=fixture(t,{dispatch:silent});f.d.prepare=async()=>({cli:'gemini',tier:'state',expectedText:'x',cursor:{file:null}});
+ const id=await start(f);assert.equal(f.d.jobs.get(id).state,'watching');f.state.parent='waiting';f.time(1000+10*MIN);await f.d.tick();
+ assert.notEqual(f.d.get(id,'parent').outcomeReason,'turn-not-matched');assert.notEqual(f.d.jobs.get(id).evidence.reason,'turn-not-matched');
+});
+test('a watching shared-Codex-target job (cli codex, no state tier) unmatched 5 minutes resolves uncertain turn-not-matched',async t=>{
+ const f=fixture(t,{dispatch:silent});const prep=f.d.prepare;f.d.prepare=async(...a)=>({...(await prep.apply(f.d,a)),cli:'codex'});
+ const id=await start(f);assert.equal(f.d.jobs.get(id).cli,'codex');f.state.parent='waiting';
+ f.time(1000+5*MIN-1000);await f.d.tick();assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'turn-not-matched');
+});
+test('a watching Vibe-target job unmatched 5 minutes after the confirmed dispatch resolves uncertain turn-not-matched and sends the callback',async t=>{
+ const f=fixture(t,{dispatch:silent});const dir=fs.mkdtempSync(path.join(os.tmpdir(),'am-vibe-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const ID='11111111-1111-4111-8111-111111111111';fs.writeFileSync(path.join(dir,'0000000000000001.jsonl'),'');
+ f.d.prepare=async()=>({cli:'vibe',expectedText:'x',cursor:{file:null,chat:ID},vibe:{session:ID,file:path.join(dir,'0000000000000001.jsonl'),chat:ID}});
+ const id=await start(f);assert.equal(f.d.jobs.get(id).cli,'vibe');f.state.parent='waiting';
+ f.time(1000+5*MIN-1000);await f.d.tick();assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'turn-not-matched');assert.equal(v.state,'delivered');assert.equal(f.counts().notifications,1);
+});
