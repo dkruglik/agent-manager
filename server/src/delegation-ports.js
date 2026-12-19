@@ -16,9 +16,10 @@ export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refr
     if(!delegationSupported(parent,target,shared))
       throw new ApiError(409,'delegation-unsupported','Follow-up requires a promptable parent pane (not a remote agent) and a promptable target pane or shared Codex.');
     if(shared(parent))codexInput.context(parentId);
-    if(!IDLE.includes(await state(targetId)))
-      throw new ApiError(409,'delegation-busy','The target is already working or needs input.');
-    const isShared=shared(target),source=codexInput.agentSource(parentId);
+    const isShared=shared(target);
+    // A working target is not a refusal: the job is queued and pinned when it rests (REQ-13, REQ-14).
+    if(!IDLE.includes(await state(targetId)))return {busy:true,cli:target.cli,tier:targetTier(target,shared)};
+    const source=codexInput.agentSource(parentId);
     // A /clear moves a Cursor pane to a new chat (and /clear a Vibe pane to a
     // new session), and the 20 s pin watcher may not have run yet.
     if(!isShared&&target.cli==='cursor')refreshCursorPin(targetId);

@@ -4,6 +4,7 @@
 import {classifyDeliveryError} from './delivery-outcome.js';
 import {logOnce,codeOf} from './log-once.js';
 import {decideState} from './delegation-scan.js';
+import {hash} from './delegation-text.js';
 
 export const TERMINAL_STATES=new Set(['delivered','cancelled','expired','stale','notification-uncertain','notification-review','failed']);
 export const MAX_DISPATCH_ATTEMPTS=60;
@@ -134,5 +135,25 @@ export async function redispatch(d,j) {
   const payload=j.dispatchPayload;
   if(typeof payload!=='string')return;
   d.creating.set(j.targetId,{id:j.id,parentId:j.parentId,targetId:j.targetId});
-  await detach(d,(async()=>{try {await attemptDispatch(d,j,payload);} finally {d.creating.delete(j.targetId);}})());
+  await detach(d,(async()=>{try {if(await repin(d,j,payload))await attemptDispatch(d,j,payload);} finally {d.creating.delete(j.targetId);}})());
+}
+
+// Every re-dispatch pins the target again (REQ-14): the pane may have been cleared or the
+// transcript rotated while the job waited. True when the job may be typed now.
+async function repin(d,j,payload) {
+  let r;
+  try {r=await d.prepare(j.parentId,j.targetId,payload);}
+  catch(e) {
+    if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false; // a cancel, stale or expiry that landed during the await wins
+    j.state='dispatch-uncertain';j.reason=e?.code || 'prepare-failed';delete j.dispatchPayload;delete j.dispatchRetryAt;d.save(j);return false;
+  }
+  if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false;
+  if(r?.busy){j.dispatchRetryAt=d.now()+backoffMs(1);d.save(j);return false;} // still working: no attempt is counted
+  j.expectedHash=hash(r.expectedText.trim());j.cursor=r.cursor;
+  if(r.vibe)j.vibe=r.vibe;else delete j.vibe;
+  if(r.senderName!==undefined)j.senderName=r.senderName;
+  if(r.cli)j.cli=r.cli;
+  if(r.tier==='state')j.tier='state';else delete j.tier;
+  d.assertWritable();
+  return true;
 }

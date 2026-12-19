@@ -114,3 +114,15 @@ test('prepare returns the sender name it hashed, and the dispatch text uses the 
 test('a job without a stored name falls back to the current parent name', () => {
   assert.equal(dispatchText({}, 'now', 'p', false), '[message from now:] p');
 });
+
+test('prepare returns busy without touching the trace when the target is working; an unsupported pair still throws delegation-unsupported', async () => {
+  const touched = [];
+  const { prepare, calls } = prepareFixture({ state: async () => 'working', refreshCursorPin: () => touched.push('cursor-pin'), refreshVibePin: () => touched.push('vibe-pin'),
+    traceCheckpoint: () => { touched.push('checkpoint'); return {}; } });
+  assert.deepEqual(await prepare('claude', 'child', 'x'), { busy: true, cli: 'claude', tier: 'transcript' });
+  assert.deepEqual(await prepare('claude', 'cursor', 'x'), { busy: true, cli: 'cursor', tier: 'transcript' });
+  assert.deepEqual(await prepare('claude', 'gemini', 'x'), { busy: true, cli: 'gemini', tier: 'state' });
+  assert.deepEqual(touched, []); assert.deepEqual(calls, []);
+  assert.equal(await code(prepare('remote', 'claude', 'x')), 'delegation-unsupported');
+  assert.equal(await code(prepare('claude', 'remote', 'x')), 'delegation-unsupported');
+});

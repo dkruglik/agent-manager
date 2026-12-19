@@ -82,6 +82,11 @@ export class Delegations {
       const parentIdentity=this.identity(parentId),targetIdentity=this.identity(targetId);
       const payload=text+`\n\n[AM delegation ${requestId}]`;
       const prepared=await this.prepare(parentId,targetId,payload);
+      if(prepared.busy){ // the target is working: queue the prompt; the tick pins and types it once the target rests
+        const at=this.now(),q={version:1,id:requestId,key,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:null,evidence:{},state:'dispatch-pending',reason:'delegation-busy',dispatchAttempt:0,dispatchPayload:payload,dispatchRetryAt:at+backoffMs(1),createdAt:at,expiresAt:at+86400000,callbackId:randomUUID()};
+        if(!this.valid(q))throw fail('delegation-stale','Session identity changed.');
+        this.save(q);return this.view(q);
+      }
       const j={version:1,id:requestId,key,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.senderName!==undefined?{senderName:prepared.senderName}:{}),...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:hash(prepared.expectedText.trim()),cursor:prepared.cursor,...(prepared.vibe?{vibe:prepared.vibe}:{}),evidence:{},state:'dispatching',createdAt:this.now(),expiresAt:this.now()+86400000,callbackId:randomUUID()};
       if(!this.valid(j))throw fail('delegation-stale','Session identity changed.');
       await attemptDispatch(this,j,payload); // saves before the non-idempotent legacy PTY effect
