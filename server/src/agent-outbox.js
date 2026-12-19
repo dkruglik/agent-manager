@@ -3,10 +3,12 @@
 // Ports: {dir, identity, state, deliver, assertWritable, now, claimedElsewhere, targetBusy}.
 import path from 'node:path';
 import {ApiError} from './api-errors.js';
+import {sameIdentity} from './delegation-identity.js';
 import {hash} from './delegation-text.js';
 import {retryableBeforeTyping,backoffMs} from './delegation-dispatch.js';
 import {uuid,TERMINAL,loadRows,writeRow,removeRowFile,commitRow} from './agent-outbox-store.js';
 import {logOnce,codeOf} from './log-once.js';
+import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {tickOutbox} from './agent-outbox-tick.js';
 export {SENDING_DEADLINE_MS} from './agent-outbox-tick.js';
 
@@ -16,12 +18,10 @@ export const MAX_ACTIVE=100;
 export const MAX_ROWS=10000;
 const fail=(code,message)=>new ApiError(409,code,message);
 const lockAbort=e=>e?.code==='locked' && e?.statusCode===403;
-const strip=v=>{try{const {sessionUuid,...rest}=JSON.parse(v);return JSON.stringify(rest);}catch{return v;}};
-// A Cursor chat id or Vibe session id changing is the same pane moving on (/clear), not another target.
-const same=(cli,a,b)=>(cli==='cursor' || cli==='vibe') ? strip(a)===strip(b) : a===b;
 
 export class AgentOutbox {
-  constructor({dir,identity,state,deliver,assertWritable,now=Date.now,claimedElsewhere=()=>false,targetBusy=()=>false}) {
+  constructor({dir,identity,state,deliver,assertWritable,now=Date.now,claimedElsewhere=()=>false,targetBusy=()=>false,portTimeoutMs=STATE_TIMEOUT_MS}) {
+    state=withTimeout(state,portTimeoutMs); // a hung state call skips its row, never the tick
     Object.assign(this,{dir,identity,state,deliver,assertWritable,now,claimedElsewhere,targetBusy});
     this.busy=false;this.inflight=new Set();this.attemptingTargets=new Map(); // target id -> ids of the rows with a live attempt
     this.quarantined=new Set(); // ids of journal files skipped for a bad field: they may already have been typed, so the id stays taken
@@ -47,7 +47,7 @@ export class AgentOutbox {
     return [...this.rows.values()].some(r=>r.parentId===parentId && r.targetId===targetId && (r.state==='pending' || r.state==='sending') && r.reason==='input-line-busy');
   }
   valid(row) {
-    try {return same(row.parentCli,this.identity(row.parentId),row.parentIdentity) && same(row.targetCli,this.identity(row.targetId),row.targetIdentity);}
+    try {return sameIdentity('parent',row.parentIdentity,this.identity(row.parentId),row.parentCli) && sameIdentity('target',row.targetIdentity,this.identity(row.targetId),row.targetCli);}
     catch(e){if(['codex-sender-stale','codex-sender-archived','codex-unmapped','codex-binding-stale'].includes(e?.code))return false;throw e;}
   }
   /** `answered`: saved before any 200 that carries the row is sent. */

@@ -123,12 +123,23 @@ function consumeScanTail(slice,fresh,expectedHash,cli){
   }
 }
 
+// In memory only: the signature of the last transcript a job read completely. An
+// unchanged file is not read or re-parsed again; a failed or partial read forgets it.
+const lastRead=new WeakMap();
+const sameFile=(job,file,s)=>{
+  const l=lastRead.get(job);
+  return !!l && l.file===file && l.dev===s.dev && l.ino===s.ino && l.size===s.size && l.mtimeMs===s.mtimeMs;
+};
+const remember=(job,file,s)=>lastRead.set(job,{file,dev:s.dev,ino:s.ino,size:s.size,mtimeMs:s.mtimeMs});
+
 function scanCursor(job) {
   const c=job.cursor,max=job.scanBytes||CURSOR_SCAN_BYTES;
   const fd=fs.openSync(c.file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try {
     const s=fs.fstatSync(fd);
     if(!s.isFile())throw fail('delegation-trace-changed','Native trace changed.');
+    if(sameFile(job,c.file,s))return;
+    lastRead.delete(job);
     const slice=readScanTail(fd,s,max);
     if(slice===null){job.evidence.caughtUp=false;return;}
     const fresh={};
@@ -137,7 +148,7 @@ function scanCursor(job) {
     if(job.evidence?.matched && !job.evidence.outcome && !fresh.matched && !fresh.outcome){
       fresh.outcome='uncertain';fresh.reason='trace-rewritten';
     }
-    job.evidence=fresh;c.dev=s.dev;c.ino=s.ino;c.offset=s.size;
+    job.evidence=fresh;c.dev=s.dev;c.ino=s.ino;c.offset=s.size;remember(job,c.file,s);
   } finally {fs.closeSync(fd);}
 }
 // Vibe's journal rotates to a new file inside the session dir, so each scan
@@ -147,7 +158,7 @@ function scanCursor(job) {
 // disappears from the tail fails closed.
 function scanVibe(job) {
   const v=job.vibe;
-  if(!v || !v.session)return;
+  if(!v || !v.session)throw fail('delegation-trace-changed','No Vibe session is pinned for this delegation.');
   const max=job.scanBytes||CURSOR_SCAN_BYTES;
   const newest=vibeNewestJournal(v.session);
   const file=newest||v.file;
@@ -159,6 +170,8 @@ function scanVibe(job) {
     const s=fs.fstatSync(fd);
     if(!s.isFile())throw fail('delegation-trace-changed','Native trace changed.');
     if(v.dev!==undefined && (s.dev!==v.dev || s.ino!==v.ino))throw fail('delegation-trace-changed','Native trace changed.');
+    if(sameFile(job,file,s))return;
+    lastRead.delete(job);
     const slice=readScanTail(fd,s,max);
     if(slice===null){job.evidence.caughtUp=false;return;}
     const fresh={};
@@ -172,7 +185,7 @@ function scanVibe(job) {
     if(job.evidence?.matched && !job.evidence.outcome && !fresh.matched && !fresh.outcome){
       fresh.outcome='uncertain';fresh.reason='trace-rewritten';
     }
-    job.evidence=fresh;v.dev=s.dev;v.ino=s.ino;v.offset=s.size;
+    job.evidence=fresh;v.dev=s.dev;v.ino=s.ino;v.offset=s.size;remember(job,file,s);
   } finally { fs.closeSync(fd); }
 }
 

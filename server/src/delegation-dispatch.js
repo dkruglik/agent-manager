@@ -4,10 +4,12 @@
 import {classifyDeliveryError} from './delivery-outcome.js';
 import {logOnce,codeOf} from './log-once.js';
 import {decideState} from './delegation-scan.js';
+import {hash} from './delegation-text.js';
 
 export const TERMINAL_STATES=new Set(['delivered','cancelled','expired','stale','notification-uncertain','notification-review','failed']);
 export const MAX_DISPATCH_ATTEMPTS=60;
 export const CALLBACK_WINDOW_MS=86400000;
+export const MATCH_DEADLINE_MS=300000;
 const BACKOFF_MS=[5000,15000,60000];
 // Pre-write throws of typeAndSubmitSteps, plus the dispatch port's own refusal
 // that says nothing was submitted. A new pre-write code needs a decision here.
@@ -47,10 +49,22 @@ function resolveUnconfirmed(d,j) {
  */
 export function expireJob(d,j) {
   if(!j.evidence.outcome && UNCONFIRMED.has(j.state)){resolveUnconfirmed(d,j);return false;}
-  // A confirmed state-tier job still running at its 24 h expiry keeps its state and gets its callback.
-  if(!j.evidence.outcome && stateTier(j)){setOutcome(d,j,'uncertain','still-running-at-expiry');d.save(j);return false;}
+  // A confirmed job still running at its 24 h expiry keeps its state and gets its callback.
+  if(!j.evidence.outcome && j.state==='watching'){setOutcome(d,j,'uncertain','still-running-at-expiry');d.save(j);return false;}
   j.state='expired';if(j.evidence.outcomeAt)j.reason='callback-undelivered';
   d.save(j);return true;
+}
+
+/**
+ * Match deadline (F2, F3): a confirmed transcript-tier job whose prompt never showed in the
+ * transcript, or an unconfirmed job nobody settled, gets an uncertain outcome after 5 minutes.
+ * Cursor writes nothing until its turn ends, so it keeps the 24 h rule. Run it after the scan.
+ */
+export function matchDeadline(d,j) {
+  if(j.cli==='cursor' || j.evidence.outcome || j.evidence.matched===true)return;
+  if(!stateTier(j) && j.state==='watching' && d.now()-(j.confirmedAt ?? j.createdAt)>=MATCH_DEADLINE_MS){setOutcome(d,j,'uncertain','turn-not-matched');return d.save(j);}
+  const held=j.state==='dispatching' && d.creating.get(j.targetId)?.id===j.id;
+  if((j.state==='dispatch-uncertain' || (j.state==='dispatching' && !held)) && d.now()-(j.dispatchedAt ?? j.updatedAt)>=MATCH_DEADLINE_MS)resolveUnconfirmed(d,j);
 }
 
 /** A dispatching job nobody holds was cut off by a restart: observe it, or resolve it when it has no reader. */
@@ -61,7 +75,7 @@ export function resolveRestored(d,j) {
 
 /** One tick's look at a confirmed state-tier job (F9): arm it, or give it its outcome. */
 export async function observeStateTier(d,j) {
-  if(j.state!=='watching' || j.evidence.outcome)return;
+  if(j.state!=='watching' || j.evidence.outcome){matchDeadline(d,j);return;} // an unconfirmed state-tier job gets the 5-minute rule (F2)
   const state=await d.state(j.targetId),seen=(await d.observe(j.targetId)) || {};
   if(TERMINAL_STATES.has(j.state) || j.evidence.outcome)return; // a cancel or expiry that landed during the awaits wins
   const r=decideState(j.evidence.stateObs,{...seen,state,now:d.now()});
@@ -82,13 +96,13 @@ function late(d,j,error) {
 export async function attemptDispatch(d,j,payload) {
   d.assertWritable();
   const before={state:j.state,dispatchPayload:j.dispatchPayload,dispatchRetryAt:j.dispatchRetryAt,dispatchAttempt:j.dispatchAttempt,reason:j.reason};
-  j.state='dispatching';j.dispatchAttempt=(j.dispatchAttempt||0)+1;delete j.dispatchRetryAt;delete j.reason;
+  j.state='dispatching';j.dispatchedAt=d.now();j.dispatchAttempt=(j.dispatchAttempt||0)+1;delete j.dispatchRetryAt;delete j.reason;
   try {d.save(j);} catch(e) {Object.assign(j,before);throw e;}
   let failure=null;
   try {await d.dispatch(j,payload);} catch(error) {failure=error||new Error('dispatch failed');}
   if(TERMINAL_STATES.has(j.state) || j.evidence.outcome)return late(d,j,failure);
   if(!failure){
-    j.state='watching';
+    j.state='watching';j.confirmedAt=d.now();
     if(stateTier(j))j.evidence.stateObs={...j.evidence.stateObs,confirmedAt:d.now()};
     return d.save(j);
   }
@@ -121,5 +135,51 @@ export async function redispatch(d,j) {
   const payload=j.dispatchPayload;
   if(typeof payload!=='string')return;
   d.creating.set(j.targetId,{id:j.id,parentId:j.parentId,targetId:j.targetId});
-  await detach(d,(async()=>{try {await attemptDispatch(d,j,payload);} finally {d.creating.delete(j.targetId);}})());
+  await detach(d,(async()=>{
+    try {if(await repin(d,j,payload))await attemptDispatch(d,j,payload);}
+    catch(e) {
+      logOnce('delegation-redispatch:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});
+      // Back off instead of re-running prepare on every tick; best effort, the next tick retries it anyway.
+      try {if(j.state==='dispatch-pending'){j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt||1);d.save(j);}} catch(e2) {logOnce('delegation-redispatch-save:'+j.id+':'+codeOf(e2),e2,{scope:'delegations',id:j.id});}
+    }
+    finally {d.creating.delete(j.targetId);}
+  })());
+}
+
+const DECISION_CODES=new Set(['delegation-stale','delegation-unsupported','delegation-trace']);
+const isDecision=e=>e?.statusCode===409 || e?.status===409 || DECISION_CODES.has(e?.code) || String(e?.code||'').startsWith('codex-');
+// A failed re-pin typed nothing. A decision error ends the job; anything else (timeout, fs, socket) keeps the
+// prompt and retries after a backoff, up to the attempt cap.
+function repinFailed(d,j,e) {
+  j.reason=e?.code || 'prepare-failed';
+  if(isDecision(e)){
+    if(e?.code==='delegation-stale'){j.state='stale';delete j.dispatchPayload;delete j.dispatchRetryAt;d.save(j);}
+    else resolveUnconfirmed(d,j); // no pin to scan: tell the parent it was not confirmed
+    return false;
+  }
+  j.dispatchAttempt=(j.dispatchAttempt||0)+1;
+  if(j.dispatchAttempt>=MAX_DISPATCH_ATTEMPTS)resolveUnconfirmed(d,j);
+  else{j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);d.save(j);}
+  return false;
+}
+
+// Every re-dispatch pins the target again (REQ-14): the pane may have been cleared or the
+// transcript rotated while the job waited. True when the job may be typed now.
+async function repin(d,j,payload) {
+  let r;
+  try {r=await d.prepare(j.parentId,j.targetId,payload);}
+  catch(e) {
+    if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false; // a cancel, stale or expiry that landed during the await wins
+    if(!isDecision(e))logOnce('delegation-repin:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});
+    return repinFailed(d,j,e);
+  }
+  if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false;
+  if(r?.busy){j.dispatchRetryAt=d.now()+backoffMs(1);d.save(j);return false;} // still working: no attempt is counted
+  j.expectedHash=hash(r.expectedText.trim());j.cursor=r.cursor;
+  if(r.vibe)j.vibe=r.vibe;else delete j.vibe;
+  if(r.senderName!==undefined)j.senderName=r.senderName;
+  if(r.cli)j.cli=r.cli;
+  if(r.tier==='state')j.tier='state';else delete j.tier;
+  d.assertWritable();
+  return true;
 }

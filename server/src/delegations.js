@@ -3,14 +3,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ApiError} from './api-errors.js';
-import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote,stampConfidence} from './delegation-delivery.js';
+import {appendAudit,deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote,stampConfidence} from './delegation-delivery.js';
 import {hash,inputText} from './delegation-text.js';
-import {TERMINAL_STATES,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier} from './delegation-dispatch.js';
+import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline} from './delegation-dispatch.js';
+import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
+import {sameIdentity} from './delegation-identity.js';
+import {pruneJobs,PRUNE_EVERY_MS} from './delegation-prune.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
 export {delegationSupported} from './delegation-capabilities.js';
-const FIND_MS=5000;
+// Marker search: every 5 s in a job's first minute, every 60 s after (it walks all transcripts).
+const FIND_EARLY_MS=5000,FIND_LATE_MS=60000,FIND_EARLY_WINDOW_MS=60000;
 const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
 const terminal = TERMINAL_STATES;
 const fail = (code, message) => new ApiError(409, code, message);
@@ -21,15 +25,18 @@ export function delegationResultText(job) {
 
 
 export class Delegations {
-  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null,classify=null,observe=async()=>null,claimedElsewhere=()=>false,attemptingElsewhere=()=>false}) {
+  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null,classify=null,observe=async()=>null,claimedElsewhere=()=>false,attemptingElsewhere=()=>false,portTimeoutMs=STATE_TIMEOUT_MS}) {
+    state=withTimeout(state,portTimeoutMs);observe=withTimeout(observe,portTimeoutMs,'observe-timeout');prepare=withTimeout(prepare,portTimeoutMs,'prepare-timeout');
+    // `dispatch` and `notify` stay raw: typing is non-idempotent and a timeout would not stop the effect, so a late success could double-type.
     Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn,classify,observe,claimedElsewhere,attemptingElsewhere});
     this.inflight=new Set();this.callbackInflight=new Set(); // detached re-dispatches and callback pastes
-    this.lastFind=new Map();
+    this.lastFind=new Map();this.lastPrune=-Infinity;
     this.jobs=new Map();this.written=new Map();this.busy=false;this.creating=new Map();
     fs.mkdirSync(dir,{recursive:true,mode:0o700});
     for(const name of fs.readdirSync(dir).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
-      const j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));
-      if(j.version!==1 || !uuid(j.id) || name!==j.id+'.json')throw new Error('Invalid delegation journal');
+      let j;
+      try {j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));} catch(e) {throw Object.assign(new Error('Invalid delegation journal'),{file:name,code:e instanceof SyntaxError?'invalid-json':codeOf(e).toLowerCase()});}
+      if(j?.version!==1 || !uuid(j.id) || name!==j.id+'.json')throw Object.assign(new Error('Invalid delegation journal'),{file:name,code:'invalid-journal'});
       this.jobs.set(j.id,j);this.written.set(j.id,hash(JSON.stringify({...j,updatedAt:null,audit:null})));
     }
   }
@@ -40,7 +47,7 @@ export class Delegations {
     if(this.written.get(j.id)===signature)return;
     j.updatedAt=this.now();
     const event={at:j.updatedAt,state:j.state,outcome:j.evidence?.outcome || null,reason:reasonOf(j),attempts:deliveryOf(j).attempts};
-    const last=j.audit?.at(-1);if(!last || ['state','outcome','reason','attempts'].some(k=>last[k]!==event[k]))j.audit=[...(j.audit || []),event].slice(-100);
+    appendAudit(j,event);
     const file=path.join(this.dir,j.id+'.json'),tmp=file+'.'+randomUUID()+'.tmp';
     let fd;
     try {fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(j));fs.fsyncSync(fd);fs.closeSync(fd);fd=null;fs.renameSync(tmp,file);
@@ -55,14 +62,8 @@ export class Delegations {
   // A Cursor pane's chat id (sessionUuid) changes when AM follows the turn's marker into a
   // new chat or re-pins the pane. That is the same pane, so it must not stale the job; the
   // chat move itself is judged by the cursor evidence (`target-chat-changed`).
-  sameTarget(j,now) {
-    // A Cursor chat id or Vibe session id changing is the same pane moving on
-    // (/clear, /new), not a different target.
-    if(j.cli!=='cursor' && j.cli!=='vibe')return now===j.targetIdentity;
-    const bare=v=>{try{const {sessionUuid,...rest}=JSON.parse(v);return JSON.stringify(rest);}catch{return v;}};
-    return bare(now)===bare(j.targetIdentity);
-  }
-  valid(j) {try{return this.identity(j.parentId)===j.parentIdentity && this.sameTarget(j,this.identity(j.targetId));}catch(e){if(['codex-sender-stale','codex-sender-archived','codex-unmapped','codex-binding-stale'].includes(e?.code))return false;throw e;}}
+  sameTarget(j,now) {return sameIdentity('target',j.targetIdentity,now,j.cli);}
+  valid(j) {try{return sameIdentity('parent',j.parentIdentity,this.identity(j.parentId)) && this.sameTarget(j,this.identity(j.targetId));}catch(e){if(['codex-sender-stale','codex-sender-archived','codex-unmapped','codex-binding-stale'].includes(e?.code))return false;throw e;}}
   async create(parentId,targetId,{requestId,text}) {
     if(!uuid(requestId) || typeof text!=='string' || !text.trim() || text.length>40000)throw new ApiError(400,'invalid-input','A stable UUID and text of at most 40000 characters are required.');
     if(parentId===targetId)throw fail('delegation-self','Cannot delegate to yourself.');
@@ -81,8 +82,13 @@ export class Delegations {
     try {
       const parentIdentity=this.identity(parentId),targetIdentity=this.identity(targetId);
       const payload=text+`\n\n[AM delegation ${requestId}]`;
-      const prepared=await this.prepare(parentId,targetId,payload);
-      const j={version:1,id:requestId,key,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:hash(prepared.expectedText.trim()),cursor:prepared.cursor,evidence:{},state:'dispatching',createdAt:this.now(),expiresAt:this.now()+86400000,callbackId:randomUUID()};
+      const prepared=await this.prepare(parentId,targetId,payload).catch(e=>{throw e?.code==='prepare-timeout'?new ApiError(503,'prepare-timeout','The target could not be inspected in time; nothing was typed.'):e;});
+      if(prepared.busy){ // the target is working: queue the prompt; the tick pins and types it once the target rests
+        const at=this.now(),q={version:1,id:requestId,key,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:null,evidence:{},state:'dispatch-pending',reason:'delegation-busy',dispatchAttempt:0,dispatchPayload:payload,dispatchRetryAt:at+backoffMs(1),createdAt:at,expiresAt:at+86400000,callbackId:randomUUID()};
+        if(!this.valid(q))throw fail('delegation-stale','Session identity changed.');
+        this.save(q);return this.view(q);
+      }
+      const j={version:1,id:requestId,key,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.senderName!==undefined?{senderName:prepared.senderName}:{}),...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:hash(prepared.expectedText.trim()),cursor:prepared.cursor,...(prepared.vibe?{vibe:prepared.vibe}:{}),evidence:{},state:'dispatching',createdAt:this.now(),expiresAt:this.now()+86400000,callbackId:randomUUID()};
       if(!this.valid(j))throw fail('delegation-stale','Session identity changed.');
       await attemptDispatch(this,j,payload); // saves before the non-idempotent legacy PTY effect
       return this.view(j);
@@ -94,11 +100,12 @@ export class Delegations {
     if(j.state==='notifying')throw fail('delegation-notifying','Delivery is in flight; cancellation cannot retract it.');
     if(!terminal.has(j.state)){j.state='cancelled';this.save(j);}return this.view(j);
   }
-  // At most one marker search per job every FIND_MS: it walks the transcripts.
-  dueFind(id){const at=this.lastFind.get(id);if(at!==undefined && this.now()-at<FIND_MS)return false;this.lastFind.set(id,this.now());return true;}
+  // At most one marker search per job per interval, longer once the job is old.
+  dueFind(j){const now=this.now(),at=this.lastFind.get(j.id),gap=now-j.createdAt<FIND_EARLY_WINDOW_MS?FIND_EARLY_MS:FIND_LATE_MS;if(at!==undefined && now-at<gap)return false;this.lastFind.set(j.id,now);return true;}
   async tick() {
     if(this.busy)return;this.busy=true;
     try {
+      if(this.now()-this.lastPrune>=PRUNE_EVERY_MS && noteWritable(this,()=>this.assertWritable(),'delegations')){this.lastPrune=this.now();pruneJobs(this);}
       for(const j of this.jobs.values()) {
         if(terminal.has(j.state))continue;
         if(!noteWritable(this,()=>this.assertWritable(),'delegations'))break;
@@ -125,12 +132,12 @@ export class Delegations {
               let p=null;try{p=await this.locate(j.cli,c.chat);}catch{}
               if(p){c.file=p;this.save(j);}
               else if(await moved()){chatChanged();this.save(j);}
-              else continue;
+              else {matchDeadline(this,j);continue;}
             }
             if(!j.evidence.outcome)try {await this.scan(j);}catch(e){this.scanFailed(j,e);}
             // The pane may be on a chat AM cannot see (cursor-agent's fds are not
             // readable): look for the turn's own marker elsewhere until it matches.
-            if(c && !j.evidence.outcome && !j.evidence.matched && !terminal.has(j.state) && this.dueFind(j.id)){
+            if(c && !j.evidence.outcome && !j.evidence.matched && !terminal.has(j.state) && this.dueFind(j)){
               let hit=null;try{hit=await this.findTurn(j);}catch{}
               if(hit?.file && hit.file!==c.file && !terminal.has(j.state)){
                 Object.assign(c,{file:hit.file,chat:hit.chat||c.chat});
@@ -140,6 +147,7 @@ export class Delegations {
             // Scan first: a turn that ended in the old chat still counts as completed.
             if(c && !j.evidence.outcome && !terminal.has(j.state) && await moved())chatChanged();
             if(terminal.has(j.state))continue;
+            matchDeadline(this,j);
             if(!j.evidence.outcome && j.evidence.matched && j.evidence.caughtUp) {
               const state=await this.state(j.targetId);
               if(terminal.has(j.state))continue;
@@ -151,6 +159,7 @@ export class Delegations {
             this.save(j);
           }
           if(terminal.has(j.state) || !j.evidence.outcome)continue;
+          if(j.callbackRetryAt && this.now()<j.callbackRetryAt)continue; // backoff after a paste that failed before typing
           if(!['waiting','idle','stopped','unloaded'].includes(await this.state(j.parentId)))continue;
           if(terminal.has(j.state))continue;
           if(!this.valid(j)){j.state='stale';this.save(j);continue;}
@@ -183,6 +192,7 @@ export class Delegations {
     if(j.state!=='notifying')return; // expired or stale while the paste hung: a settled job keeps its state
     j.state=state;if(state==='delivered')j.notification=notification;else j.reason=reason;
     endAttempt(j,state==='delivered' ? null : reason);
+    if(state==='ready')j.callbackRetryAt=this.now()+backoffMs(deliveryOf(j).attempts);else delete j.callbackRetryAt;
     try {this.save(j);} catch(e) {logOnce('delegation-paste-save:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});} // the receipt guards a repeat
   }
   // A scan throw keeps its error code in the persisted reason and logs once
