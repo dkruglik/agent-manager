@@ -8,6 +8,7 @@ import {hash,inputText} from './delegation-text.js';
 import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline} from './delegation-dispatch.js';
 import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
+import {pruneJobs,PRUNE_EVERY_MS} from './delegation-prune.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
 export {delegationSupported} from './delegation-capabilities.js';
@@ -27,12 +28,13 @@ export class Delegations {
     state=withTimeout(state,portTimeoutMs);observe=withTimeout(observe,portTimeoutMs,'observe-timeout'); // a hung socket call skips its job, never the tick
     Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn,classify,observe,claimedElsewhere,attemptingElsewhere});
     this.inflight=new Set();this.callbackInflight=new Set(); // detached re-dispatches and callback pastes
-    this.lastFind=new Map();
+    this.lastFind=new Map();this.lastPrune=-Infinity;
     this.jobs=new Map();this.written=new Map();this.busy=false;this.creating=new Map();
     fs.mkdirSync(dir,{recursive:true,mode:0o700});
     for(const name of fs.readdirSync(dir).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
-      const j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));
-      if(j.version!==1 || !uuid(j.id) || name!==j.id+'.json')throw new Error('Invalid delegation journal');
+      let j;
+      try {j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));} catch(e) {throw Object.assign(new Error('Invalid delegation journal'),{file:name,code:e instanceof SyntaxError?'invalid-json':codeOf(e).toLowerCase()});}
+      if(j?.version!==1 || !uuid(j.id) || name!==j.id+'.json')throw Object.assign(new Error('Invalid delegation journal'),{file:name,code:'invalid-journal'});
       this.jobs.set(j.id,j);this.written.set(j.id,hash(JSON.stringify({...j,updatedAt:null,audit:null})));
     }
   }
@@ -102,6 +104,7 @@ export class Delegations {
   async tick() {
     if(this.busy)return;this.busy=true;
     try {
+      if(this.now()-this.lastPrune>=PRUNE_EVERY_MS && noteWritable(this,()=>this.assertWritable(),'delegations')){this.lastPrune=this.now();pruneJobs(this);}
       for(const j of this.jobs.values()) {
         if(terminal.has(j.state))continue;
         if(!noteWritable(this,()=>this.assertWritable(),'delegations'))break;

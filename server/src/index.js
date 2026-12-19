@@ -78,6 +78,7 @@ import { classifyDispatchError } from './delegation-dispatch.js';
 import { AgentOutbox } from './agent-outbox.js';
 import { uuid as outboxUuid } from './agent-outbox-store.js';
 import { Delegations, traceCheckpoint } from './delegations.js';
+import { journalErrorLine } from './delegation-prune.js';
 import { makePrepare, makeNotify } from './delegation-ports.js';
 import { findByName, filterAgentsByGroup, normalizeName } from './agent-list.js';
 import { fileLinkRoots, fileLinksRouter } from './file-links.js';
@@ -576,7 +577,7 @@ try {
     notify:makeNotify({store,shared:session=>sessionRuntime.shared(session),codexInput,deliver:(...args)=>deliver(...args),dir:path.join(DATA_DIR,'delegations')}),
   });
   delegations.start();
-} catch {console.error('[delegations] journal unavailable; automatic follow-up disabled');}
+} catch(e) {console.error(journalErrorLine(e));}
 
 // The prompt outbox boots in its own block: a corrupt agent-outbox file takes down only the outbox.
 try {
