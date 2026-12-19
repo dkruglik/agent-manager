@@ -473,3 +473,18 @@ test('the outbox tick skips a row whose state call never settles and attempts th
  assert.equal(f.calls.length,before+1);assert.equal(f.o.busy,false);
  hang=false;f.time(20000);await tick(f);assert.equal(f.o.rows.get(a).state,'delivered');
 });
+
+test('renaming the parent or the target does not stale a queued prompt; a Claude parent\'s new conversation id does not either; a different pane still does',async t=>{
+ const ident=o=>JSON.stringify({id:'x',cli:'claude',sessionUuid:'s1',name:'n1',threadId:null,binding:null,...o});
+ const queued=async()=>{const f=fixture(t);f.impl=async()=>{throw busy()};f.identities.parent=ident({id:'p'});f.identities.target=ident({id:'t'});
+  const id=randomUUID();await f.send({},id);return {f,id};};
+ const settle=async(f,id)=>{f.time(7000);await tick(f);return f.o.get(id,'parent').state;};
+ let q=await queued();q.f.identities.parent=ident({id:'p',name:'renamed'});q.f.identities.target=ident({id:'t',name:'renamed'});
+ assert.notEqual(await settle(q.f,q.id),'stale','rename');
+ q=await queued();q.f.identities.parent=ident({id:'p',sessionUuid:'s2'});
+ assert.notEqual(await settle(q.f,q.id),'stale','claude parent /clear');
+ q=await queued();q.f.identities.target=ident({id:'other'});
+ assert.equal(await settle(q.f,q.id),'stale','different target pane');
+ q=await queued();q.f.identities.parent=ident({id:'other'});
+ assert.equal(await settle(q.f,q.id),'stale','different parent pane');
+});

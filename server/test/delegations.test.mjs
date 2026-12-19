@@ -386,7 +386,8 @@ test('Cursor target re-pinned to another chat after the match still completes; a
  const done=c.f.d.get(id,'parent');
  assert.equal(done.outcome,'completed');assert.equal(done.state,'delivered');assert.equal(c.f.counts().notifications,1);
 
- for(const change of [ident('chat-1',{id:'other'}),ident('chat-1',{name:'renamed'})]){
+ // A rename is no longer a different target (REQ-11, asserted by the rename tests at the end of this file); another pane still is.
+ for(const change of [ident('chat-1',{id:'other'})]){
   const s=cursorHarness(t);s.f.identities.target=ident('chat-1');
   const sid=await start(s.f);s.f.identities.target=change;await s.f.d.tick();
   assert.equal(s.f.d.get(sid,'parent').state,'stale');
@@ -695,4 +696,35 @@ test('the marker search runs every 5 s in a job\'s first minute and every 60 s a
  await tickAt(118000);assert.equal(found,4,'not before 60 s');
  await tickAt(119000);assert.equal(found,5,'60 s after the last search');
  await tickAt(124000);assert.equal(found,5);
+});
+
+const ident=(o)=>JSON.stringify({id:'x',cli:'claude',sessionUuid:'s1',name:'n1',threadId:null,binding:null,...o});
+test('renaming the parent or the target does not stale a watching job',async t=>{
+ const f=fixture(t);f.identities.parent=ident({id:'p'});f.identities.target=ident({id:'t'});
+ const id=await start(f);
+ f.identities.parent=ident({id:'p',name:'new parent'});f.identities.target=ident({id:'t',name:'new target'});
+ assert.equal(f.d.valid(f.d.jobs.get(id)),true);
+ await f.d.tick();assert.notEqual(f.d.get(id,'parent').state,'stale');
+});
+test('a new conversation id on a Claude parent pane does not stale its jobs and its callback is delivered',async t=>{
+ const f=fixture(t);f.identities.parent=ident({id:'p'});f.identities.target=ident({id:'t'});
+ const id=await start(f);
+ f.identities.parent=ident({id:'p',sessionUuid:'s2'}); // /clear on the parent
+ f.append(answer());f.state.parent='waiting';await f.d.tick();
+ assert.equal(f.d.get(id,'parent').state,'delivered');assert.equal(f.counts().notifications,1);
+});
+test('a different target pane, or a new conversation id on a Claude target, still stales the job',async t=>{
+ const f=fixture(t);f.identities.parent=ident({id:'p'});f.identities.target=ident({id:'t'});
+ const a=await start(f);f.identities.target=ident({id:'other'});
+ assert.equal(f.d.valid(f.d.jobs.get(a)),false);await f.d.tick();assert.equal(f.d.get(a,'parent').state,'stale');
+ const g=fixture(t);g.identities.parent=ident({id:'p'});g.identities.target=ident({id:'t'});
+ const b=await start(g);g.identities.target=ident({id:'t',sessionUuid:'s2'});
+ assert.equal(g.d.valid(g.d.jobs.get(b)),false);await g.d.tick();assert.equal(g.d.get(b,'parent').state,'stale');
+ const h=fixture(t);h.identities.parent=ident({id:'p'});h.identities.target=ident({id:'t'});
+ const c=await start(h);h.identities.parent=ident({id:'other'});
+ assert.equal(h.d.valid(h.d.jobs.get(c)),false);
+});
+test('create stores the prepared sender name on the job',async t=>{
+ const f=fixture(t,{prepare:async()=>({cli:'claude',expectedText:'placeholder',senderName:'Boss',cursor:traceCheckpoint(f.file)})});
+ const id=await start(f);assert.equal(f.d.jobs.get(id).senderName,'Boss');
 });

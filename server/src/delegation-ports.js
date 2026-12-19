@@ -33,7 +33,7 @@ export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refr
     const name=String(source.name||source.id).replace(BYTES,' ');
     const expectedText=isShared ? `[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${payload}` : `[message from ${parent.name}:] ${payload}`;
     const checkpoint=file ? traceCheckpoint(file) : {file:null};
-    return {cli:target.cli,tier:targetTier(target,shared),expectedText,
+    return {cli:target.cli,senderName:isShared ? name : parent.name,tier:targetTier(target,shared),expectedText,
       cursor:chat ? {...checkpoint,chat} : (!vibe ? checkpoint : undefined),
       vibe:vibe ? {...checkpoint,session:vibe,chat:vibe} : undefined};
   };
@@ -58,3 +58,6 @@ export function makeNotify({store,shared,codexInput,deliver,dir}) {
     });
   };
 }
+
+/** The text typed into a non-shared target: the name hashed at prepare time, so a rename cannot break the transcript match. */
+export function dispatchText(job,parentName,payload,sharedTarget) {return sharedTarget?payload:`[message from ${job.senderName??parentName}:] ${payload}`;}

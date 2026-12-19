@@ -79,7 +79,7 @@ import { AgentOutbox } from './agent-outbox.js';
 import { uuid as outboxUuid } from './agent-outbox-store.js';
 import { Delegations, traceCheckpoint } from './delegations.js';
 import { journalErrorLine } from './delegation-prune.js';
-import { makePrepare, makeNotify } from './delegation-ports.js';
+import { makePrepare, makeNotify, dispatchText } from './delegation-ports.js';
 import { findByName, filterAgentsByGroup, normalizeName } from './agent-list.js';
 import { fileLinkRoots, fileLinksRouter } from './file-links.js';
 import { checkAdoption, ADOPT_NOTE } from './claude-adopt.js';
@@ -571,7 +571,7 @@ try {
       if(!['waiting','idle','stopped','unloaded'].includes(await delegationState(target.id)))
         throw new ApiError(409,'delegation-busy','Target became busy; nothing was submitted.');
       if(!delegations.valid(job))throw new ApiError(409,'delegation-stale','Session identity changed.');
-      return deliver(target,{text:sessionRuntime.shared(target)?payload:`[message from ${parent.name}:] ${payload}`},parent.name,
+      return deliver(target,{text:dispatchText(job,parent.name,payload,sessionRuntime.shared(target))},parent.name,
         {agentSourceId:parent.id,requestId:job.id});
     },
     notify:makeNotify({store,shared:session=>sessionRuntime.shared(session),codexInput,deliver:(...args)=>deliver(...args),dir:path.join(DATA_DIR,'delegations')}),

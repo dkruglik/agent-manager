@@ -8,6 +8,7 @@ import {hash,inputText} from './delegation-text.js';
 import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline} from './delegation-dispatch.js';
 import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
+import {sameIdentity} from './delegation-identity.js';
 import {pruneJobs,PRUNE_EVERY_MS} from './delegation-prune.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
@@ -60,14 +61,8 @@ export class Delegations {
   // A Cursor pane's chat id (sessionUuid) changes when AM follows the turn's marker into a
   // new chat or re-pins the pane. That is the same pane, so it must not stale the job; the
   // chat move itself is judged by the cursor evidence (`target-chat-changed`).
-  sameTarget(j,now) {
-    // A Cursor chat id or Vibe session id changing is the same pane moving on
-    // (/clear, /new), not a different target.
-    if(j.cli!=='cursor' && j.cli!=='vibe')return now===j.targetIdentity;
-    const bare=v=>{try{const {sessionUuid,...rest}=JSON.parse(v);return JSON.stringify(rest);}catch{return v;}};
-    return bare(now)===bare(j.targetIdentity);
-  }
-  valid(j) {try{return this.identity(j.parentId)===j.parentIdentity && this.sameTarget(j,this.identity(j.targetId));}catch(e){if(['codex-sender-stale','codex-sender-archived','codex-unmapped','codex-binding-stale'].includes(e?.code))return false;throw e;}}
+  sameTarget(j,now) {return sameIdentity('target',j.targetIdentity,now,j.cli);}
+  valid(j) {try{return sameIdentity('parent',j.parentIdentity,this.identity(j.parentId)) && this.sameTarget(j,this.identity(j.targetId));}catch(e){if(['codex-sender-stale','codex-sender-archived','codex-unmapped','codex-binding-stale'].includes(e?.code))return false;throw e;}}
   async create(parentId,targetId,{requestId,text}) {
     if(!uuid(requestId) || typeof text!=='string' || !text.trim() || text.length>40000)throw new ApiError(400,'invalid-input','A stable UUID and text of at most 40000 characters are required.');
     if(parentId===targetId)throw fail('delegation-self','Cannot delegate to yourself.');
@@ -87,7 +82,7 @@ export class Delegations {
       const parentIdentity=this.identity(parentId),targetIdentity=this.identity(targetId);
       const payload=text+`\n\n[AM delegation ${requestId}]`;
       const prepared=await this.prepare(parentId,targetId,payload);
-      const j={version:1,id:requestId,key,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:hash(prepared.expectedText.trim()),cursor:prepared.cursor,...(prepared.vibe?{vibe:prepared.vibe}:{}),evidence:{},state:'dispatching',createdAt:this.now(),expiresAt:this.now()+86400000,callbackId:randomUUID()};
+      const j={version:1,id:requestId,key,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.senderName!==undefined?{senderName:prepared.senderName}:{}),...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:hash(prepared.expectedText.trim()),cursor:prepared.cursor,...(prepared.vibe?{vibe:prepared.vibe}:{}),evidence:{},state:'dispatching',createdAt:this.now(),expiresAt:this.now()+86400000,callbackId:randomUUID()};
       if(!this.valid(j))throw fail('delegation-stale','Session identity changed.');
       await attemptDispatch(this,j,payload); // saves before the non-idempotent legacy PTY effect
       return this.view(j);
