@@ -26,7 +26,8 @@ export function delegationResultText(job) {
 
 export class Delegations {
   constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null,classify=null,observe=async()=>null,claimedElsewhere=()=>false,attemptingElsewhere=()=>false,portTimeoutMs=STATE_TIMEOUT_MS}) {
-    state=withTimeout(state,portTimeoutMs);observe=withTimeout(observe,portTimeoutMs,'observe-timeout'); // a hung socket call skips its job, never the tick
+    state=withTimeout(state,portTimeoutMs);observe=withTimeout(observe,portTimeoutMs,'observe-timeout');prepare=withTimeout(prepare,portTimeoutMs,'prepare-timeout');
+    // `dispatch` and `notify` stay raw: typing is non-idempotent and a timeout would not stop the effect, so a late success could double-type.
     Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn,classify,observe,claimedElsewhere,attemptingElsewhere});
     this.inflight=new Set();this.callbackInflight=new Set(); // detached re-dispatches and callback pastes
     this.lastFind=new Map();this.lastPrune=-Infinity;
@@ -81,7 +82,7 @@ export class Delegations {
     try {
       const parentIdentity=this.identity(parentId),targetIdentity=this.identity(targetId);
       const payload=text+`\n\n[AM delegation ${requestId}]`;
-      const prepared=await this.prepare(parentId,targetId,payload);
+      const prepared=await this.prepare(parentId,targetId,payload).catch(e=>{throw e?.code==='prepare-timeout'?new ApiError(503,'prepare-timeout','The target could not be inspected in time; nothing was typed.'):e;});
       if(prepared.busy){ // the target is working: queue the prompt; the tick pins and types it once the target rests
         const at=this.now(),q={version:1,id:requestId,key,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:null,evidence:{},state:'dispatch-pending',reason:'delegation-busy',dispatchAttempt:0,dispatchPayload:payload,dispatchRetryAt:at+backoffMs(1),createdAt:at,expiresAt:at+86400000,callbackId:randomUUID()};
         if(!this.valid(q))throw fail('delegation-stale','Session identity changed.');

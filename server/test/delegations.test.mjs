@@ -408,7 +408,7 @@ test('Cursor match tolerates a leading attached-skills block, but not other text
 });
 
 // it-3: notify dispatch retry (dispatch-pending), callback window, detached callback paste.
-import {classifyDispatchError,retryableBeforeTyping,backoffMs} from '../src/delegation-dispatch.js';
+import {classifyDispatchError,retryableBeforeTyping,backoffMs,MAX_DISPATCH_ATTEMPTS} from '../src/delegation-dispatch.js';
 const busy=(code='input-line-busy',extra={})=>Object.assign(new Error('nothing typed'),{code,...extra});
 const tui=(j,e)=>classifyDispatchError('tui',e);
 const settle=async f=>{await Promise.all([...f.d.inflight]);};
@@ -828,4 +828,41 @@ test('a watching Vibe-target job unmatched 5 minutes after the confirmed dispatc
  f.time(1000+5*MIN-1000);await f.d.tick();assert.equal(f.d.get(id,'parent').outcome,null);
  f.time(1000+5*MIN);await f.d.tick();await settle(f);
  const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'turn-not-matched');assert.equal(v.state,'delivered');assert.equal(f.counts().notifications,1);
+});
+
+// F1/F6: a hung or failing prepare never holds a slot, never types, and a transient failure keeps the queued prompt.
+const queuedThen=(f,next)=>{let n=0;f.options.prepare=f.d.prepare=async(...a)=>{if(n++===0)return {busy:true,cli:'claude',tier:'transcript'};return next(...a);};};
+test('a prepare that does not settle in time fails create with prepare-timeout and holds no slot',{timeout:3000},async t=>{
+ let hang=true;const f=fixture(t,{portTimeoutMs:30,prepare:async()=>hang?new Promise(()=>{}):{cli:'claude',expectedText:'placeholder',cursor:{file:null}}});
+ await assert.rejects(()=>f.d.create('parent','target',{requestId:randomUUID(),text:'review'}),e=>e.statusCode===503 && e.code==='prepare-timeout');
+ assert.equal(f.d.creating.size,0);assert.equal(f.counts().dispatches,0);hang=false;
+ await f.d.create('parent','target',{requestId:randomUUID(),text:'review'}); // no leftover slot: not refused as busy
+});
+test('a re-dispatch whose prepare hangs is retried later and types nothing',{timeout:3000},async t=>{
+ const f=fixture(t,{portTimeoutMs:30});let n=0;
+ f.options.prepare=async()=>{if(n++===0)return {busy:true,cli:'claude',tier:'transcript'};return new Promise(()=>{});};
+ f.d=f.create(); // a fresh instance built from the same options: its prepare is wrapped
+ f.state.target='working';const id=await start(f);f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-pending');assert.equal(j.reason,'prepare-timeout');
+ assert.equal(j.dispatchAttempt,1);assert.ok(j.dispatchPayload);assert.equal(f.d.creating.size,0);
+});
+test('a re-dispatch whose prepare fails with a transient error keeps the prompt, counts an attempt and retries after a backoff',async t=>{
+ const f=fixture(t);queuedThen(f,()=>{throw Object.assign(new Error('socket'),{code:'ECONNRESET'});});
+ f.state.target='working';const id=await start(f);f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-pending');assert.equal(j.reason,'ECONNRESET');
+ assert.equal(j.dispatchAttempt,1);assert.ok(j.dispatchPayload);assert.equal(j.dispatchRetryAt,1000+backoffMs(1)+backoffMs(1));
+ f.options.prepare=f.d.prepare=async()=>prep(f);f.time(j.dispatchRetryAt);await f.d.tick();await settle(f);
+ assert.equal(f.counts().dispatches,1);assert.equal(f.d.jobs.get(id).state,'watching');
+});
+test('after MAX_DISPATCH_ATTEMPTS prepare failures the job ends dispatch-uncertain and nothing was typed',async t=>{
+ const f=fixture(t);queuedThen(f,()=>{throw new Error('boom');});
+ f.state.target='working';const id=await start(f);f.state.target='waiting';let at=1000;
+ for(let i=0;i<MAX_DISPATCH_ATTEMPTS+2 && f.d.jobs.get(id).state==='dispatch-pending';i++){at=Math.max(at,f.d.jobs.get(id).dispatchRetryAt);f.time(at);await f.d.tick();await settle(f);}
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-uncertain');assert.equal(j.reason,'prepare-failed');
+ assert.equal(j.dispatchAttempt,MAX_DISPATCH_ATTEMPTS);assert.equal(j.dispatchPayload,undefined);assert.equal(j.dispatchRetryAt,undefined);
+});
+test('a re-dispatch whose prepare throws delegation-stale ends the job stale',async t=>{
+ const f=fixture(t);queuedThen(f,()=>{throw Object.assign(new Error('s'),{status:409,code:'delegation-stale'});});
+ f.state.target='working';const id=await start(f);f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'stale');assert.equal(j.dispatchPayload,undefined);
 });

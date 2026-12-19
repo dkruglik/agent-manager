@@ -138,6 +138,21 @@ export async function redispatch(d,j) {
   await detach(d,(async()=>{try {if(await repin(d,j,payload))await attemptDispatch(d,j,payload);} finally {d.creating.delete(j.targetId);}})());
 }
 
+const DECISION_CODES=new Set(['delegation-stale','delegation-unsupported','delegation-trace']);
+const isDecision=e=>e?.statusCode===409 || e?.status===409 || DECISION_CODES.has(e?.code) || String(e?.code||'').startsWith('codex-');
+// A failed re-pin typed nothing. A decision error ends the job; anything else (timeout, fs, socket) keeps the
+// prompt and retries after a backoff, up to the attempt cap.
+function repinFailed(d,j,e) {
+  j.reason=e?.code || 'prepare-failed';
+  if(isDecision(e)){j.state=e?.code==='delegation-stale'?'stale':'dispatch-uncertain';delete j.dispatchPayload;delete j.dispatchRetryAt;}
+  else{
+    j.dispatchAttempt=(j.dispatchAttempt||0)+1;
+    if(j.dispatchAttempt>=MAX_DISPATCH_ATTEMPTS){j.state='dispatch-uncertain';delete j.dispatchPayload;delete j.dispatchRetryAt;}
+    else j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);
+  }
+  d.save(j);return false;
+}
+
 // Every re-dispatch pins the target again (REQ-14): the pane may have been cleared or the
 // transcript rotated while the job waited. True when the job may be typed now.
 async function repin(d,j,payload) {
@@ -145,7 +160,7 @@ async function repin(d,j,payload) {
   try {r=await d.prepare(j.parentId,j.targetId,payload);}
   catch(e) {
     if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false; // a cancel, stale or expiry that landed during the await wins
-    j.state='dispatch-uncertain';j.reason=e?.code || 'prepare-failed';delete j.dispatchPayload;delete j.dispatchRetryAt;d.save(j);return false;
+    return repinFailed(d,j,e);
   }
   if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false;
   if(r?.busy){j.dispatchRetryAt=d.now()+backoffMs(1);d.save(j);return false;} // still working: no attempt is counted
