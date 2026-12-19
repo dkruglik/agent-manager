@@ -1003,3 +1003,21 @@ test('a job with an unscanned answer at its 24 h expiry sends exactly one callba
  assert.equal(f.counts().notifications,1);assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'still-running-at-expiry');assert.equal(v.state,'delivered');
  await f.d.tick();await settle(f);assert.equal(f.counts().notifications,1);
 });
+
+test('a hung findTurn port is bounded: the tick finishes and the job stays watching',{timeout:3000},async t=>{
+ const c=chatHarness(t);c.f.d.portTimeoutMs=30;
+ c.f.d.findTurn=()=>new Promise(()=>{});
+ const id=await start(c.f),chat=c.f.d.jobs.get(id).cursor.chat;
+ c.f.d.cursorChat=async()=>chat;
+ c.write([cursorUser('something else')]);
+ await c.f.d.tick();
+ assert.equal(c.f.d.get(id,'parent').state,'watching');assert.equal(c.f.d.get(id,'parent').outcome,null);
+});
+
+test('hung locate and cursorChat ports are bounded: a chat with no file yet keeps waiting and the tick finishes',{timeout:3000},async t=>{
+ const c=chatHarness(t);c.f.d.portTimeoutMs=30;
+ const id=await start(c.f);c.f.d.jobs.get(id).cursor.file=null;
+ c.f.d.locate=()=>new Promise(()=>{});c.f.d.cursorChat=()=>new Promise(()=>{});
+ await c.f.d.tick();
+ assert.equal(c.f.d.get(id,'parent').state,'watching');assert.equal(c.f.d.get(id,'parent').outcome,null);
+});

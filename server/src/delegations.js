@@ -30,7 +30,7 @@ export class Delegations {
     // `dispatch` and `notify` stay raw: typing is non-idempotent and a timeout would not stop the effect, so a late success could double-type.
     Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn,classify,observe,claimedElsewhere,attemptingElsewhere});
     this.inflight=new Set();this.callbackInflight=new Set(); // detached re-dispatches and callback pastes
-    this.lastFind=new Map();this.lastPrune=-Infinity;
+    this.lastFind=new Map();this.lastPrune=-Infinity;this.portTimeoutMs=portTimeoutMs;
     this.jobs=new Map();this.written=new Map();this.busy=false;this.creating=new Map();
     fs.mkdirSync(dir,{recursive:true,mode:0o700});
     for(const name of fs.readdirSync(dir).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
@@ -64,6 +64,8 @@ export class Delegations {
   // chat move itself is judged by the cursor evidence (`target-chat-changed`).
   sameTarget(j,now) {return sameIdentity('target',j.targetIdentity,now,j.cli);}
   valid(j) {try{return sameIdentity('parent',j.parentIdentity,this.identity(j.parentId)) && this.sameTarget(j,this.identity(j.targetId));}catch(e){if(['codex-sender-stale','codex-sender-archived','codex-unmapped','codex-binding-stale'].includes(e?.code))return false;throw e;}}
+  /** A read-only lookup the tick awaits: a hung one rejects instead of freezing every job (the callers already treat a rejection as 'nothing found'). */
+  bounded(fn) {return withTimeout(fn,this.portTimeoutMs,'port-timeout')();}
   async create(parentId,targetId,{requestId,text}) {
     if(!uuid(requestId) || typeof text!=='string' || !text.trim() || text.length>40000)throw new ApiError(400,'invalid-input','A stable UUID and text of at most 40000 characters are required.');
     if(parentId===targetId)throw fail('delegation-self','Cannot delegate to yourself.');
@@ -124,12 +126,12 @@ export class Delegations {
             // marker-move below mutates it like the cursor branch does.
             const c=j.cli==='cursor' && j.cursor?.chat ? j.cursor
               : j.cli==='vibe' && j.vibe?.session ? j.vibe : null;
-            const moved=async()=>{let now=null;try{now=await (j.cli==='vibe' ? this.vibeChat(j.targetId) : this.cursorChat(j.targetId));}catch{}return !!now && now!==c.chat;};
+            const moved=async()=>{let now=null;try{now=await this.bounded(()=>j.cli==='vibe' ? this.vibeChat(j.targetId) : this.cursorChat(j.targetId));}catch{}return !!now && now!==c.chat;};
             const chatChanged=()=>{j.evidence.outcome='uncertain';j.evidence.reason='target-chat-changed';};
             // A fresh Cursor chat has no transcript until its first message: wait for it,
             // unless the target has already moved on to another chat.
             if(c && !c.file){
-              let p=null;try{p=await this.locate(j.cli,c.chat);}catch{}
+              let p=null;try{p=await this.bounded(()=>this.locate(j.cli,c.chat));}catch{}
               if(p){c.file=p;this.save(j);}
               else if(await moved()){chatChanged();this.save(j);}
               else {matchDeadline(this,j);continue;}
@@ -138,7 +140,7 @@ export class Delegations {
             // The pane may be on a chat AM cannot see (cursor-agent's fds are not
             // readable): look for the turn's own marker elsewhere until it matches.
             if(c && !j.evidence.outcome && !j.evidence.matched && !terminal.has(j.state) && this.dueFind(j)){
-              let hit=null;try{hit=await this.findTurn(j);}catch{}
+              let hit=null;try{hit=await this.bounded(()=>this.findTurn(j));}catch{}
               if(hit?.file && hit.file!==c.file && !terminal.has(j.state)){
                 Object.assign(c,{file:hit.file,chat:hit.chat||c.chat});
                 try {await this.scan(j);}catch(e){this.scanFailed(j,e);}
