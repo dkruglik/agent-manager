@@ -33,6 +33,20 @@ export const endAttempt = (j, reason=null) => {
   j.delivery={...deliveryOf(j), state, reason:state==='delivered' ? null : reason};
 };
 /**
+ * Append `event` to the job's audit ring (100 entries). Only a changed state, outcome or
+ * reason is a new event; a changed attempts count updates the last event in place, and a
+ * retry's `notifying` after a failed `ready` is not an event of its own.
+ */
+export function appendAudit(j, event) {
+  const last=j.audit?.at(-1);
+  if (last && event.state==='notifying' && last.state==='ready') return;
+  if (last && ['state','outcome','reason'].every(k=>last[k]===event[k])) {
+    if (last.attempts!==event.attempts) j.audit[j.audit.length-1]={...last, attempts:event.attempts, at:event.at};
+    return;
+  }
+  j.audit=[...(j.audit || []), event].slice(-100);
+}
+/**
  * The reason a caller sees: the delivery's, once the result is known and the
  * callback did not land; otherwise the outcome's (or the dispatch's).
  */

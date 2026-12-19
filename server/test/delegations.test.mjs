@@ -330,7 +330,7 @@ test('a Claude parent callback is pasted once and a typed failure is not repeate
  const f3=fixture(t,{notify:async job=>notifyClaudeOnce(root,job.callbackId,async()=>{early++;if(early===1)throw Object.assign(Error('not yet'),{code:'input-not-ready'});return {ok:true};})});
  const id3=await start(f3);f3.append(answer());f3.state.parent='waiting';
  await f3.d.tick();assert.equal(f3.d.get(id3,'parent').state,'ready');
- await f3.d.tick();assert.equal(early,2);assert.equal(f3.d.get(id3,'parent').state,'delivered');
+ f3.time(6000); await f3.d.tick();assert.equal(early,2);assert.equal(f3.d.get(id3,'parent').state,'delivered');
 });
 test('a Cursor job still waiting for a fresh chat transcript ends when the target moves on',async t=>{
  const f=fixture(t),CHAT=randomUUID();
@@ -640,4 +640,43 @@ test('a state port that never settles skips its job after the timeout and the ot
  const first=f.get(a,'parent');assert.equal(first.outcome,null);assert.equal(first.state==='delivered'||first.state==='failed'||first.state==='stale',false);
  assert.deepEqual(dispatches,['target','target2']);assert.equal(f.busy,false);
  hang=false;state.target='stopped';await f.tick();assert.equal(f.get(a,'parent').outcome,'failed');
+});
+const busyInput=()=>Object.assign(Error('input line busy'),{code:'input-not-ready'});
+async function busyParent(t,fails=Infinity){
+ let calls=0;
+ const f=fixture(t,{notify:async()=>{calls++;if(calls<=fails)throw busyInput();return {ok:true,queued:true,queuedSubmissionId:'native-ack'};}});
+ const id=await start(f);f.append(answer());f.state.parent='waiting';
+ return {f,id,calls:()=>calls};
+}
+async function tickAt(f,at){f.time(at);await f.d.tick();await settle(f);}
+test('a callback that fails before typing is retried after 5 s, 15 s, then every 60 s, and still lands when the parent frees up',async t=>{
+ const {f,id,calls}=await busyParent(t,4);
+ await tickAt(f,1000);assert.equal(calls(),1);assert.equal(f.d.jobs.get(id).callbackRetryAt,6000);
+ await tickAt(f,5999);assert.equal(calls(),1,'not due before 5 s');
+ await tickAt(f,6000);assert.equal(calls(),2);assert.equal(f.d.jobs.get(id).callbackRetryAt,6000+15000);
+ await tickAt(f,20999);assert.equal(calls(),2,'not due before 15 s');
+ await tickAt(f,21000);assert.equal(calls(),3);assert.equal(f.d.jobs.get(id).callbackRetryAt,21000+60000);
+ await tickAt(f,80999);assert.equal(calls(),3,'not due before 60 s');
+ await tickAt(f,81000);assert.equal(calls(),4);assert.equal(f.d.jobs.get(id).callbackRetryAt,81000+60000);
+ await tickAt(f,141000);assert.equal(calls(),5);
+ const j=f.d.jobs.get(id);assert.equal(j.state,'delivered');assert.equal('callbackRetryAt' in j,false);assert.equal(f.d.get(id,'parent').delivery.attempts,5);
+});
+test('20 failed callback attempts add one audit event',async t=>{
+ const {f,id,calls}=await busyParent(t);
+ await tickAt(f,1000);const afterFirst=f.d.get(id,'parent').audit.length;
+ assert.deepEqual(f.d.get(id,'parent').audit.slice(-2).map(e=>e.state),['notifying','ready']);
+ let at=1000;for(let i=0;i<19;i++){at+=60000;await tickAt(f,at);}
+ const v=f.d.get(id,'parent');assert.equal(calls(),20);assert.equal(v.audit.length,afterFirst);
+ assert.equal(v.audit.at(-1).state,'ready');assert.equal(v.audit.at(-1).attempts,20);assert.equal(v.audit.at(-1).at,at);
+ assert.equal(v.audit.filter(e=>e.state==='notifying').length,1);
+ const g=fixture(t,{notify:async()=>{throw Object.assign(Error('pasted'),{code:'delegation-notify-uncertain'});}});
+ const gid=await start(g);g.append(answer());g.state.parent='waiting';
+ await tickAt(g,1000);await tickAt(g,500000);
+ assert.equal(g.d.get(gid,'parent').state,'notification-uncertain');assert.equal(g.d.get(gid,'parent').delivery.attempts,1);
+ 
+});
+test('a parent that is busy for 10 minutes gets at most 13 attempts',async t=>{
+ const {f,calls}=await busyParent(t);
+ for(let at=1000;at<=1000+10*60000;at+=5000)await tickAt(f,at);
+ assert.ok(calls()<=13,'attempts: '+calls());
 });

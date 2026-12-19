@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ApiError} from './api-errors.js';
-import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote,stampConfidence} from './delegation-delivery.js';
+import {appendAudit,deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote,stampConfidence} from './delegation-delivery.js';
 import {hash,inputText} from './delegation-text.js';
-import {TERMINAL_STATES,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline} from './delegation-dispatch.js';
+import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline} from './delegation-dispatch.js';
 import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
@@ -42,7 +42,7 @@ export class Delegations {
     if(this.written.get(j.id)===signature)return;
     j.updatedAt=this.now();
     const event={at:j.updatedAt,state:j.state,outcome:j.evidence?.outcome || null,reason:reasonOf(j),attempts:deliveryOf(j).attempts};
-    const last=j.audit?.at(-1);if(!last || ['state','outcome','reason','attempts'].some(k=>last[k]!==event[k]))j.audit=[...(j.audit || []),event].slice(-100);
+    appendAudit(j,event);
     const file=path.join(this.dir,j.id+'.json'),tmp=file+'.'+randomUUID()+'.tmp';
     let fd;
     try {fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(j));fs.fsyncSync(fd);fs.closeSync(fd);fd=null;fs.renameSync(tmp,file);
@@ -154,6 +154,7 @@ export class Delegations {
             this.save(j);
           }
           if(terminal.has(j.state) || !j.evidence.outcome)continue;
+          if(j.callbackRetryAt && this.now()<j.callbackRetryAt)continue; // backoff after a paste that failed before typing
           if(!['waiting','idle','stopped','unloaded'].includes(await this.state(j.parentId)))continue;
           if(terminal.has(j.state))continue;
           if(!this.valid(j)){j.state='stale';this.save(j);continue;}
@@ -186,6 +187,7 @@ export class Delegations {
     if(j.state!=='notifying')return; // expired or stale while the paste hung: a settled job keeps its state
     j.state=state;if(state==='delivered')j.notification=notification;else j.reason=reason;
     endAttempt(j,state==='delivered' ? null : reason);
+    if(state==='ready')j.callbackRetryAt=this.now()+backoffMs(deliveryOf(j).attempts);else delete j.callbackRetryAt;
     try {this.save(j);} catch(e) {logOnce('delegation-paste-save:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});} // the receipt guards a repeat
   }
   // A scan throw keeps its error code in the persisted reason and logs once
