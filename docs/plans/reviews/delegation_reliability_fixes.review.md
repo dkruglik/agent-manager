@@ -1,99 +1,99 @@
-# Review — docs/plans/delegation_reliability_fixes.plan.md (:check, branch feature/delegation-reliability-fixes, re-run on HEAD e7eb2af)
+# Review — docs/plans/delegation_reliability_fixes.plan.md (:check, branch feature/delegation-reliability-fixes, run 3 on HEAD 0d7d079)
 
-Verdict: pass (with one known gap: it-7 / REQ-15 BLOCKED, not built)
+Verdict: pass (one accepted gap: REQ-15 / it-7, dropped by the operator)
 
-Reason: no Critical, Important or Major finding is confirmed at 2-of-3. The previous Major findings (F2, F3, F5) and Important findings (F1, F4, F6) are fixed or accepted limits. The remaining confirmed findings are Minor plan-hygiene items. REQ-15 is Missing by design: it needs an operator-authorized live Codex run, and the plan says so (section 2, section 11, frontmatter it-7). The caller reports the full `node scripts/verify.mjs` passed on e7eb2af; this review did not re-run it.
+Reason: no Blocker, Critical, Important or Major finding is confirmed at 2-of-3. One Minor finding (F22) is confirmed. REQ-15 is Missing (accepted): the operator dropped it-7 on 2026-12-19 because there is no Codex account to record the fixture, and the plan marks it `cancelled` and says so in sections 2 and 11. It is not a defect. This review did not run the full `node scripts/verify.mjs`.
 
-Method: A1-A6 structural lint, consistency and falsification by three independent skeptic subagents (sonnet, default-to-reject, no shared output); A4 spec-to-code by `review-suite:requirements-evaluator`; B validation aids derived from the plan text only. Quorum 2-of-3 by topic (the skeptics report different ids, so findings are clustered by topic). Suites run (from `server/`, `node test/<name>.test.mjs`): delegations 84, delegation-pipeline 3, delegation-ports 14, delegation-prune 5, delegation-scan-skip 4, delegation-identity 7, port-timeout 1, agent-outbox 43, delegation-delivery 18, delegation-state-tier 29, delegation-module-size 2, vibe-delegation 11, delegation-capabilities 6: all fail 0 (one skeptic saw a flaky run, see Unconfirmed). `node scripts/sync-ai-rules.mjs --check` passes.
+Method: structural lint, consistency and falsification by three independent sonnet skeptics (default-to-reject, no shared output; one each on plan lint, code falsification, tests and docs); spec to code by `review-suite:requirements-evaluator`; validation aids from the plan text only. Quorum 2-of-3, clustered by topic. Suites run one at a time from `server/`: delegations (99 pass, 0 fail), delegation-pipeline, delegation-ports, delegation-prune, delegation-scan-skip, delegation-identity, port-timeout, agent-outbox, delegation-delivery, delegation-state-tier, vibe-delegation: all exit 0. `node scripts/sync-ai-rules.mjs --check` passes.
 
 ## Previous findings: status
 
 | Prev | Status | Evidence |
 |---|---|---|
-| F1 prepare/dispatch ports unwrapped | fixed (limit: dispatch/notify unwrapped on purpose; locate/findTurn untimed, see F18) | `server/src/delegations.js:29,34` wraps state, observe, prepare with `portTimeoutMs`; `delegations.js:~85` maps to 503 `prepare-timeout`; `agent-outbox.js:24`; tests delegations "a prepare that does not settle..." |
-| F2 state-tier unconfirmed | fixed | `server/src/delegation-dispatch.js:62-66`; tests `server/test/delegations.test.mjs:801,811` |
-| F3 REQ-16 Codex topic / it-7 dangling | fixed | REQ-16 now lists four topics; plan s4, s10, s11 and REQ-15 mark it-7 BLOCKED; `docs/agent-delegation-workflow.md:67,93,154,171` |
-| F4 Codex term, missing deadline tests | fixed | plan s2 "shared Codex"; tests `delegations.test.mjs:816,823` (Vibe, shared Codex) |
-| F5 Vibe 5-minute evidence | accepted limit | plan s2 assumption and `docs/release_guides/delegation-reliability-fixes.md:23` record 4 Vibe samples (0.5-2.7 s), write-once outcome, post-deploy Vibe check |
-| F6 queued-job failure modes | fixed | `delegation-dispatch.js:121-154` `repinFailed` (decision error ends job, transient retries, cap 60); tests `delegations.test.mjs:849,857,864`; trace-409 skip documented in REQ-13 |
-| F7 traceability test files | fixed for file names; new drift of quotes (F16) | table names `delegation-scan-skip`, `delegation-prune`; all named files exist |
-| F8 REQ-7 13 vs 12 | still open (Minor, F17) | REQ-7 says "at most 13 ... gives 12"; test `delegations.test.mjs:679` asserts `<=13` only |
-| F9 clock divergence | fixed | `delegation-dispatch.js:62-67` `(dispatchedAt ?? updatedAt)`; `dispatchedAt` in plan s2, s5, F3 |
-| F10 signature drift | fixed | `server/src/delegation-identity.js:11` `sameIdentity(role,stored,now,cliHint)` matches plan; `portTimeoutMs` in s2/s4/REQ-6 |
-| F11 scan-skip weak signature | accepted limit | plan s2; `delegation-scan.js` compares dev, ino, size, mtimeMs |
-| F12 audit `notifying` hidden | fixed (documented) | `server/src/delegation-delivery.js:40-45`; plan s2 "Audit ring" |
-| F13 hung-port serial cost | accepted limit | plan s2, F5 flow, REQ-6 "Known limit" |
-| F14 Cursor 24 h block | accepted limit | plan s2, s11, it-2 todo; open question for a later plan |
-| F15 it-8 status / ADR / mandated artifacts | partly fixed | it-8 is `in_progress` and says "No ADR is planned"; release guide TODO is stale (F19) |
+| F1 ports unwrapped | fixed | `delegations.js` wraps state, observe, prepare; 503 `prepare-timeout`; `agent-outbox.js`; dispatch and notify unwrapped on purpose |
+| F2 state-tier unconfirmed | fixed | `delegation-dispatch.js` `matchDeadline`; state-tier tests pass |
+| F3 REQ-16 / it-7 dangling | fixed | REQ-16 lists four topics; it-7 is `cancelled` and annotated in s4, s6, s9, s10, s11 |
+| F4 Codex term, deadline tests | fixed | Vibe and shared-Codex deadline tests pass |
+| F5 Vibe 5-minute evidence | accepted limit | plan s2 assumption, release guide, post-deploy Vibe check |
+| F6 queued-job failure modes | fixed | `repinFailed`; 13 tests of 9f77403 assert real behavior (skeptic 3) |
+| F7 traceability test files | fixed | every title in the table exists in the cited file (skeptic 1 and 3) |
+| F8 REQ-7 13 vs 12 | mostly fixed | titled test asserts `>=10 && <=13` (`delegations.test.mjs:967`); a weaker duplicate (`:679`, `<=13` only) remains (Minor, 1/3) |
+| F9 clock divergence | fixed | `dispatchedAt ?? updatedAt` in plan and code |
+| F10 signature drift | fixed | `sameIdentity`, `portTimeoutMs` match |
+| F11 scan-skip signature | accepted limit | plan s2 |
+| F12 audit `notifying` | fixed (documented) | plan s2 "Audit ring" |
+| F13 hung-port serial cost | accepted limit | plan s2, F5 flow, REQ-6 |
+| F14 Cursor 24 h block | accepted limit | plan s2, s11 |
+| F15 it-8 status / ADR / artifacts | fixed | it-8 `in_progress`, "No ADR is planned", mandated artifacts present |
+| F16 traceability grounding stale | fixed for the table | grounding column resolves by symbol and quote; stale `file:line` remain in s1/s6 (Unconfirmed U1) |
+| F17 loose 13 bound | mostly fixed | see F8 |
+| F18 untimed lookups | fixed in code (9057f08) | `Delegations.bounded` wraps locate, findTurn, cursorChat, vibeChat; tests fail without it; plan description gap is F22 |
+| F19 release-guide TODO stale | fixed | line 166 now states the actual position (peer review produced no result; human review still required) |
+| F20 plan state hygiene | partly open | s2 "Extra scope" row still says it-7 is "in this plan" without a DROPPED note; draft header (Unconfirmed U1) |
+| F21 shared-Codex rename hash | accepted limit | plan s2 |
+
+Earlier unconfirmed items: flaky marker-search test not reproduced (delegations 99/99; the test uses fake time, exact counts); restored state-tier `dispatching` timing now consistent across plan s2, REQ-4 and docs.
 
 ## Confirmed findings (>=2/3)
 
 | id | severity | votes | evidence | summary |
 |---|---|---|---|---|
-| F16 traceability-grounding-stale | Minor | 2/3 (and a third skeptic noted the same on line numbers) | plan traceability rows 1,2,3,4,5,6,7,8,9,10,12,13,14,16: quotes such as `delegations.js:85` "cursor:prepared.cursor,evidence:{}", `delegation-dispatch.js:51` "if(!j.evidence.outcome && stateTier(j))", `delegations.js:13` "const FIND_MS=5000;", `index.js:579`, `index.js:573` no longer exist or moved (now `delegations.js:106,158`, `delegation-prune.js:24-45`, `delegation-ports.js:~46`); only rows 11 and 15 resolve. Section 1 and section 6 flows carry the same stale line numbers. | The grounding column quotes the pre-fix code, so the "direct quote" traceability gate does not resolve on HEAD. Test file names do resolve. Also about 14 quoted test titles differ from the real titles (for example `delegation-pipeline.test.mjs:71` "...from the child's journal"). |
-| F17 req7-13-vs-12 (reopens F8) | Minor | 2/3 | plan REQ-7 "at most 13 attempts ... (gives 12)"; `server/test/delegations.test.mjs:679` `<=13` | Loose bound that a zero-attempt implementation also passes; REQ-7 bundles backoff and audit rule. Real behavior covered at `:654`, `:666`. |
-| F18 residual-untimed-awaits | Minor | 2/3 | `server/src/delegations.js:~131-141` `locate`/`findTurn`/`scan` awaited in the serial tick with no timeout; `server/src/delegation-ports.js` dispatch/notify raw | The plan's "no single stuck call stops the others" holds for state, observe and prepare only. Skeptics disagree whether a hang there freezes the tick (one says wrapped in try/catch, which does not bound a never-settling promise). |
-| F19 release-guide-todo-stale | Minor | 2/3 | `docs/release_guides/delegation-reliability-fixes.md:172` "TODO(operator): the pre-push `:check` ... not completed (the delegated review timed out)" | A review document exists and two check rounds have run; the TODO text is stale. After-deploy check 4 ("for example a stopped Claude target, if the API accepts it") is not copy-pasteable. The human-review-before-merge item stays valid. |
-| F20 plan-state-hygiene | Minor | 2/3 | frontmatter it-7/it-8 `content` has status prose glued in ("... BLOCKED: not built; ...", "... Open: code review ..."); plan s4 "`delegations.js` has 168 counted lines" (now 177 by the size gate, 209 lines in file); s4 tree omits `delegation-delivery.js`; plan header still says draft | Stale or glued status text; no behavior impact. |
-| F21 shared-codex-rename-hash (was unconfirmed 1/3 before) | Minor | 3/3 (severity: two Minor, one Major; calibrated Minor) | `server/src/delegation-ports.js:64` `dispatchText` returns the bare payload for a shared target; `server/src/codex-input.js:235-237` rebuilds `[message from <current name>:]` at send time; hash from prepare-time name (`delegation-ports.js:~34-46`); `server/test/delegation-ports.test.mjs:112` locks the bare payload | Plan REQ-12/F9 promise "the name prepare hashed", true for pane targets only. A rename between re-pin and typing of a shared Codex target ends a false `turn-not-matched` after 5 minutes. Window is milliseconds since re-pin precedes typing; no test covers it. Delta: Major (spec promise broken for shared Codex) vs Minor (window). |
-
-Severity calibration (quorum): F21 Minor/Minor/Major -> Minor.
+| F22 bounded-lookups-underspecified | Minor | 3/3 (different angles) | `server/src/delegations.js:68,129,134,143` `bounded()`; plan REQ-6, s2 "Port timeout", s4 Ports, F5 name only state, observe, prepare; s5 "New reasons" omits the `port-timeout` code; `docs/agent-delegation-workflow.md:176-177` and release guide line 17 say only "state, observe or prepare" | The F18 fix is described by one sentence in the s2 review notes only. REQ-6, flow F5, s5, the traceability row and both docs do not cover the bounded lookups or the `port-timeout` code. Related: `locate` and `cursorChat` have no `dueFind` gate, so a never-settling port gets a new abandoned call each tick, bounded by job count; `vibeChat` is wrapped but only `cursorChat` is hung in a test. The 10 s per hung lookup adds to the accepted F13 serial cost (about 20-30 s per tick for a job hanging on several lookups). No wrong outcome results: a timeout makes the lookup null, never sets an outcome, and the late rejection is swallowed. |
 
 ## Unconfirmed (1/3, FYI)
 
-- req4-state-tier-dispatching-immediate (Minor 0.8): `delegation-dispatch.js:72-73` resolves a restored state-tier `dispatching` job at once, but plan s2, REQ-4 and `docs/agent-delegation-workflow.md:157-160` say it resolves 5 minutes after `dispatchedAt`. Test title `delegations.test.mjs:443` "a restored dispatch-uncertain job waits for expiresAt" is stale against the new rule (`delegation-state-tier.test.mjs:180` has the same wording). Worth fixing in the plan and docs.
-- req5-vs-s2-contradiction (Minor 0.8): REQ-5 and F4 say "either tier, Cursor included"; s2 "Expiry with no outcome" still says "transcript-tier"; code `delegation-dispatch.js:52` condition is `state==='watching'`; frontmatter it-2 todo says "except for a Cursor job", but Cursor gets the callback at 24 h.
-- req12-no-e2e-test (Important 0.7, one skeptic): the plan title "after a rename, a re-dispatch types the name that was hashed" does not exist verbatim in `server/test/`; the evaluator reports the rename tests pass under other titles (`delegations.test.mjs:727,745`, `delegation-ports.test.mjs:103`).
-- flaky-marker-search-test (Minor 0.8): `server/test/delegations.test.mjs:695` `assert.equal(found,4,...)` failed with 5 !== 4 in 2 of 13 runs, other runs 84/84. Could fail the verify gate at random; cause not traced.
-- state-tier-uncertain-final-at-5min (Minor 0.5): a state-tier job whose dispatch threw after possibly typing now gets a final write-once `uncertain` at 5 minutes (before: 24 h); callback text and release guide should say so.
-- repin-retry-heavy-prepare-pileup (Minor 0.4): a timed-out `prepare` is abandoned, not cancelled; retries can pile up, a permanently slow prepare blocks the target about 1 hour (60 attempts).
-- repin-decision-class-wider-than-plan (Minor 0.5): `delegation-dispatch.js:142` treats any 409 as a decision error; plan lists only stale, unsupported, trace, `codex-*`.
-- vibe-job-count-17-vs-18 (Minor 0.7): plan s2/it-2 and release guide line 23 say 4 timed + "other 14" = 18 while stating 17 Vibe jobs.
-- iso25010-mixed-granularity (Minor 0.6), cursor-unconfirmed-exempt-rationale (Minor 0.5; same family as accepted F14), no-adr (Minor 0.5; the plan states none is planned).
+- U1 (skeptic 1, Minor): stale `file:line` citations in plan s1/s4/s6 (for example `redispatch` is at `delegation-dispatch.js:130`, not `:116-124`; `delegations.js` is 211 lines, not 209); iteration-list test titles in s9 are paraphrases of the real titles (the table titles are exact); the plan header still says draft; the s2 "Extra scope" row lacks a DROPPED note for it-7; REQ-8 has one scenario for two clauses.
+- U2 (skeptic 3, Minor): release guide line 18 says a re-pin that "exhausts its attempts" ends the job at once with the error code as reason; the test asserts reason `prepare-failed` after the 60-attempt cap (retry with backoff, not at once). `docs/agent-delegation-workflow.md:84-96` is accurate.
+- U3 (skeptic 3, Info): the embedded skill text in `server/src/index.js` (~2645-2657) omits the 5-minute rule for `dispatch-uncertain` and the restored state-tier job; REQ-16's four topics are present.
+- U4 (skeptic 2, Minor): journals written before the deploy resolve on the first tick if older than 5 minutes (`confirmedAt ?? createdAt`, `dispatchedAt ?? updatedAt`); the release guide should say so.
+- U5 (skeptic 2, Minor): `repinFailed` sends any 409 and every `codex-*` code to `resolveUnconfirmed`, except `delegation-stale`; the plan lists stale, unsupported, trace and `codex-*`. Only differs when prepare and identity disagree.
+- U6 (skeptic 2, Minor): a busy target is not counted as a re-pin attempt, so a target that stays busy waits to the 24 h expiry (matches the plan, which names it as an open question).
+
+Severity calibration (quorum): F22 Minor/Minor/Minor (skeptic 1 rated Major for the doc gap; calibrated Minor because the plan names F18 as fixed and the code is bounded).
 
 ## REQ conformance table
 
-Evaluator: `review-suite:requirements-evaluator`, branch vs origin/main. Result: 14 PASS, 1 FAIL (REQ-15, known), 1 PARTIAL (REQ-16, manual part).
+Evaluator: `review-suite:requirements-evaluator`, branch vs origin/main. Result: 15 PASS, 1 FAIL (REQ-15, accepted). Skeptic 3 and the evaluator both ran the mapped suites.
 
 | REQ | Criterion | Evaluator verdict | Mapped | Evidence | Test result |
 |---|---|---|---|---|---|
-| REQ-1 | Store the pin `prepare` returns | PASS | Match | `server/src/delegations.js:85` | delegation-pipeline pass |
-| REQ-2 | No usable pin -> `uncertain` with trace reason | PASS | Match | `server/src/delegation-scan.js` scanVibe | delegation-pipeline pass |
-| REQ-3 | 5 min after `confirmedAt` -> `turn-not-matched` + callback; not Cursor | PASS | Match | `server/src/delegation-dispatch.js:62-65` | delegations: Claude, Vibe, shared Codex, 4:59, Cursor, same-tick: pass |
-| REQ-4 | Unconfirmed unmatched non-Cursor job -> `dispatch-not-confirmed` | PASS (was Partial; fixed in 6a9a570) | Match (wording gap, see unconfirmed) | `delegation-dispatch.js:38-42,62-66` | `delegations.test.mjs:801,811` pass |
-| REQ-5 | Confirmed job at `expiresAt` -> `still-running-at-expiry` + callback | PASS | Match | `delegation-dispatch.js:51-53` | delegations expiry test pass |
-| REQ-6 | state/observe/prepare timeout 10 s, skip job | PASS (was Partial; fixed in ef08ae3) | Match | `delegations.js:29,34,~85`, `agent-outbox.js:24`, `server/src/port-timeout.js` | delegations, agent-outbox, port-timeout pass |
-| REQ-7 | Callback backoff; audit only on change | PASS | Match (F17 loose bound) | `delegations.js:43`, `delegation-delivery.js:41-45` | delegations, delegation-delivery pass |
-| REQ-8 | No re-read of unchanged transcript; marker search 60 s | PASS | Match | `delegation-scan.js`, `delegations.js:17` | delegation-scan-skip 4 pass |
-| REQ-9 | Prune 30 days | PASS | Match | `server/src/delegation-prune.js`, `delegations.js:108` | delegation-prune 5 pass |
-| REQ-10 | Corrupt journal file named | PASS | Match | `delegations.js:38-39`, `delegation-prune.js:24-45` | delegation-prune pass |
-| REQ-11 | Lenient identity | PASS | Match | `server/src/delegation-identity.js` | delegation-identity 7 pass |
-| REQ-12 | Type the hashed sender name | PASS | Match for pane targets; shared Codex gap (F21) | `delegation-ports.js:64` | delegations/ports rename tests pass |
-| REQ-13 | Busy target queued as `dispatch-pending` | PASS | Match | `delegation-dispatch.js:114` | delegations, delegation-ports pass |
-| REQ-14 | Re-pin before every re-dispatch | PASS (was Partial; fixed in ef08ae3) | Match | `delegation-dispatch.js:129-165` | delegations re-pin tests pass |
-| REQ-15 | Local Codex pane reader | FAIL | Missing (known gap, BLOCKED, not a surprise) | `delegation-capabilities.js:8` still `['claude','cursor','vibe']`; plan frontmatter it-7, s2, s11 | no fixture; needs operator-authorized live Codex run |
-| REQ-16 | Docs describe four topics | PARTIAL (manual part not opened by evaluator) | Partial -> topics located: deadline `:154`, queue `:93,:186,:224`, retention `:171`, identity `:67` of `docs/agent-delegation-workflow.md`; embedded skill `server/src/index.js:2644-2656` (skeptic-confirmed) | `sync-ai-rules --check` pass | effectively Match |
+| REQ-1 | Store the pin `prepare` returns | PASS | Match | `server/src/delegations.js` `create` | delegation-pipeline pass |
+| REQ-2 | No pin gives `uncertain` with a trace reason | PASS | Match | `delegation-scan.js` `scanVibe` | delegation-pipeline pass |
+| REQ-3 | 5-minute match deadline, Cursor exempt | PASS | Match | `delegation-dispatch.js` `matchDeadline` | delegations pass |
+| REQ-4 | Unconfirmed jobs resolve `dispatch-not-confirmed` | PASS | Match | `matchDeadline`, `resolveRestored`; `observeStateTier` | delegations, delegation-state-tier pass |
+| REQ-5 | Expiry gives `still-running-at-expiry` plus callback | PASS | Match | `expireJob` | delegations pass |
+| REQ-6 | 10 s timeout on state, observe, prepare | PASS | Match (bounded lookups are Extra, see F22) | `port-timeout.js`, `delegations.js`, `agent-outbox.js` | delegations, agent-outbox, port-timeout pass |
+| REQ-7 | Callback backoff; audit only on change | PASS | Match | `delegations.js` `callbackRetryAt`, `delegation-delivery.js` | delegations, delegation-delivery pass |
+| REQ-8 | Skip unchanged transcripts; marker search 60 s | PASS | Match | `delegation-scan.js`, `Delegations.dueFind` | delegation-scan-skip, delegations pass |
+| REQ-9 | Prune after 30 days | PASS | Match | `delegation-prune.js` `pruneJobs` | delegation-prune pass |
+| REQ-10 | Corrupt journal file named | PASS | Match | `journalErrorLine`, `startupErrorLine` (`index.js:580`) | delegation-prune pass |
+| REQ-11 | Lenient identity | PASS | Match | `delegation-identity.js` | delegation-identity, delegations, agent-outbox pass |
+| REQ-12 | Type the stored sender name | PASS | Match (shared Codex rename is accepted limit F21) | `delegation-ports.js` `dispatchText` | delegation-ports, delegations pass |
+| REQ-13 | Busy target queued, 202 | PASS | Match | `makePrepare` busy result, queued `create` | delegations, delegation-ports pass |
+| REQ-14 | Re-pin before every re-dispatch | PASS | Match | `repin`, `repinFailed`, `isDecision` | delegations pass |
+| REQ-15 | Local Codex pane reader | FAIL | Missing (accepted: it-7 dropped by the operator, no Codex account) | `delegation-capabilities.js:8` unchanged; plan frontmatter, s2, s11 | no fixture |
+| REQ-16 | Docs describe four topics | PASS | Match | `docs/agent-delegation-workflow.md` (deadline, queue, 30 days, identity); embedded skill in `index.js` | `sync-ai-rules --check` pass |
 
-Extra (in the diff, specified by no REQ): hourly prune cadence and 10000-job cap freeing (`delegation-prune.js`, `delegations.js:74`); `turn-not-matched` callback line (`delegation-delivery.js:67`); help-text rewrite in `index.js` ~2645-2651; release guide and README entry; review document.
+Extra (in the diff, specified by no REQ): bounded lookups with the `port-timeout` code (F18, 9057f08); logging of late port rejections and re-pin failures; `startupErrorLine` for any startup failure; `repin` copies `cli` and `tier` and replaces `vibe` on re-dispatch; `NOT_MATCHED` callback line; hourly prune cadence; help-text rewrite in `index.js`; release guide and README entry.
 
-Open gaps (not Match): REQ-15 Missing (known, BLOCKED). No NOT_VERIFIABLE.
+Open gaps (not Match): REQ-15 Missing (accepted). No NOT_VERIFIABLE.
 
 ## Validation artifacts (mockups) for stakeholder sign-off
 
-Draft validation aids, derived only from the plan text; not a committed design.
+Draft validation aids derived only from the plan text; not a committed design.
 
-1. Parent view of a queued job (REQ-13): POST returns 202 with `delegation.state: "dispatch-pending"`, `reason: "delegation-busy"`; later `GET /api/delegations/:id` shows `watching` once typed. A second prompt to the same busy target is still refused (queue depth one).
-2. Callback text for an unmatched turn (REQ-3): one extra line telling the parent the child's transcript never showed the prompt, outcome `uncertain`. Wording to be confirmed (the code adds a `NOT_MATCHED` line).
-3. Job lifetime timeline: create -> confirmed dispatch -> 5 min match deadline -> callback; Cursor: 24 h; terminal + 30 days -> deleted -> `GET` answers 404 and the `requestId` is reusable.
-4. After a parent `/clear` (REQ-11) the callback lands in a conversation with no memory of the delegation. Stakeholder to confirm this is useful.
-5. Boot log line for a corrupt journal file: names file and error code only.
+1. Parent view of a queued job (REQ-13): POST answers 202 with `delegation.state: "dispatch-pending"`, `reason: "delegation-busy"`; later `GET /api/delegations/:id` shows `watching` once typed.
+2. Callback text for an unmatched turn (REQ-3): one extra line saying the child's transcript never showed the prompt; outcome `uncertain`.
+3. Job lifetime: create, confirmed dispatch, 5-minute match deadline, callback; Cursor keeps 24 h; terminal plus 30 days is deleted, `GET` answers 404 and the `requestId` is reusable.
+4. After a parent `/clear` (REQ-11) the callback lands in a conversation with no memory of the delegation; stakeholder to confirm this is useful.
+5. Boot log for a corrupt journal file: file name and error code only.
 
 ## Assumptions · Open questions · Blockers
 
-Assumptions (plan, still open): Claude and Vibe write the user record at submit time (Vibe sample is 4 jobs; outcome write-once); a callback pasted after a parent `/clear` is useful; a job queued for a needs-input target waits like one for a working target; pre-change jobs use `createdAt`.
+Assumptions (plan): Claude and Vibe write the user record at submit time (Vibe sample is 4 jobs; outcome write-once); a callback pasted after a parent `/clear` is useful; a queued job for a needs-input target waits like one for a working target; pre-change jobs use `createdAt` (see U4).
 
-Open questions: shorter wait limit than 24 h for a queued job; a longer match deadline for Cursor instead of none (F14); roadmap and GitLab work items not checked (the plan states none exist).
+Open questions: shorter wait limit than 24 h for a queued job; a longer match deadline for Cursor (F14); roadmap and GitLab work items not checked (the plan states none exist).
 
-Blockers: none new. Known gap: it-7 / REQ-15 BLOCKED (needs a recorded live Codex rollout and explicit operator authorization). Suggested plan fixes before human approval (all Minor): refresh the traceability quotes (F16), align REQ-4/s2/docs on restored `dispatching` state-tier timing and REQ-5/s2 on "either tier", fix the release-guide TODO (F19), and decide whether the shared-Codex name path (F21) and the flaky marker-search test need a fix.
+Blockers: none. Known, accepted gap: REQ-15 / it-7. Suggested Minor plan fixes before human approval: describe the bounded lookups in REQ-6, F5, s5 and both docs (F22); refresh stale citations and the it-7 note in the s2 "Extra scope" row (U1); fix release guide line 18 (U2); note the upgrade behavior for old journals (U4). A human code review is still required before merge.
 
 Note: draft requiring expert validation.

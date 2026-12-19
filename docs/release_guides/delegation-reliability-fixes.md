@@ -15,7 +15,7 @@ Delegations that used to hang or get lost now finish or fail loudly. In producti
 - Failed callbacks retry after 5 s, 15 s, then every 60 s.
 - Terminal jobs and receipts older than 30 days are deleted (hourly prune).
 - A hung state, observe or prepare call (10 s timeout) no longer freezes all jobs; create answers `503 prepare-timeout` when the target cannot be inspected in time.
-- A queued prompt survives a transient failure of the re-pin (it retries with backoff). A re-pin that hits a decision error (stale identity, unsupported pair, no trace) or exhausts its attempts ends the job `uncertain` / `dispatch-not-confirmed` at once, with the error code as the reason, and the parent gets its callback.
+- A queued prompt survives a transient failure of the re-pin (it retries with backoff). A re-pin that hits a decision error (stale identity, unsupported pair, no trace) ends the job `uncertain` / `dispatch-not-confirmed` at once, with the error code as the reason. A re-pin that keeps failing for another reason ends the same way after 60 attempts (about an hour of backoff). The parent gets its callback in both cases.
 - A state-tier job (for example a local Codex pane) left `dispatch-uncertain` resolves after 5 minutes instead of 24 h.
 
 Local Codex panes are unchanged: they stay on the state tier. Plan iteration it-7 (a Codex pane reader) was dropped (see Known limits). Nothing is switched on by a flag; this applies as soon as Agent Manager restarts.
