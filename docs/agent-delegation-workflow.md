@@ -65,15 +65,34 @@ outcome is `uncertain` with reason `target-chat-changed`; a turn that already
 ended in the old chat is still reported as completed.
 A re-pin of the Cursor pane to another chat (AM following the marker, or the
 normal re-pin) does not make the job stale: a Cursor target's identity is
-compared without its chat id. Deleting the session, a different pane or a
-changed parent still does.
+compared without its chat id.
+
+Identity is checked on every tick. Renaming a session never makes a job stale.
+A new conversation id (for example after `/clear`) on a Claude, Cursor or Vibe
+parent pane does not either, and neither does one on a Cursor or Vibe target.
+Still stale: a different pane, a different CLI, a new conversation id on a
+Claude target, a changed shared Codex thread or binding, a deleted session. The
+sender name in the typed attribution line is the one stored with the job (pane
+targets), so a rename between create and a retry does not break the match.
 
 A `/name` token anywhere in the text sent to a Cursor child makes cursor-agent
 attach that skill; refer to skills by file path instead. AM tolerates a leading
-`<manually_attached_skills>` block when the rest of the turn matches. A job
-stuck in `watching` blocks new delegations for the same parent/target pair
-(`delegation-busy`) until it is cancelled (`POST /api/delegations/ID/cancel?from=$AM_ID`)
-or expires after 24 h.
+`<manually_attached_skills>` block when the rest of the turn matches. A Cursor
+job that never matches stays `watching` and blocks new delegations for the same
+parent/target pair (`delegation-busy`) until it is cancelled
+(`POST /api/delegations/ID/cancel?from=$AM_ID`) or expires after 24 h. Other
+transcript targets do not wait that long (see the match deadline below).
+
+A notify prompt to a target that is working or needs input is accepted: `202`
+with state `dispatch-pending` and reason `delegation-busy`, and nothing is
+typed. AM types it when the target rests, up to the 24 h expiry (then
+`dispatch-not-confirmed`). Every re-dispatch, including one after
+`input-line-busy`, re-reads the transcript pin and the expected text just
+before typing, so a pane cleared meanwhile is watched in its new session. A
+re-prepare that finds the target busy again counts no attempt; one that fails
+ends the job `dispatch-uncertain` with the error code. Still `409`: an
+incompatible active job (`delegation-busy` from another job), limits,
+self-delegation, an id conflict and an unsupported pair.
 
 Read `GET /api/delegations/ID?from=$AM_ID` for status/result. Cancel with
 `POST /api/delegations/ID/cancel?from=$AM_ID` (parent only; refused while the
@@ -113,8 +132,9 @@ a dialog on screen at quiet time is `blocked` (`dialog-on-screen`); a quiet
 screen AM cannot classify is `uncertain` (`quiet-unverified`); a pane that never
 repainted within 5 minutes is `uncertain` (`target-never-started`); a target
 relaunched after the dispatch is `uncertain` (`target-restarted`); a stopped
-process is `failed`; a job still running at its 24 h expiry resolves
-`uncertain` (`still-running-at-expiry`) and still gets its callback.
+process is `failed`. A confirmed job of either tier with no outcome at its 24 h
+expiry resolves `uncertain` (`still-running-at-expiry`) and still gets its
+callback.
 
 ### Dispatch states and callback window
 
@@ -125,14 +145,30 @@ AM retries with backoff (up to 60 attempts, never after the 24 h expiry). A
 failure that may have typed leaves the job `dispatch-uncertain`. A job found in
 `dispatching` after a restart is **never replayed**: a state-tier job resolves
 `uncertain` (`dispatch-not-confirmed`); a transcript-tier job is only
-observed, so the turn is matched if it was typed (otherwise it ends
-`dispatch-uncertain` at expiry). Typing
-the task twice is worse than reporting uncertainty.
+observed, so the turn is matched if it was typed. Typing the task twice is
+worse than reporting uncertainty.
+
+Match deadline: for a Claude, Vibe or shared Codex target, a delegated prompt
+not seen in the child's transcript within 5 minutes of the confirmed dispatch
+resolves `uncertain` (`turn-not-matched`) and the callback is sent. Its text
+starts with a line saying AM did not see the prompt; read the child before
+relying on it. A job left `dispatch-uncertain`, or restored in `dispatching`,
+and unmatched 5 minutes after its last dispatch attempt resolves `uncertain`
+(`dispatch-not-confirmed`). Cursor targets are exempt: Cursor writes nothing
+until its turn ends, so they keep the 24 h rule.
 
 Once an outcome is known the callback has a 24 h window. If it has not landed
 by then the job ends `expired` with reason `callback-undelivered` and the
-recorded outcome stays readable. A crash while typing the callback is
+recorded outcome stays readable. A callback that fails before typing is retried
+after 5 s, 15 s, then every 60 s until the window ends; retries update the last
+audit entry instead of adding one. A crash while typing the callback is
 `notification-uncertain`; AM never pastes it a second time.
+
+Retention: terminal jobs and their callback receipts are deleted 30 days after
+their last update (an hourly pass). A deleted job's id is new work and its GET
+is `404`, so a notify `requestId` is idempotent for about 30 days. A state or
+observe call that does not settle within 10 s skips that job for one tick
+instead of stopping all jobs.
 
 ### Queued prompts: the outbox and the requestId
 

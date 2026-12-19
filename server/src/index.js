@@ -2640,6 +2640,21 @@ delegated message. If the target moves to another chat before the turn ends, the
 outcome is \`uncertain\` with reason \`target-chat-changed\`; a turn that already
 ended in the old chat is still reported as completed.
 
+A notify prompt to a working target or one that needs input is accepted: 202,
+state \`dispatch-pending\`, reason \`delegation-busy\`, nothing typed; AM types
+it when the target rests (up to the 24 h expiry, then \`dispatch-not-confirmed\`).
+Still 409: an incompatible active job, limits, self-delegation, an id conflict,
+an unsupported pair. For a Claude, Vibe or shared Codex target, a prompt not seen
+in the child's transcript within 5 minutes of the confirmed dispatch ends
+\`uncertain\` (\`turn-not-matched\`) and the callback is sent; read the child
+before relying on it. Cursor targets keep the 24 h rule. A confirmed job with no
+outcome at its 24 h expiry ends \`uncertain\` (\`still-running-at-expiry\`) and
+still gets its callback. Renaming a session, or a new conversation id (\`/clear\`)
+on a parent pane or a Cursor or Vibe target, does not make a job stale. A failed
+callback is retried after 5 s, 15 s, then every 60 s for 24 h. Terminal jobs are
+deleted 30 days after their last update, so a requestId is idempotent for about
+30 days.
+
 Read \`GET /api/delegations/ID?from=$AM_ID\` for status/result. Cancel with
 \`POST /api/delegations/ID/cancel?from=$AM_ID\` (parent only; refused while the
 job is notifying). \`delivery\` is
