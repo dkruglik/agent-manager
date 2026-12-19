@@ -42,3 +42,10 @@ test('identities that are not JSON objects compare strictly',()=>{
 test('key order does not matter',()=>{
   assert.equal(sameIdentity('target',id({id:'a',cli:'claude',sessionUuid:'s'}),id({sessionUuid:'s',cli:'claude',id:'a'})),true);
 });
+test('sameIdentity uses the recorded cli when the identity JSON has none',()=>{
+  const a=id({id:'a',sessionUuid:'s1'}),b=id({id:'a',sessionUuid:'s2'});
+  assert.equal(sameIdentity('target',a,b,'cursor'),true,'a cursor target ignores a new conversation id');
+  assert.equal(sameIdentity('target',a,b,'claude'),false,'a claude target does not');
+  assert.equal(sameIdentity('parent',a,b,'claude'),true,'a claude parent does');
+  assert.equal(sameIdentity('target',a,id({id:'a',cli:'vibe',sessionUuid:'s1'}),'cursor'),false,'a recorded cli that differs from the identity cli');
+});

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
 import { Delegations } from '../src/delegations.js';
-import { JOB_RETENTION_MS, PRUNE_EVERY_MS, pruneJobs, journalErrorLine } from '../src/delegation-prune.js';
+import { JOB_RETENTION_MS, PRUNE_EVERY_MS, pruneJobs, journalErrorLine, startupErrorLine } from '../src/delegation-prune.js';
 import { resetLogOnce } from '../src/log-once.js';
 
 const DAY = 86400000;
@@ -80,4 +80,14 @@ test('a corrupt job file is named, with its error code, in the load error and th
   assert.equal(e.file, id + '.json'); assert.equal(e.code, 'invalid-journal'); assert.match(e.message, /^Invalid delegation journal/);
   assert.equal(journalErrorLine(new Error('x')), '[delegations] journal unavailable; automatic follow-up disabled');
   assert.equal(journalErrorLine({ file: '../../etc/x', code: 'a b' }), '[delegations] journal unavailable; automatic follow-up disabled');
+});
+
+test('a startup error that is not a journal load error names its type and code, never its message or path', () => {
+  const eacces = Object.assign(new Error('EACCES: permission denied, mkdir /secret/data/delegations'), { code: 'EACCES' });
+  const line = startupErrorLine(eacces);
+  assert.equal(line, '[delegations] unavailable (Error: EACCES); automatic follow-up disabled');
+  assert.doesNotMatch(line, /secret|permission/);
+  assert.equal(startupErrorLine(new ReferenceError('x is not defined')), '[delegations] unavailable (ReferenceError); automatic follow-up disabled');
+  assert.equal(startupErrorLine({ name: '../../x', code: 'a b' }), '[delegations] unavailable; automatic follow-up disabled');
+  assert.equal(startupErrorLine(undefined), '[delegations] unavailable; automatic follow-up disabled');
 });

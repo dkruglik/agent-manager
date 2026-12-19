@@ -25,3 +25,9 @@ export function journalErrorLine(e) {
   const safe=(v,re)=>typeof v==='string' && re.test(v) ? v : null,file=safe(e?.file,/^[a-f0-9-]{36}\.json$/),code=safe(e?.code,/^[a-z-]{1,40}$/);
   return `[delegations] journal unavailable${file&&code?` (${file}: ${code})`:''}; automatic follow-up disabled`;
 }
+
+/** The boot log line for any other startup failure of the delegation wiring: the error type and code, never its message or paths. */
+export function startupErrorLine(e) {
+  const word=/^[A-Za-z][A-Za-z0-9_-]{0,40}$/,safe=v=>typeof v==='string' && word.test(v) ? v : null,name=safe(e?.name),code=safe(e?.code);
+  return `[delegations] unavailable${name?` (${name}${code?`: ${code}`:''})`:''}; automatic follow-up disabled`;
+}

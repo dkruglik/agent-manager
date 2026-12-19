@@ -135,7 +135,15 @@ export async function redispatch(d,j) {
   const payload=j.dispatchPayload;
   if(typeof payload!=='string')return;
   d.creating.set(j.targetId,{id:j.id,parentId:j.parentId,targetId:j.targetId});
-  await detach(d,(async()=>{try {if(await repin(d,j,payload))await attemptDispatch(d,j,payload);} finally {d.creating.delete(j.targetId);}})());
+  await detach(d,(async()=>{
+    try {if(await repin(d,j,payload))await attemptDispatch(d,j,payload);}
+    catch(e) {
+      logOnce('delegation-redispatch:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});
+      // Back off instead of re-running prepare on every tick; best effort, the next tick retries it anyway.
+      try {if(j.state==='dispatch-pending'){j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt||1);d.save(j);}} catch(e2) {logOnce('delegation-redispatch-save:'+j.id+':'+codeOf(e2),e2,{scope:'delegations',id:j.id});}
+    }
+    finally {d.creating.delete(j.targetId);}
+  })());
 }
 
 const DECISION_CODES=new Set(['delegation-stale','delegation-unsupported','delegation-trace']);
@@ -144,13 +152,15 @@ const isDecision=e=>e?.statusCode===409 || e?.status===409 || DECISION_CODES.has
 // prompt and retries after a backoff, up to the attempt cap.
 function repinFailed(d,j,e) {
   j.reason=e?.code || 'prepare-failed';
-  if(isDecision(e)){j.state=e?.code==='delegation-stale'?'stale':'dispatch-uncertain';delete j.dispatchPayload;delete j.dispatchRetryAt;}
-  else{
-    j.dispatchAttempt=(j.dispatchAttempt||0)+1;
-    if(j.dispatchAttempt>=MAX_DISPATCH_ATTEMPTS){j.state='dispatch-uncertain';delete j.dispatchPayload;delete j.dispatchRetryAt;}
-    else j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);
+  if(isDecision(e)){
+    if(e?.code==='delegation-stale'){j.state='stale';delete j.dispatchPayload;delete j.dispatchRetryAt;d.save(j);}
+    else resolveUnconfirmed(d,j); // no pin to scan: tell the parent it was not confirmed
+    return false;
   }
-  d.save(j);return false;
+  j.dispatchAttempt=(j.dispatchAttempt||0)+1;
+  if(j.dispatchAttempt>=MAX_DISPATCH_ATTEMPTS)resolveUnconfirmed(d,j);
+  else{j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);d.save(j);}
+  return false;
 }
 
 // Every re-dispatch pins the target again (REQ-14): the pane may have been cleared or the
@@ -160,6 +170,7 @@ async function repin(d,j,payload) {
   try {r=await d.prepare(j.parentId,j.targetId,payload);}
   catch(e) {
     if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false; // a cancel, stale or expiry that landed during the await wins
+    if(!isDecision(e))logOnce('delegation-repin:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});
     return repinFailed(d,j,e);
   }
   if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false;
