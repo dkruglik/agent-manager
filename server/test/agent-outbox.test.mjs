@@ -459,3 +459,17 @@ test('settle rollback: a failing save on failed keeps the row sending',async t=>
  capture(t);const f=fixture(t);const id=await queued(f);f.impl=async()=>{throw Object.assign(new Error('weird'),{code:'EWEIRD'})};
  await rollbackTick(t,f,id);
 });
+test('the outbox tick skips a row whose state call never settles and attempts the next row',{timeout:3000},async t=>{
+ let hang=true;
+ const f=fixture(t,{portTimeoutMs:30,state:id=>id==='target'&&hang?new Promise(()=>{}):Promise.resolve(f.state[id])});
+ f.identities.target2='t2';f.state.target2='waiting';
+ f.impl=async()=>{throw busy()};
+ const a=randomUUID(),b=randomUUID();
+ await f.send({},a);await f.o.send('parent','target2',{requestId:b,text:'second',parentCli:'claude',targetCli:'claude'});
+ assert.equal(f.o.rows.get(a).state,'pending');assert.equal(f.o.rows.get(b).state,'pending');
+ f.impl=async()=>true;const before=f.calls.length;
+ f.time(7000);await tick(f);
+ assert.equal(f.o.rows.get(a).state,'pending');assert.equal(f.o.rows.get(b).state,'delivered');
+ assert.equal(f.calls.length,before+1);assert.equal(f.o.busy,false);
+ hang=false;f.time(20000);await tick(f);assert.equal(f.o.rows.get(a).state,'delivered');
+});

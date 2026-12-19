@@ -620,3 +620,24 @@ test('a confirmed transcript-tier job at its 24 h expiry gets still-running-at-e
  const g=cursorHarness(t);const gid=await start(g.f);await g.f.d.tick();g.f.state.parent='waiting';g.f.time(1000+DAY+1);await g.f.d.tick();await settle(g.f);
  v=g.f.d.get(gid,'parent');assert.equal(v.outcomeReason,'still-running-at-expiry');assert.equal(v.state,'delivered');assert.equal(g.f.counts().notifications,1);
 });
+test('a state port that never settles skips its job after the timeout and the other jobs in the same tick are processed; the next tick runs normally',{timeout:3000},async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'am-delegation-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const files={target:path.join(root,'t1.jsonl'),target2:path.join(root,'t2.jsonl')};
+ for(const p of Object.values(files))fs.writeFileSync(p,JSON.stringify(answer('old answer'))+'\n');
+ const state={parent:'working',parent2:'working',target:'waiting',target2:'waiting'},identities={parent:'p1',parent2:'p2',target:'t1',target2:'t2'};
+ let hang=true,dispatches=[],notified=[];
+ const f=new Delegations({dir:path.join(root,'journal'),identity:id=>identities[id],portTimeoutMs:30,assertWritable:()=>{},
+  state:id=>id==='target'&&hang?new Promise(()=>{}):Promise.resolve(state[id]),
+  prepare:async(p,tg)=>({cli:'claude',expectedText:'placeholder',cursor:traceCheckpoint(files[tg])}),
+  dispatch:async(j,payload)=>{dispatches.push(j.targetId);j.expectedHash=hash(payload);fs.appendFileSync(files[j.targetId],JSON.stringify(input(payload))+'\n');},
+  notify:async j=>{notified.push(j.id);return {ok:true,queued:true,queuedSubmissionId:'native-ack'}}});
+ const a=(await f.create('parent','target',{requestId:randomUUID(),text:'review'})).id;
+ const b=(await f.create('parent2','target2',{requestId:randomUUID(),text:'review'})).id;
+ fs.appendFileSync(files.target2,JSON.stringify(answer())+'\n');
+ state.parent2='waiting';
+ await f.tick();await Promise.all([...f.callbackInflight]);
+ assert.equal(f.get(b,'parent2').outcome,'completed');assert.deepEqual(notified,[b]);
+ const first=f.get(a,'parent');assert.equal(first.outcome,null);assert.equal(first.state==='delivered'||first.state==='failed'||first.state==='stale',false);
+ assert.deepEqual(dispatches,['target','target2']);assert.equal(f.busy,false);
+ hang=false;state.target='stopped';await f.tick();assert.equal(f.get(a,'parent').outcome,'failed');
+});

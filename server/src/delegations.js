@@ -6,6 +6,7 @@ import {ApiError} from './api-errors.js';
 import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote,stampConfidence} from './delegation-delivery.js';
 import {hash,inputText} from './delegation-text.js';
 import {TERMINAL_STATES,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline} from './delegation-dispatch.js';
+import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
@@ -21,7 +22,8 @@ export function delegationResultText(job) {
 
 
 export class Delegations {
-  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null,classify=null,observe=async()=>null,claimedElsewhere=()=>false,attemptingElsewhere=()=>false}) {
+  constructor({dir,identity,state,prepare,dispatch,notify,assertWritable,now=Date.now,scan=scanEvidence,locate=async()=>null,cursorChat=async()=>null,vibeChat=async()=>null,findTurn=async()=>null,classify=null,observe=async()=>null,claimedElsewhere=()=>false,attemptingElsewhere=()=>false,portTimeoutMs=STATE_TIMEOUT_MS}) {
+    state=withTimeout(state,portTimeoutMs);observe=withTimeout(observe,portTimeoutMs,'observe-timeout'); // a hung socket call skips its job, never the tick
     Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn,classify,observe,claimedElsewhere,attemptingElsewhere});
     this.inflight=new Set();this.callbackInflight=new Set(); // detached re-dispatches and callback pastes
     this.lastFind=new Map();
