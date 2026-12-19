@@ -147,7 +147,7 @@ function scanCursor(job) {
 // disappears from the tail fails closed.
 function scanVibe(job) {
   const v=job.vibe;
-  if(!v || !v.session)return;
+  if(!v || !v.session)throw fail('delegation-trace-changed','No Vibe session is pinned for this delegation.');
   const max=job.scanBytes||CURSOR_SCAN_BYTES;
   const newest=vibeNewestJournal(v.session);
   const file=newest||v.file;
