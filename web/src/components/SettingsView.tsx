@@ -370,6 +370,8 @@ export default function SettingsView({
     cfgAsked.current = json;
     void configSaver.request(cfg);
   }, [cfg]);
+  // Subscribes the panel to the saver, so a derived-status change that lands after a save re-renders it.
+  useSaverState(configSaver);
   // A number being typed is not a number yet. The box keeps what was typed —
   // including the empty moment between "1" and "17" — while the setting keeps
   // its last valid value, so an incomplete edit cannot be saved as a reset to 0.

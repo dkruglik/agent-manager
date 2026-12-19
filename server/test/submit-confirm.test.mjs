@@ -25,6 +25,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { randomUUID } from 'node:crypto';
 import { composerShape, composerBody, promptInComposer, stillText } from '../src/runner.js';
 import { CLIS } from '../src/config.js';
 
@@ -565,9 +566,10 @@ try {
     assert.deepEqual(read('enters'), ['with-text']);
   });
   setMode({});
-  const keyed = await agentSend('yes', { requestId: 'req-1' });
-  const keyedAgain = await agentSend('yes', { requestId: 'req-1' });
-  const otherKey = await agentSend('yes', { requestId: 'req-2' });
+  const KEY_1 = randomUUID(), KEY_2 = randomUUID(); // the server only accepts UUID request ids
+  const keyed = await agentSend('yes', { requestId: KEY_1 });
+  const keyedAgain = await agentSend('yes', { requestId: KEY_1 });
+  const otherKey = await agentSend('yes', { requestId: KEY_2 });
   check('the same requestId after delivery is not typed again; a new requestId is', () => {
     assert.equal(keyed.status, 200, JSON.stringify(keyed.body));
     assert.equal(keyed.body.duplicate, undefined);

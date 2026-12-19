@@ -74,7 +74,7 @@ export class AgentOutbox {
     const key=hash(JSON.stringify([parentId,targetId,text])),existing=this.rows.get(requestId);
     if(existing){
       if(existing.key!==key)throw fail('delegation-conflict','This requestId belongs to different work.');
-      return {delivery:this.answer(existing),started:false};
+      return {delivery:this.answer(existing),started:false,replay:true}; // same requestId again: answered, never typed twice
     }
     // The row is written in this same synchronous step, so it is the in-flight claim the delegation store sees.
     if(this.claimedElsewhere(requestId))throw fail('delegation-conflict','This requestId belongs to a delegation.');

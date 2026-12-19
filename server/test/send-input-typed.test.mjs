@@ -26,6 +26,7 @@ Object.assign(process.env, {
   DATA_DIR: path.join(root, 'data'), HOME: path.join(root, 'home'), AM_LOCAL: path.join(root, 'local'),
   AM_INPUT_REQUIRED_DIR: path.join(root, 'input-required'), AM_BASHRC: '/nonexistent',
   AM_INPUT_ECHO_TIMEOUT_MS: '1500', AM_PASTE_SHOWN_TIMEOUT_MS: '800', AM_SUBMIT_CONFIRM_TIMEOUT_MS: '500',
+  AM_PROMPT_RETRY_SCHEDULE_MS: '', // these cases assert the first window; the cool-off retries have their own test (submit-confirm)
   AM_TEST_SUBMIT_CMD: `env FAKE_DIR=${FAKE_DIR} ${process.execPath} ${path.join(HERE, 'fixtures', 'fake-submit-tui.mjs')}`,
   AM_TEST_CLAUDE_CMD: `env FAKE_DIR=${CLAUDE_FAKE_DIR} ${process.execPath} ${path.join(HERE, 'fixtures', 'fake-claude-tui.mjs')}`,
 });

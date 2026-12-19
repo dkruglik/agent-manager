@@ -106,6 +106,8 @@ try {
     await page.locator('.quick-grp').click();
     await page.locator('.cart-row .cart-name', { hasText: 'Antigravity CLI' }).waitFor();
     assert.equal(await page.locator('.cart-row .cart-name', { hasText: 'Gemini' }).count(), 0);
+    // The create panel is a modal over the sidebar: close it before using the sidebar's group + button.
+    await page.keyboard.press('Escape');
     await page.locator('.g-add').first().click();
     await page.locator('.agent-pick', { hasText: 'Antigravity CLI' }).waitFor({ timeout: 10_000 });
     assert.equal(await page.locator('.agent-pick', { hasText: 'Gemini' }).count(), 0);

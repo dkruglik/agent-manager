@@ -1603,7 +1603,9 @@ api.post('/api/agents/:id/prompt', promptBody, async (req, res) => {
     if (requestId !== undefined && !shared && !isRemote(s.cli)) {
       if (!outbox) throw new ApiError(503, 'outbox-unavailable', 'Outbox journal unavailable.');
       const sent = await outbox.send(from.session.id, s.id, { requestId, text, parentCli: from.session.cli, targetCli: s.cli, signal: res.locals.lockSignal });
-      return res.json({ ok: true, id: s.id, name: s.name, completionSubscribed: false, started: sent.started, delivery: sent.delivery });
+      // `duplicate` is the same field the plain path reports: this requestId was already delivered or is still being delivered.
+      const duplicate = sent.replay ? (sent.delivery?.state === 'delivered' ? 'delivered' : ['pending', 'sending'].includes(sent.delivery?.state) ? 'pending' : undefined) : undefined;
+      return res.json({ ok: true, id: s.id, name: s.name, completionSubscribed: false, started: sent.started, delivery: sent.delivery, ...(duplicate ? { duplicate } : {}) });
     }
     const outcome = {};
     const delivered = await deliver(s, {text: shared ? text : `[message from ${from.session.name}:] ${text}`}, from.session.name,

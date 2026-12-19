@@ -934,10 +934,8 @@ export default function Sidebar({
                 }}
               >
                 <div className="am-quick-picker">
-                  <div className="am-quick-grid-3">
+                  <div className="quick-clis">
                     {quickable.map(quickCliButton)}
-                  </div>
-                  <div className="am-quick-other-row">
                     <button
                       type="button"
                       className={`quick-cli quick-cli-labeled quick-grp${quickMode === 'group' ? ' on' : ''}`}
@@ -1124,14 +1122,16 @@ export default function Sidebar({
                 <button className="icon-btn" onClick={closePanel} aria-label="Close" title="Close"><CloseGlyph /></button>
               </div>
               <div className="am-create-body">
-                <NewSession
-                  key={createTarget || 'loose'}
-                  clis={clis}
-                  sessions={tree.sessions}
-                  defaultPath={targetPath}
-                  onCreate={(n, c, p, l) => { onNewSession(n, c, p, createTarget ?? undefined, l); closePanel(); }}
-                  onCancel={closePanel}
-                />
+                <div className="controls am-create-controls">
+                  <NewSession
+                    key={createTarget || 'loose'}
+                    clis={clis}
+                    sessions={tree.sessions}
+                    defaultPath={targetPath}
+                    onCreate={(n, c, p, l) => { onNewSession(n, c, p, createTarget ?? undefined, l); closePanel(); }}
+                    onCancel={closePanel}
+                  />
+                </div>
               </div>
             </div>
           </div>,

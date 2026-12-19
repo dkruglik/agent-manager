@@ -928,7 +928,14 @@ body {
 .am-create-body .quick-cli-labeled { height: 34px; padding: 0 9px; justify-content: flex-start; gap: 7px; color: var(--text); font: inherit; font-size: 12.5px; opacity: 0.85; }
 .am-create-body .quick-cli-labeled.on { opacity: 1; font-weight: 600; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
 .am-create-body .quick-cli-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Six icon tiles to a row (the picker contract); the label stays in the tooltip and for screen readers. */
+.am-quick-picker .quick-cli-labeled { justify-content: center; padding: 0; }
+.am-quick-picker .quick-cli-lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .am-create-body .quick-prompt { min-height: 54px; }
+/* `.controls` is kept as the create form's DOM hook; in the modal it adds no box of its own. */
+.am-create-controls { display: contents; }
+.am-create-body .am-create-controls .widget { --field-h: 34px; }
+.am-create-body .am-create-controls .widget .quick-prompt { height: auto; min-height: 54px; }
 .am-create-body .launch-pick select, .am-board-agent-form .launch-pick select { flex: 1 1 0; min-width: 0; width: auto; min-height: 34px; height: 34px; padding-top: 0; padding-bottom: 0; }
 .am-create-body .launch-pick select[aria-label="Model"], .am-board-agent-form .launch-pick select[aria-label="Model"] { flex-grow: 2; }
 .am-create-body .quick-prompt:disabled, .am-create-body .quick-name:disabled { background: var(--panel-2); }
