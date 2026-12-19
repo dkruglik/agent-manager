@@ -28,9 +28,9 @@ explicitly:
 ```
 
 That installs into `${NPM_CONFIG_PREFIX:-$HOME/.local}`. With no arguments and
-no allowlist, the script installs the historical set: Claude, Codex, Gemini,
-opencode and OpenClaw. Claude and Codex are required when they are selected
-and a failure stops the run; Gemini (deprecated), opencode and OpenClaw are
+no allowlist, the script installs the historical set: Claude, Codex, opencode,
+pi and OpenClaw. Claude and Codex are required when they are selected
+and a failure stops the run; opencode, pi and OpenClaw are
 best-effort, exactly as in the container image. Anything that does not install
 is listed at the end and shown as unavailable in the app. Put that prefix's
 `bin` on the server's `PATH` and restart — availability is read once at
@@ -46,7 +46,7 @@ checkout or Space does not change what it installs.
 
 ```bash
 # Claude Code and Cursor only. Codex, Hermes, OpenClaw, fx, Antigravity,
-# Gemini and opencode are not installed.
+# pi and opencode are not installed.
 AM_INSTALL_CLIS=claude,cursor ./scripts/install-local-clis.sh
 ```
 
@@ -175,14 +175,11 @@ tag on its sidebar row and Overview card. Creating a new session with it through
 `code: 'cli-deprecated'`. Existing sessions open, restart, revive, resume and
 take prompts as before.
 
-**Gemini CLI** is deprecated this way: Google replaced it with Antigravity CLI.
-This is step 1. Step 2, one release later, removes what is still there for the
-existing sessions: the `@google/gemini-cli` install in the Dockerfile and
-`scripts/install-local-clis.sh`, the Gemini setup in `entrypoint.sh` and
-`gemini-system-defaults.json`, its hooks in `scripts/am-input-required-hook.sh`,
-its state handling in `scripts/agent-state.sh` (`GEMINI_CLI_HOME`,
-`GEMINI_LIVE`, `GEMINI_DURABLE`), its usage data, and the `gemini` entry in
-`CLIS` with the code that branches on it.
+When a deprecated CLI is removed in the following release (as Gemini CLI was,
+replaced by Antigravity CLI), any historical session records remaining in
+`sessions.json` are still listed safely as stopped, skipped on boot revival,
+and refused cleanly (`cli-unavailable`) if launched or prompted so they can be
+inspected, archived, or deleted.
 
 ## Configuration
 
@@ -193,11 +190,12 @@ its state handling in `scripts/agent-state.sh` (`GEMINI_CLI_HOME`,
 | `DATA_DIR` | see purpose | Data root; `/data` in Docker, `./data` from the backend working directory otherwise |
 | `AM_SCROLLBACK_BYTES` | `67108864` | Maximum Ghostty scrollback memory per session |
 | `AM_RESIZE_SETTLE_MS` | `120` | Quiet period before a resize is applied to the PTY |
+| `AM_CPU_HINTS` | auto | Under a CPU quota (fewer usable than visible CPUs), sessions get `PYTEST_XDIST_AUTO_NUM_WORKERS`, `PYTHON_CPU_COUNT` and `OMP_NUM_THREADS` set to the usable count unless already set. `0`/`off` disables; an integer from 1 to 2147483647 forces that count. Shared Codex sessions run tools in the separate Codex daemon, which does not inherit this, so set those variables in the daemon's environment |
 | `BIND_HOST` | `127.0.0.1` | HTTP + WS bind address (`0.0.0.0` in the container image) |
 | `AM_FRAME_ANCESTORS` | — | Extra origins allowed to embed the app in a frame (comma-separated exact origins) |
 | `ANTHROPIC_API_KEY` | — | Claude Code / opencode / Hermes (Space **secret**) |
 | `OPENAI_API_KEY` / `CODEX_API_KEY` | — | Codex (Space secret) |
-| `GEMINI_API_KEY` | — | Antigravity CLI, and Gemini CLI (deprecated) (Space secret) |
+| `GEMINI_API_KEY` | — | Antigravity CLI / pi (Space secret) |
 | `AI_GATEWAY_API_KEY` | — | fx (Space secret) |
 | `CURSOR_API_KEY` | — | Cursor CLI (Space secret); a sign-in made in the pane also works |
 | `MISTRAL_API_KEY` | — | Vibe CLI (`mistral-vibe`); a `~/.vibe/.env` holding it also counts as configured (Space secret) |
@@ -270,3 +268,5 @@ from huggingface_hub import HfApi, delete_bucket
 HfApi().delete_repo("you/am-dev-2", repo_type="space")
 delete_bucket("you/am-dev-2-data")   # buckets are not a repo_type — own function
 ```
+
+pi stores its sessions in `PI_CODING_AGENT_DIR`; Agent Manager checkpoints that tree and pins each pane with `--session-id`. See [pi trace format](trace-schemas/pi.md) for current limitations.

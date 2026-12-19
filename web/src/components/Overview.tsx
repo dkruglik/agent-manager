@@ -18,9 +18,11 @@ import {
 import type { PendingAttachment, PendingPrompt } from '../lib/attachments';
 import Attachments from './Attachments';
 import StateLogo from './StateLogo';
-import DeprecatedNotice, { deprecationNote } from './DeprecatedNotice';
+import DeprecatedNotice, { cliNotice, type CliNotice } from './DeprecatedNotice';
 import Composer from './conversation/Composer';
 import InputRequiredNotice from './conversation/InputRequiredNotice';
+import DeliveryErrorNote from './DeliveryErrorNote';
+import { deliveryMark, deliveryTitle } from '../lib/rowMark';
 import ExchangeView, { PendingExchange } from './conversation/Exchange';
 import { useDraft } from './conversation/useDraft';
 import { writePaneMode } from '../lib/paneMode';
@@ -139,7 +141,7 @@ const Caret = () => (
 export function Card({ s, color, deprecated, group, pending, isMobile, onOpen, onClose, onSeen }: {
   s: MetaSession;
   color?: string;
-  deprecated?: string | null; // the CLI's deprecation note, when it has one
+  deprecated?: CliNotice | null; // the CLI's deprecation or removal notice, when it has one
   // The group this agent belongs to, when the feed is not already drawing one
   // around it (a sorted feed is flat). Same `[Group] name` a pane header uses.
   group?: string | null;
@@ -344,10 +346,10 @@ export function Card({ s, color, deprecated, group, pending, isMobile, onOpen, o
   return (
     <div className={`ov-card${windowed ? '' : ' ov-compact'}`}>
       <div className="ov-id" onClick={() => onOpen(s.id)} title="Open pane">
-        <StateLogo cli={s.cli} state={s.state} size={12} tint={color} title={stateTitle(s)} />
+        <StateLogo cli={s.cli} state={deliveryMark(s)} size={12} tint={color} title={deliveryTitle(s) || stateTitle(s)} />
         {group && <span className="ov-gtag mono">[{group}]</span>}
         <span className="ov-name mono">{s.name}</span>
-        <DeprecatedNotice note={deprecated} />
+        <DeprecatedNotice note={deprecated?.note} label={deprecated?.label} />
         {ago && <span className="ov-ago">· {ago}</span>}
         <span className="spacer" />
         <span className="ov-go">open ↗</span>
@@ -432,6 +434,7 @@ export function Card({ s, color, deprecated, group, pending, isMobile, onOpen, o
         )}
       </div>
 
+      <DeliveryErrorNote session={s} />
       {s.inputRequired && (
         <InputRequiredNotice
           input={s.inputRequired}
@@ -532,7 +535,7 @@ function useHeadFits(hasGroup: boolean) {
 }
 
 /** Compact tile: status + prompt + state; click opens the conversation window. */
-export function Tile({ s, color, deprecated, group, dim, pending, onOpen }: { s: MetaSession; color?: string; deprecated?: string | null; group?: string | null; dim?: boolean; pending?: boolean; onOpen: () => void }) {
+export function Tile({ s, color, deprecated, group, dim, pending, onOpen }: { s: MetaSession; color?: string; deprecated?: CliNotice | null; group?: string | null; dim?: boolean; pending?: boolean; onOpen: () => void }) {
   const d = s.digest;
   const running = atWork(s);   // same definition as the card and the pinned block
   const last = Math.max(d?.lastAssistantTs || 0, d?.lastPromptTs || 0) || Date.parse(s.createdAt) || 0;
@@ -554,10 +557,10 @@ export function Tile({ s, color, deprecated, group, dim, pending, onOpen }: { s:
           browser whether anything in the row had to truncate, and drops it if
           so. Either the group is fully legible or it is not there. */}
       <div className="ovt-head" ref={groupFits.head}>
-        <StateLogo cli={s.cli} state={s.state} size={12} tint={color} title={stateTitle(s)} />
+        <StateLogo cli={s.cli} state={deliveryMark(s)} size={12} tint={color} title={deliveryTitle(s) || stateTitle(s)} />
         {group && groupFits.show && <span className="ovt-gtag mono" ref={groupFits.probe}>{group}</span>}
         <span className="ovt-name mono">{s.name}</span>
-        <DeprecatedNotice note={deprecated} />
+        <DeprecatedNotice note={deprecated?.note} label={deprecated?.label} />
         <span className="ovt-ago">{pending ? '' : fmtAgo(last)}</span>
       </div>
       {pending ? (
@@ -650,7 +653,7 @@ export default function Overview({ clis, tree, chip, sort, query, view, archived
   }, [openId]);
 
   const colorOf = useMemo(() => Object.fromEntries(clis.map((c) => [c.id, c.color])), [clis]);
-  const deprecatedOf = (cli: string) => deprecationNote(clis.find((c) => c.id === cli));
+  const deprecatedOf = (cli: string) => cliNotice(cli, clis);
   const sessById = useMemo(() => Object.fromEntries(tree.sessions.map((s) => [s.id, s])), [tree.sessions]);
   const groupById = useMemo(() => Object.fromEntries(tree.groups.map((g) => [g.id, g])), [tree.groups]);
   const dataFor = (s: Session): MetaSession => meta[s.id] ?? { ...s, digest: null };

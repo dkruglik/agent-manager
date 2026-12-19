@@ -16,7 +16,8 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { createRequestPolicy, requestAdmission, terminalUpgrade, REQUEST_HEADERS } from './request-admission.js';
+import { createRequestPolicy, requestAdmission, terminalUpgrade, REQUEST_HEADERS, admissionFailure } from './request-admission.js';
+import { boardsConfig, createBoards } from './boards.js';
 import { frameAncestors, frameAncestorOrigins } from './framing.js';
 import {
   PORT, BIND_HOST, INTERNAL_HOST, PUBLIC_DIR, DATA_DIR, MESSENGERS, WORKSPACES_DIR, SKILLS_DIR, STATE_DIR,
@@ -25,7 +26,7 @@ import {
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
 import { startModelCatalog, launchOptions, refreshModelLists, checkLaunchChoice } from './model-catalog.js';
-import { createSkillsService, skillTargetDirs } from './skills.js';
+import { createSkillsService, skillTargetDirs, retiredSkillTargetDirs } from './skills.js';
 import { deployUpstreamTree, deployedFrom, exclusively, isBehind, upstreamShaFromMessage } from './update-deploy.js';
 import { readBuildInfo } from './build-info.js';
 import { cursorTranscriptWithMarker } from './cursor-conversation.js';
@@ -43,7 +44,8 @@ import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
   attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
-  waitForInputReady, promptReady, hasPromptDetector, runIdOf, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
+  waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
+  promptReady, hasPromptDetector, runIdOf, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession,
 } from './runner.js';
@@ -54,14 +56,14 @@ import { vibeTranscriptPath, vibeTranscriptWithMarker } from './vibe-conversatio
 // frontend's framing is unchanged.
 const TERM_CTRL = '\x00\x00AM:';
 import { buildUsage } from './usage.js';
-import { buildTraces, traceDigests, digestFor, traceLocation, readTrace, readTraceBundle, readTraceByPath, searchTrace, traceHarnessOf, subagentRoster, readSubagentTrace } from './traces.js';
+import { buildTraces, traceDigests, digestFor, traceLocation, readTrace, readTraceBundle, readTraceByPath, searchTrace, traceHarnessOf, subagentRoster, readSubagentTrace,
+  traceImage, traceImageBundle, traceImageByPath, subagentTraceImage, withImageUrls } from './traces.js';
 import { initPush, publicKey, deviceCount, addSubscription, removeSubscription, sendToAll } from './push.js';
 import { startVisibilityWatch, isLocked, lockState, visibility, onVisibilityChange, lockError } from './visibility.js';
 import { kindOfFile, listDirectory, mimeOf, readTextHead, TEXT_MAX } from './preview.js';
 import { startWatchdog, startStallProfiler } from './watchdog.js';
 import { shareSession, shareNamespace, findTrace, shareAccess, grantAccess, revokeAccess,
          importBundle, listBundles, SHAREABLE_CLIS, cursorTranscriptPath } from './share.js';
-import * as backup from './backup.js';
 import { checkpointHealth } from './checkpoint-health.js';
 import { diskHealth, startDiskHealthMonitor } from './disk-health.js';
 import {
@@ -120,12 +122,8 @@ readMarks.init();
 // discovery must refuse to guess. Both installers are non-fatal; the existing
 // fallback remains available if either cannot be installed.
 installClaudeRepinHook();
-// The two first-run answers that belong to the whole Space rather than to one
-// session: Claude's folder trust, which it inherits from the workspaces root
-// down to every session under it, and the bypass-mode warning whose default
-// button is "No, exit" (so a blind Enter on it kills the session). Both run
-// before anything is spawned, and neither writes if the answer is already
-// there. See first-run.js.
+// Repair Claude's restored workspace trust and answer its bypass-mode warning
+// before any sessions start. The runner checks the exact folder on each launch.
 trustWorkspacesRoot();
 ensureClaudeDialogDefaults();
 // OpenCode's global plugin reports the root session chosen by /new (/clear),
@@ -146,10 +144,12 @@ for (const s of store.list()) {
 
 // Empty dirs don't reliably persist on the bucket (object storage) across
 // restarts, so re-create every recorded workspace path on the mount so the
-// Files agent always sees them.
+// Files agent always sees them. Archived sessions are skipped: their folders
+// may have been moved away or removed on purpose, and recreating them would
+// leave empty placeholders behind in the workspace.
 function ensureWorkspaceFolders() {
   for (const s of store.list()) {
-    if (s.path) { try { fs.mkdirSync(workspacePath(s.path), { recursive: true }); } catch {} }
+    if (s.path && !s.archivedAt) { try { fs.mkdirSync(workspacePath(s.path), { recursive: true }); } catch {} }
   }
   for (const g of groups.list()) {
     if (g.path) { try { fs.mkdirSync(workspacePath(g.path), { recursive: true }); } catch {} }
@@ -158,7 +158,7 @@ function ensureWorkspaceFolders() {
 ensureWorkspaceFolders();
 // environment.md is derived from the Space configuration (generateEnvSkill), so it
 // is read-only in the editor and API and the newest generation always wins.
-const skills = createSkillsService({ sourceRoot: SKILLS_DIR, stateRoot: path.join(STATE_DIR, 'skills'), targetRoots: skillTargetDirs(), generated: ['environment.md'] });
+const skills = createSkillsService({ sourceRoot: SKILLS_DIR, stateRoot: path.join(STATE_DIR, 'skills'), targetRoots: skillTargetDirs(), retiredRoots: retiredSkillTargetDirs(), generated: ['environment.md'] });
 const reportSkills = (result) => {
   if (!result.ok) {
     const failures = (result.results || [result]).filter((r) => !r.ok)
@@ -265,7 +265,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     if (shutdownStarted) return;
     shutdownStarted = true;
     try { await Promise.race([stopMessengers(), new Promise((r) => setTimeout(r, 2000).unref())]); } catch {}
-    try { await stopAll(); } catch {}
+    try { await Promise.all([stopAll(), boards.stop()]); } catch {}
     process.exit(0);
   });
 }
@@ -276,6 +276,19 @@ process.on('uncaughtException', (e) => console.error('[uncaughtException]', e));
 const app = express();
 // Framing policy first: every response, refusals and errors included, says who may embed the app.
 app.use(frameAncestors(FRAME_ANCESTORS));
+// The personal msgboard, proxied before admission: see boards.js for why the
+// X-AM-Request marker is the one check skipped there.
+const boards = createBoards(boardsConfig(process.env, { dataDir: DATA_DIR, stateDir: STATE_DIR }), {
+  getSession: (id) => store.get(id),
+  promptable: (s) => promptable(s),
+  sessionState: (s) => deriveState(s, agentInfo().get(s.id)),
+  deliver: (...args) => deliver(...args),
+  isRemote: (s) => isRemote(s.cli),
+  isLocked: () => isLocked(),
+  admissionFailure, policy: requestPolicy,
+  admitClient: (revoke) => admitClient(revoke),
+});
+app.use('/board', (req, res) => boards.proxy(req, res));
 // Admission precedes body parsing, upload streaming and operations capture.
 app.use(requestAdmission(requestPolicy));
 const api = apiRoutes(app, createValidator({ cliExists: cliById, sessionExists: store.get, groupExists: groups.get }));
@@ -691,6 +704,7 @@ configureCliUpdate({
     const s = store.get(id);
     if (!s) throw new Error('the session no longer exists');
     await restartSession(s);
+    clearDeliveryError(s.id);
   },
 });
 
@@ -726,7 +740,9 @@ api.post('/api/clis/update', (req, res) => {
   res.json(cliUpdateView());
 });
 
-api.get('/api/usage', async (req, res) => res.json(await buildUsage(req.query.debug === '1', req.query.provider || null)));
+api.get('/api/usage', async (req, res) => res.json(await buildUsage(
+  req.query.debug === '1', req.query.provider || null, req.query.days === '30' ? 30 : 7,
+)));
 
 // Newest first. The JSONL source lives under DATA_DIR; this bounded API is the
 // stable way for the operator or an agent to reconstruct manager operations.
@@ -891,7 +907,62 @@ const operatorName = () => process.env.SPACE_AUTHOR_NAME || process.env.AM_USER 
  * agent-to-agent API) go through here, which is what makes remote agents
  * reachable from everywhere the local ones are without duplicating either path.
  */
-async function deliver(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, onCommitted = null } = {}) {
+async function deliver(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, outcome = null, onCommitted = null } = {}) {
+  // The same prompt again while it is still being delivered — or, under the
+  // same explicit requestId, just after it landed — is answered from that
+  // delivery instead of being typed twice (deliveryKey). The case: a woken session can take 30 s + the 96 s
+  // cool-off + 10 s, longer than an agent's Bash tool waits for its curl; the
+  // curl is killed, the server delivers anyway, and the agent's retry would
+  // otherwise arrive as a second copy.
+  const key = deliveryKey(session, text, attachments, agentSourceId, requestId);
+  if (key) {
+    const now = Date.now();
+    for (const [k, v] of recentDeliveries) if (v.deliveredAt && now - v.deliveredAt > PROMPT_DEDUPE_MS) recentDeliveries.delete(k);
+    const seen = recentDeliveries.get(key);
+    if (seen) {
+      const state = seen.deliveredAt ? 'delivered' : 'pending';
+      console.warn(`[input] ${session.id}: duplicate prompt from ${from || 'the operator'} (${state}); not typed again`);
+      if (outcome) outcome.duplicate = state;
+      return seen.promise;
+    }
+    const entry = { deliveredAt: 0, promise: null };
+    entry.promise = deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted });
+    recentDeliveries.set(key, entry);
+    // Landed: remembered only under the caller's own requestId. Without one,
+    // the same text again is a new prompt ("yes", "continue", a reminder).
+    // Failed: forgotten, so a retry goes through.
+    const forget = () => { if (recentDeliveries.get(key) === entry) recentDeliveries.delete(key); };
+    entry.promise.then(() => { if (requestId) entry.deliveredAt = Date.now(); else forget(); }, forget);
+    return entry.promise;
+  }
+  return deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted });
+}
+
+// How long a delivered prompt is remembered for deduplication (deliver()).
+// (explicit requestId only; a sender + text key lasts only while pending).
+const PROMPT_DEDUPE_MS = Number(process.env.AM_PROMPT_DEDUPE_MS || 180000);
+const recentDeliveries = new Map();   // key -> { promise, deliveredAt (0 while pending) }
+/**
+ * What makes two deliveries the same one: the caller's own `requestId` (JSON
+ * body or X-AM-Message-Id) when it sends one — remembered while pending and for
+ * PROMPT_DEDUPE_MS after it landed. Else, for an agent caller only, sender +
+ * exact text (+ attachments), and only WHILE THE FIRST IS STILL PENDING: that is
+ * the killed-curl retry overlapping its own delivery. Once it has landed, the
+ * same text again is a deliberate new prompt and is typed. The operator's reply
+ * box gets no key. A failed delivery is forgotten at once, so a retry after a
+ * failure goes through. Shared Codex sessions keep their own requestId
+ * contract (codexInput).
+ */
+function deliveryKey(session, text, attachments, agentSourceId, requestId) {
+  if (sessionRuntime.shared(session)) return null;
+  if (requestId) return `${session.id}\0id\0${requestId}`;
+  if (!agentSourceId) return null;
+  const hash = crypto.createHash('sha256').update(String(text)).update('\0')
+    .update(attachments.map((a) => a.id).join(',')).digest('hex');
+  return `${session.id}\0${agentSourceId}\0${hash}`;
+}
+
+async function deliverOnce(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, onCommitted = null } = {}) {
   // The privacy lock cancels admitted-but-uncommitted work: every effect below
   // is preceded by this check, so a prompt that was still waiting for its agent
   // to become ready is dropped when the lock lands — not typed a moment later
@@ -901,10 +972,53 @@ async function deliver(session, { text, attachments = [] }, from, { signal = nul
   const scope = lockScope();
   const cancelled = () => { if (scope.signal.aborted || signal?.aborted) throw lockedError(); };
   try {
-    return await deliverInner(session, { text, attachments }, from, { cancelled, signal: scope.signal, agentSourceId, requestId, runId, onCommitted });
+    const result = await deliverInner(session, { text, attachments }, from, { cancelled, signal: scope.signal, agentSourceId, requestId, runId, onCommitted });
+    clearDeliveryError(session.id);
+    return result;
+  } catch (e) {
+    if (DELIVERY_FAILURES[e?.code]) markDeliveryFailed(session.id, from, e);
+    throw e;
   } finally {
     scope.release();
   }
+}
+
+/**
+ * A delivery that finally failed — after every retry — marks its session red
+ * (`deliveryError`, stored on the session so /api/sessions, /api/tree and
+ * /api/agents all carry it): a prompt nobody sees fail is a prompt nobody
+ * resends. Cleared by the next prompt delivered to it, by the operator typing
+ * in its pane, by stopping or archiving it, or by dismissing it
+ * (POST /api/sessions/:id/delivery-error/dismiss). Only failures that leave the
+ * prompt undelivered count; a refusal (input-line-busy) answers its caller at
+ * once and changes nothing on the session.
+ */
+const DELIVERY_FAILURES = {
+  'input-not-confirmed': 'the text may be on its input line, unsent',
+  'input-not-submitted': 'the text is on its input line, unsent',
+  'input-not-ready': 'nothing was typed',
+};
+// The same codes after the text was already typed (error.data.typed): a
+// restart during the re-check, or an OpenCode echo that never came.
+const TYPED_FAILURE = 'the text was typed but never confirmed; check its input line';
+function markDeliveryFailed(id, from, error) {
+  if (!store.get(id)) return;
+  const retries = Number.isInteger(error?.data?.retries) ? error.data.retries : 0;
+  const sender = from || 'the operator';
+  const deliveryError = {
+    code: error.code,
+    from: sender,
+    at: new Date().toISOString(),
+    retries,
+    typed: !!error?.data?.typed || error.code !== 'input-not-ready',
+    summary: `Prompt from ${sender} not delivered (${error.code}${retries ? `, ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''}): ${error?.data?.typed ? TYPED_FAILURE : DELIVERY_FAILURES[error.code]}`,
+    message: String(error.message || ''),
+  };
+  console.warn(`[input] ${id}: delivery failed — ${deliveryError.summary}`);
+  store.update(id, { deliveryError });
+}
+function clearDeliveryError(id) {
+  if (store.get(id)?.deliveryError) store.update(id, { deliveryError: undefined });
 }
 
 // `runId` pins the delivery to one launch of the pane (boot revival's
@@ -924,7 +1038,10 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
     // Delivery does NOT un-pause: a disconnected agent isn't listening, so the
     // message waits in the folder and lands on its next poll — the same
     // at-least-once guarantee a reconnect after a dropped socket gets.
-    remote.append(name, { role: 'user', from: from || operatorName(), text });
+    const msg = remote.append(name, { role: 'user', from: from || operatorName(), text });
+    // A board message: remember which thread this prompt (by seq) came from, so the
+    // agent can answer it explicitly (replyToSeq on its POST).
+    if (requestId) boards.remoteDelivered(session.id, requestId, msg.seq);
     return false;
   }
   const prompt = formatAttachmentDelivery(session.cli, text, attachments);
@@ -947,12 +1064,35 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
   const started = runId ? false : ensureRunning(session);
   if (started) {
     // Stop waiting the moment the lock lands rather than at readiness.
-    const ready = await Promise.race([
-      waitForInputReady(session.id),
-      new Promise((resolve) => { if (signal.aborted) resolve(false); else signal.addEventListener('abort', () => resolve(false), { once: true }); }),
-    ]);
-    cancelled();
-    if (!ready) throw new ApiError(409, 'input-not-ready', 'session did not become ready for input within 30 seconds — prompt was not sent');
+    const aborted = new Promise((resolve) => { if (signal.aborted) resolve(false); else signal.addEventListener('abort', () => resolve(false), { once: true }); });
+    // Pending from the first wait on: another prompt meanwhile is refused
+    // (input-line-busy) rather than typed into a pane that is not ready.
+    beginDeliveryRetry(session.id, 'waiting for it to become ready for input');
+    let ready = false;
+    // Nothing has been typed yet, so the whole delivery can simply be retried
+    // (input-not-ready): wait for readiness again, up to each cool-off entry
+    // longer — a resume on a busy box can take well over the first window —
+    // then type and confirm as usual.
+    const schedule = PROMPT_RETRY_SCHEDULE_MS;
+    const t0 = Date.now();
+    try {
+      ready = await Promise.race([waitForInputReady(session.id), aborted]);
+      cancelled();
+      for (let n = 0; !ready && n < schedule.length; n++) {
+        const tag = `retry ${n + 1}/${schedule.length}`;
+        beginDeliveryRetry(session.id, `waiting for it to become ready for input, ${tag}`);
+        console.warn(`[input] ${session.id}: not ready for input; ${tag}, waiting up to ${schedule[n]} ms more`);
+        ready = await Promise.race([waitForInputReady(session.id, schedule[n]), aborted]);
+        cancelled();
+        console.warn(`[input] ${session.id}: ${tag}: ${ready ? `ready after ${Date.now() - t0} ms more; delivering` : 'still not ready'}`);
+      }
+    } finally {
+      endDeliveryRetry(session.id);
+    }
+    if (!ready) {
+      const secs = Math.round((INPUT_READY_TIMEOUT_MS + schedule.reduce((a, b) => a + b, 0)) / 1000);
+      throw new ApiError(409, 'input-not-ready', `session did not become ready for input within ${secs} seconds (${schedule.length} retries) — prompt was not sent`, { retries: schedule.length });
+    }
   }
   for (const command of prelude) {
     cancelled();
@@ -984,6 +1124,9 @@ api.post('/api/sessions/:id/input', async (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
   if (PASSIVE_CLIS.includes(s.cli)) return res.status(400).json({ error: `${s.cli} pane takes no input` });
+  if (!cliById(s.cli)) {
+    throw new ApiError(409, 'cli-unavailable', `CLI '${s.cli}' is no longer supported on this Space. Inspect its workspace files or archive/delete this session.`);
+  }
   const text = typeof (req.body || {}).text === 'string' ? req.body.text.trim() : '';
   const attachmentIds = (req.body || {}).attachmentIds ?? [];
   if (!text && (!Array.isArray(attachmentIds) || attachmentIds.length === 0)) return res.status(400).json({ error: 'empty' });
@@ -995,9 +1138,11 @@ api.post('/api/sessions/:id/input', async (req, res) => {
       const result = await sessionRuntime.send(s, {text: prompt, attachments, requestId: req.body.requestId}, {signal: res.locals.lockSignal});
       touchInput(s.id); return res.json(result);
     }
-    const started = await deliver(s, { text, attachments }, undefined, { signal: res.locals.lockSignal });
+    const outcome = {};
+    const started = await deliver(s, { text, attachments }, undefined,
+      { signal: res.locals.lockSignal, requestId: req.body?.requestId ?? req.headers['x-am-message-id'], outcome });
     touchInput(s.id);
-    res.json({ ok: true, started });
+    res.json({ ok: true, started, ...(outcome.duplicate ? { duplicate: outcome.duplicate } : {}) });
   } catch (e) {
     throw e;
   }
@@ -1125,7 +1270,7 @@ api.get('/api/sessions/:id/attachments/:attachmentId/raw', (req, res, next) => {
 // them: nobody may prompt or stop ITSELF (an instant self-loop), and shell and
 // the passive panes take no prompts.
 const isAgentCli = (cli) => cli !== 'shell' && !PASSIVE_CLIS.includes(cli);
-const promptable = (s) => isAgentCli(s.cli);
+const promptable = (s) => isAgentCli(s.cli) && !!cliById(s.cli);
 const clamp = (n, lo, hi, dflt) => (Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : dflt);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -1189,6 +1334,8 @@ function agentRow(s, act, d, selfId, mates) {
     recentFiles: d ? d.sinceFiles : [],
     createdAt: s.createdAt,
     archivedAt: s.archivedAt || null,
+    // A prompt to it that finally failed: re-deliver once it is dealt with.
+    deliveryError: s.deliveryError || null,
     ...conversationActivity(d),
   };
 }
@@ -1208,7 +1355,9 @@ async function agentEvidence(session, bulk) {
 }
 
 api.get('/api/agents', async (req, res) => {
-  const options = agentListOptions(req.query, {cliExists:cliById});
+  const options = agentListOptions(req.query, {
+    cliExists: (cli) => !!cliById(cli) || store.list().some((s) => s.cli === cli),
+  });
   const info = agentInfo();
   const digests = await traceDigests({fresh:true});
   const selfId = String(req.query.from || req.query.self || '').trim() || null;
@@ -1278,6 +1427,8 @@ api.post('/api/agents/:id/input-line', async (req, res) => {
 
 // A peer's screen (plus scrollback) — watch progress without spending a turn on
 // either side. This is the cheap way to answer "how far has it got?".
+boards.routes(api);
+
 api.get('/api/agents/:id/tail', async (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
@@ -1309,11 +1460,45 @@ api.get('/api/agents/:id/subagents', async (req, res) => {
   }
 });
 
+// One image a conversation response referred to by `ref` instead of carrying
+// it (server/src/trace-images.js). The bytes are what the trace holds, so they
+// are served the way the Files pane serves workspace files: the real type,
+// never sniffed, and a CSP sandbox so an SVG opened directly in a tab is an
+// inert document in an opaque origin. The ref names the bytes (offset + hash),
+// so the same URL can never mean different bytes and the browser may keep it.
+async function sendTraceImage(res, find) {
+  try {
+    const { body, type } = await find();
+    res.set({
+      'Content-Type': type,
+      'Content-Length': String(body.length),
+      'Content-Disposition': 'inline',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': 'sandbox',
+      'Cache-Control': 'private, max-age=31536000, immutable',
+    });
+    res.end(body);
+  } catch (e) {
+    if (e && e.code === 'not-an-image') return res.status(415).json({ error: e.message, code: e.code });
+    if (['no-image', 'no-trace', 'unsupported-harness'].includes(e && e.code)) {
+      return res.status(404).json({ error: e.message, code: e.code === 'no-image' ? 'no-image' : e.code });
+    }
+    throw e;
+  }
+}
+
+api.get('/api/agents/:id/subagents/:agentId/image/:ref', async (req, res) => {
+  const s = store.get(req.params.id);
+  if (!s) return res.status(404).json({ error: 'not found' });
+  return sendTraceImage(res, () => subagentTraceImage(s, req.params.agentId, req.params.ref));
+});
+
 api.get('/api/agents/:id/subagents/:agentId', async (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
   try {
-    res.json(await readSubagentTrace(s, req.params.agentId, traceOpts(req.query)));
+    res.json(withImageUrls(await readSubagentTrace(s, req.params.agentId, traceOpts(req.query)),
+      `/api/agents/${encodeURIComponent(s.id)}/subagents/${encodeURIComponent(req.params.agentId)}/image/`));
   } catch (e) {
     if (['no-trace', 'unsupported-harness', 'trace-not-user-conversation'].includes(e && e.code)) {
       return res.status(404).json({ error: e.message, code: e.code });
@@ -1392,6 +1577,9 @@ api.post('/api/agents/:id/prompt', promptBody, async (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
   if (s.id === from.session.id) return res.status(400).json({ error: 'cannot prompt yourself' });
+  if (!cliById(s.cli)) {
+    throw new ApiError(409, 'cli-unavailable', `CLI '${s.cli}' is no longer supported on this Space. Inspect its workspace files or archive/delete this session.`);
+  }
   if (!promptable(s)) return res.status(400).json({ error: `${s.cli} panes take no prompts` });
   const text = bodyText(req, 'text');
   if (!text) return res.status(400).json({ error: 'empty prompt — send it as the request body' });
@@ -1417,9 +1605,13 @@ api.post('/api/agents/:id/prompt', promptBody, async (req, res) => {
       const sent = await outbox.send(from.session.id, s.id, { requestId, text, parentCli: from.session.cli, targetCli: s.cli, signal: res.locals.lockSignal });
       return res.json({ ok: true, id: s.id, name: s.name, completionSubscribed: false, started: sent.started, delivery: sent.delivery });
     }
+    const outcome = {};
     const delivered = await deliver(s, {text: shared ? text : `[message from ${from.session.name}:] ${text}`}, from.session.name,
-      {signal:res.locals.lockSignal, agentSourceId:from.session.id, requestId});
-    res.json({ok:true, id:s.id, name:s.name, completionSubscribed:false, ...(shared ? {...delivered, started:false} : {started:delivered})});
+      {signal:res.locals.lockSignal, agentSourceId:from.session.id, requestId, outcome});
+    // `duplicate`: this prompt was already pending or delivered (deliver's
+    // deduplication); it was not typed again.
+    res.json({ok:true, id:s.id, name:s.name, completionSubscribed:false, ...(shared ? {...delivered, started:false} : {started:delivered}),
+      ...(outcome.duplicate ? {duplicate:outcome.duplicate} : {})});
   } catch (e) {
     throw e;
   }
@@ -1664,8 +1856,18 @@ api.post('/api/remote/:name/messages', promptBody, (req, res) => {
   if (!text) return res.status(400).json({ error: 'empty message — send the markdown as the request body' });
   if (remote.rateLimited(name)) return res.status(429).json({ error: 'too many messages — slow down to under 60/min' });
   remote.noteSeen(name);
-  const msg = remote.append(name, { role: 'agent', from: name, text: text.slice(0, remote.MAX_TEXT) });
-  res.json({ ok: true, seq: msg.seq, truncated: text.length > remote.MAX_TEXT });
+  const record = (board) => {
+    const msg = remote.append(name, { role: 'agent', from: name, text: text.slice(0, remote.MAX_TEXT) });
+    res.json({ ok: true, seq: msg.seq, truncated: text.length > remote.MAX_TEXT, ...(board ? { board } : {}) });
+  };
+  // An explicit answer to a board prompt: posted to the thread AM recorded for that
+  // prompt, and only then kept in the log. Plain messages stay private.
+  const rawSeq = req.query.replyToSeq ?? (req.is('application/json') ? req.body?.replyToSeq : undefined);
+  if (rawSeq === undefined) return record(null);
+  const seq = Number(rawSeq);
+  if (!Number.isSafeInteger(seq) || seq < 1) return res.status(400).json({ error: 'replyToSeq must be the seq of a message you received' });
+  boards.replyRemote(s.id, seq, text).then(record, (e) =>
+    res.status(e.statusCode || 500).json({ error: e.message, code: e.code, board: { posted: false } }));
 });
 
 // The thing the operator copies. Contains no secret — just a URL and a name.
@@ -1718,7 +1920,7 @@ const BUILD_ENV_KEYS = (() => {
 const NON_SECRET = new Set([
   'HOME', 'AM_DURABLE_HOME', 'AM_LIVE_HOME',
   'CLAUDE_CONFIG_DIR', 'CLAUDE_DURABLE', 'CODEX_HOME', 'CODEX_DURABLE',
-  'GEMINI_CLI_HOME', 'GEMINI_LIVE', 'GEMINI_DURABLE',
+  'PI_CODING_AGENT_DIR', 'PI_AGENT_DIR', 'PI_DURABLE', 'PI_TELEMETRY', 'PI_SKIP_VERSION_CHECK',
   'OPENCLAW_STATE_DIR', 'OPENCLAW_HOME', 'OPENCLAW_DURABLE',
   'OPENCODE_LIVE', 'OPENCODE_DURABLE', 'HERMES_LIVE', 'HERMES_DURABLE',
   'FX_LIVE', 'FX_DURABLE', 'ANTIGRAVITY_LIVE', 'ANTIGRAVITY_DURABLE',
@@ -1817,10 +2019,6 @@ api.get('/api/info', (_req, res) => res.json({
   // True when the Space is private but we couldn't verify its bucket is private
   // (no usable HF_TOKEN to discover the bucket). Non-blocking; the UI shows a warning.
   bucketUnverified: !isLocked() && !!lockState().bucketUnverified,
-  // Backup health, or null when there is nothing wrong. Read from state, never
-  // the Hub: every open tab polls this route every 15s. Withheld while locked
-  // for the same reason as `secrets` — it names the operator's repos.
-  backup: isLocked() ? null : backup.backupHealth(loadAmConfig()),
   // Agent-state checkpoints (scripts/agent-state.sh): null while every harness
   // is being saved, otherwise the adapters that are not and why. Read from
   // local status files. Withheld while locked: the reason names file paths.
@@ -2156,17 +2354,6 @@ function normalizeAmConfig(saved) {
       days: [1, 3, 7].includes(saved.revive?.days) ? saved.revive.days : 3,
       continue: saved.revive?.continue !== false,
     },
-    // How often the bucket is copied to private Hub storage. Off by default: it
-    // copies this machine's contents — saved logins included — into another Hub
-    // resource, which is the operator's call to make. docs/bucket-backup.md
-    backup: {
-      every: backup.INTERVALS.includes(saved.backup?.every) ? saved.backup.every : 'never',
-      dataset: (saved.backup?.dataset || '').trim(),
-      // Folder names to keep out of the history — the slow, regenerable kind.
-      // Prepopulated on a config that has never set one, so a fresh install is
-      // quick by default; an emptied list stays empty. backup.js explains both.
-      exclude: backup.excludeFromConfig(saved.backup?.exclude),
-    },
     // Rules for every agent of a CLI, per CLI (agent-permissions.js). Claude
     // reads them on each launch; Cursor has them written to its own file.
     agentPermissions: normalizeAgentPermissions(saved.agentPermissions),
@@ -2233,14 +2420,6 @@ api.put('/api/config', async (req, res) => {
       days: [1, 3, 7].includes(b.revive?.days) ? b.revive.days : 3,
       continue: !!(b.revive?.continue ?? true),
     },
-    backup: {
-      every: backup.INTERVALS.includes(b.backup?.every) ? b.backup.every : 'never',
-      dataset: typeof b.backup?.dataset === 'string' ? b.backup.dataset.trim() : '',
-      // Normalized here, not trusted: these end up in a Job's argument list.
-      // Same undefined-vs-empty rule as the read path: a body that omits the key
-      // never asked and takes the default, `[]` is an emptied list and persists.
-      exclude: backup.excludeFromConfig(b.backup?.exclude),
-    },
     // Whole-resource like everything else here: an omitted list is an empty one.
     agentPermissions: normalizeAgentPermissions(b.agentPermissions),
   };
@@ -2281,14 +2460,6 @@ api.put('/api/config', async (req, res) => {
 // sending the settings again — resubmitting a committed write to learn the fate
 // of the work it triggered is not a status check.
 api.get('/api/settings/derived', (_req, res) => res.json(envSkillReport()));
-
-// ---------- bucket backup: status + run-now (docs/bucket-backup.md) ----------
-api.get('/api/backup/status', async (_req, res) => {
-  res.json(await backup.backupStatus(loadAmConfig()));
-});
-api.post('/api/backup/run', async (_req, res) => {
-  res.json(await backup.runBackupNow(loadAmConfig()));
-});
 
 // The artifacts section teaches agents to publish rich HTML results to a
 // central static Space instead of dumping walls of text in the terminal.
@@ -2485,7 +2656,7 @@ To reconstruct recent manager operations (newest first):
 curl -s -H 'X-AM-Request: 1' "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/operations?limit=100" | jq .operations
 \`\`\`
 
-### Resolve the identity of a shared Codex thread
+### Resolve the identity of a Codex thread
 When \`CODEX_THREAD_ID\` is present, resolve the mapping at call time with
 \`am-context resolve\` (or \`node /path/to/agent-manager/scripts/am-codex-context.mjs resolve\`
 with the administrator-configured local AM origin). Use the returned
@@ -2535,15 +2706,19 @@ tell you what actually happened.
 
 ### Check harness usage and quota
 The same API exposes usage from harness logs on this Space. Claude and Codex
-include their latest 5-hour and weekly quota snapshots. OpenCode, Hermes, and
+include their latest 5-hour and weekly quota snapshots. OpenCode, pi, Hermes, and
 OpenClaw expose tokens and estimated model cost; they have no single quota
-because sessions may use different providers:
+because sessions may use different providers. Antigravity exposes tokens and
+estimated cost, with no per-model quota recorded in its local logs (when
+\`unpricedModels\` is non-empty, estimated cost is a lower bound):
 
 \`\`\`sh
 curl -s -H 'X-AM-Request: 1' "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/usage?provider=claude" | jq .providers.claude
 curl -s -H 'X-AM-Request: 1' "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/usage?provider=codex" | jq .providers.codex
+curl -s -H 'X-AM-Request: 1' "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/usage?provider=antigravity" | jq .providers.antigravity
 curl -s -H 'X-AM-Request: 1' "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/usage?provider=opencode" | jq .providers.opencode
 curl -s -H 'X-AM-Request: 1' "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/usage?provider=hermes" | jq .providers.hermes
+curl -s -H 'X-AM-Request: 1' "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/usage?provider=pi" | jq .providers.pi
 curl -s -H 'X-AM-Request: 1' "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/usage?provider=openclaw" | jq .providers.openclaw
 \`\`\`
 
@@ -2724,7 +2899,15 @@ work, not the state.
 ### Send an ordinary message
 
 Use the same endpoint with \`{"requestId":"a saved UUID","text":"message"}\`.
-This sends a message without a completion subscription. Shared Codex receivers
+This sends a message without a completion subscription. Delivery to a stopped
+session waits for it to wake and can take about 2.5 minutes: give curl
+\`--max-time 200\` (or a longer Bash timeout). A retry after a timeout is
+safe: the same text from you to the same session while the first is still
+being delivered waits for it and answers \`"duplicate":"pending"\`, and a
+repeat with the same requestId within 3 minutes of delivery answers
+\`"duplicate":"delivered"\`; neither is typed twice. Without a requestId, the
+same text after the first has landed is a new prompt and is typed. A 409 \`input-line-busy\` means
+another prompt to that session is in flight: wait and retry. Shared Codex receivers
 require a request ID; keep it stable on retries. A successful response with
 \`completionSubscribed:false\` is explicit about this distinction. Do not infer
 subscription from \`from\`, successful resolve, or a successful prompt response.
@@ -2857,9 +3040,8 @@ What is different about them:
   objects behind them), and the mount has broken \`git commit\` outright by
   materializing a directory where git expected a hook file.
 - **That disk is not durable.** \`$AM_LOCAL\` dies with the container, without
-  warning. The hourly backup copies the \`/data\` bucket and nothing else, so
-  whatever exists only as a clone or an uncommitted diff there is one restart
-  from gone. (OpenClaw's \`$HOME\` is the single exception, and it is copied out
+  warning. Only the \`/data\` bucket survives a restart, so whatever exists
+  only as a clone or an uncommitted diff there is one restart from gone. (OpenClaw's \`$HOME\` is the single exception, and it is copied out
   by a job written for it alone.)
 - **So push before you stop.** Not once at the end of the task: at the end of
   every turn that produced work worth keeping. Commit it, push it, and let the
@@ -3012,7 +3194,8 @@ api.get('/api/files/:id', (req, res) => {
   fs.mkdirSync(root, { recursive: true });
   const dir = resolveSafe(root, req.query.path);
   if (!dir || !fs.existsSync(dir)) return res.status(400).json({ error: 'bad path' });
-  const entries = listDirectory(dir);
+  // Uncapped: this is the operator's own view (the cap is for file links).
+  const { entries } = listDirectory(dir);
   res.json({ path: path.relative(root, dir), root: path.basename(root), entries });
 });
 
@@ -3323,13 +3506,22 @@ function traceOpts(q) {
   };
 }
 
+api.get('/api/files/:id/trace/image/:ref', async (req, res) => {
+  const s = store.get(req.params.id);
+  if (!s) return res.status(404).json({ error: 'not found' });
+  const f = resolveSafe(folderPathOf(s), req.query.path);
+  if (!f || !fs.existsSync(f) || !fs.statSync(f).isFile()) return res.status(404).json({ error: 'not found' });
+  return sendTraceImage(res, () => traceImageByPath(f, req.params.ref));
+});
+
 api.get('/api/files/:id/trace', async (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
   const f = resolveSafe(folderPathOf(s), req.query.path);
   if (!f || !fs.existsSync(f) || !fs.statSync(f).isFile()) return res.status(404).json({ error: 'not found' });
   try {
-    res.json(await readTraceByPath(f, traceOpts(req.query)));
+    res.json(withImageUrls(await readTraceByPath(f, traceOpts(req.query)),
+      `/api/files/${encodeURIComponent(s.id)}/trace/image/`, `?path=${encodeURIComponent(req.query.path)}`));
   } catch (e) {
     // "not a transcript" is an ordinary answer here, not a failure: the pane
     // falls back to showing the file as text. A codex guardian rollout is the
@@ -3415,14 +3607,18 @@ api.get('/api/folders', (req, res) => {
 
 function sessionsWithState() {
   const info = agentInfo();
+  // One bindings lookup for the whole roster, from memory: this runs on every
+  // poll of every tab, and the file lives on the bucket (#235). The snapshot
+  // is display only; every decision that acts on a binding reads the file.
+  const bindings = codexBindings.snapshot();
   // The roster must render with a damaged bindings file: without this, one bad
   // byte makes /api/tree and /api/sessions 500 and the sidebar never loads.
   let bound = [];
-  try { bound = codexBindings.read(); } catch { bound = []; }
+  try { bound = bindings.read(); } catch { bound = []; }
   const shared = new Set(bound.map((binding) => binding.amSessionId));
   return store.list().map((s) => {
     const state = deriveState(s, info.get(s.id));
-    const runtime = sessionRuntime.presentation(s);
+    const runtime = sessionRuntime.presentation(s, bindings);
     return { ...s, terminalRunning: isRunning(s.id), codexShared: s.cli === 'codex' && (s.codexSharedOnly || shared.has(s.id)), state, running: state !== 'stopped', inputRequired: info.get(s.id)?.inputRequired || null, ...runtime };
   });
 }
@@ -3508,6 +3704,10 @@ function nextName(cli) {
     // or a plain nameless creation could take over a cron's exact-name target.
     const m = normalizeName(s.name).match(re);
     if (m) max = Math.max(max, parseInt(m[1], 10));
+    // A remote agent's slug is fixed at creation and must stay unique even after
+    // its display name is changed, so count those too.
+    const r = s.remote?.name && String(s.remote.name).match(re);
+    if (r) max = Math.max(max, parseInt(r[1], 10));
   }
   return `${base}-${max + 1}`;
 }
@@ -3529,7 +3729,7 @@ api.get('/api/next-name', (req, res) => {
 // Create a session and (optionally) start it on an initial prompt. Shared by
 // the UI's POST /api/sessions and the agent API's spawn — one creation path, so
 // quickstart behaves identically whoever asked. Returns null for a bad path.
-function createSession({ name, cli, groupId, path: reqPath, prompt, model, effort }) {
+function createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal = true }) {
   assertLegacyCodexCreationAllowed(cli);
   assertCreatable(cli);
   // Checked before anything is created: a refused model leaves no session.
@@ -3589,6 +3789,7 @@ function createSession({ name, cli, groupId, path: reqPath, prompt, model, effor
       })();
     }
   }
+  boards.sessionCreated(s, { personal: boardsPersonal });
   return s;
 }
 
@@ -3627,7 +3828,8 @@ api.post('/api/sessions', async (req, res) => {
     const s=await codexCreation.create({requestId:req.body.requestId,name,path:chosen,groupId,prompt},{signal:res.locals.lockSignal});
     await sessionRuntime.refresh(s);return res.status(201).json({...s,codexShared:true,terminalRunning:isRunning(s.id),...sessionRuntime.presentation(s)});
   }
-  const s = createSession({ name, cli, groupId, path: reqPath, prompt, model, effort });
+  // `boards: {personal: false}` keeps this one session off the personal board.
+  const s = createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal: req.body?.boards?.personal !== false });
   if (!s) return res.status(400).json({ error: 'bad path' });
   if (s.error) return res.status(400).json({ error: s.error });
   res.status(201).json({ ...s, running: false, state: 'stopped' });
@@ -3804,7 +4006,7 @@ api.post('/api/sessions/:id/archive', (req, res) => {
   if (!isRemote(s.cli) && !PASSIVE_CLIS.includes(s.cli)) stop(s.id);
   // Archiving a pinned session is allowed and clears the pin: see the pin
   // routes below for why the two cannot both be true.
-  res.json(store.update(s.id, { archivedAt: new Date().toISOString(), pinnedAt: undefined }));
+  res.json(store.update(s.id, { archivedAt: new Date().toISOString(), pinnedAt: undefined, deliveryError: undefined }));
 });
 
 // ---------- pinning ----------
@@ -3871,6 +4073,18 @@ api.post('/api/sessions/:id/stop', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
   stop(s.id);
+  clearDeliveryError(s.id);
+  res.json({ ok: true });
+});
+
+// The operator has seen a failed delivery (deliveryError) and dealt with it.
+// Also lifts the pane's unsent-line mark, so the next send is not refused for
+// a prompt the operator has already sent or cleared by hand.
+api.post('/api/sessions/:id/delivery-error/dismiss', (req, res) => {
+  const s = store.get(req.params.id);
+  if (!s) return res.status(404).json({ error: 'not found' });
+  clearDeliveryError(s.id);
+  clearUnsentLine(s.id);
   res.json({ ok: true });
 });
 
@@ -4057,17 +4271,18 @@ api.get('/api/trace/:id', async (req, res) => {
 
   const source = pane.traceSource || { kind: 'session', ref: pane.id };
   const opts = traceOpts(req.query);
+  const images = `/api/trace/${encodeURIComponent(pane.id)}/image/`;
 
   try {
     if (source.kind === 'bundle') {
       const dir = bundleDir(source.ref);
       if (!dir) return res.status(400).json({ error: 'bad bundle ref' });
-      return res.json(await readTraceBundle(dir, opts));
+      return res.json(withImageUrls(await readTraceBundle(dir, opts), images));
     }
     const target = store.get(source.ref);
     if (!target) return res.status(404).json({ error: 'source session is gone', code: 'no-trace' });
     const page = await readTrace(target, opts);
-    res.json(await sessionRuntime.trace(target, page, {interactive: pane.id === target.id && !opts.summary && !req.query.before}));
+    res.json(withImageUrls(await sessionRuntime.trace(target, page, {interactive: pane.id === target.id && !opts.summary && !req.query.before}), images));
   } catch (e) {
     // These are expected states, not failures: no transcript yet, an
     // unsupported CLI, or a codex guardian rollout. The pane renders the reason.
@@ -4084,6 +4299,22 @@ api.get('/api/trace/:id', async (req, res) => {
 //
 // Bounded per request and continued with `cursor`; the reader asks for this
 // explicitly, so nothing here runs on a keystroke or on mount.
+// An image in this pane's conversation, by the ref the conversation gave. The
+// pane resolves to its source exactly as GET /api/trace/:id does.
+api.get('/api/trace/:id/image/:ref', async (req, res) => {
+  const pane = store.get(req.params.id);
+  if (!pane) return res.status(404).json({ error: 'not found' });
+  const source = pane.traceSource || { kind: 'session', ref: pane.id };
+  if (source.kind === 'bundle') {
+    const dir = bundleDir(source.ref);
+    if (!dir) return res.status(400).json({ error: 'bad bundle ref' });
+    return sendTraceImage(res, () => traceImageBundle(dir, req.params.ref));
+  }
+  const target = store.get(source.ref);
+  if (!target) return res.status(404).json({ error: 'source session is gone', code: 'no-trace' });
+  return sendTraceImage(res, () => traceImage(target, req.params.ref));
+});
+
 api.get('/api/trace/:id/search', async (req, res) => {
   const pane = store.get(req.params.id);
   if (!pane) return res.status(404).json({ error: 'not found' });
@@ -4169,6 +4400,7 @@ api.delete('/api/sessions/:id', async (req, res) => {
   if (isRemote(s.cli) && s.remote?.name) remote.forget(s.remote.name);
   groups.detachSession(s.id);
   order.drop(`s:${s.id}`);
+  boards.sessionRemoved(s.id);
   store.remove(s.id);
   terminalAttachmentInsertions.delete(s.id);
   try { await removeSessionAttachments(s.id); } catch (e) { console.error('[attachments.remove]', e && e.message); }
@@ -4423,6 +4655,7 @@ server.on('error', (e) => {
 // clears); an older frontend that does is simply refused again, cheaply,
 // before any attach.
 const LOCKED_CLOSE_CODE = 4003;
+const REFUSED_CLOSE_CODE = 4004;
 
 wss.on('connection', (ws, req) => {
   ws.on('error', (e) => console.error('[ws error]', e && e.message)); // a client reset must not crash us
@@ -4454,6 +4687,8 @@ wss.on('connection', (ws, req) => {
   const id = url.searchParams.get('session');
   const cols = parseInt(url.searchParams.get('cols') || '80', 10);
   const rows = parseInt(url.searchParams.get('rows') || '24', 10);
+  // ?watch=1: look only (the board's Terminal card). No start, no control, no input.
+  const watchOnly = url.searchParams.get('watch') === '1';
 
   const session = id && store.get(id);
   if (!session) {
@@ -4466,15 +4701,25 @@ wss.on('connection', (ws, req) => {
   // rather than spawning tmux for a session that can never use it.
   if (isRemote(session.cli)) {
     ws.send('\r\n[this pane has no terminal — it talks to an agent elsewhere]\r\n');
-    ws.close();
+    ws.close(REFUSED_CLOSE_CODE, 'remote agent has no local terminal');
+    return;
+  }
+  if (!cliById(session.cli)) {
+    const msg = `CLI '${session.cli}' is no longer supported on this Space. Inspect its workspace files or archive/delete this session.`;
+    ws.send(`\r\n[${msg}]\r\n`);
+    ws.close(REFUSED_CLOSE_CODE, msg.slice(0, 120));
     return;
   }
 
   try {
-    handle = attach(session, cols, rows);
+    handle = attach(session, cols, rows, { watch: watchOnly });
   } catch (e) {
     ws.send(`\r\n[failed to start: ${e.message}]\r\n`);
-    ws.close();
+    if (e instanceof ApiError && e.statusCode >= 400 && e.statusCode < 500) {
+      ws.close(REFUSED_CLOSE_CODE, String(e.message || 'refused').slice(0, 120));
+    } else {
+      ws.close();
+    }
     return;
   }
   if (revoked) { detach(); return; } // the lock landed while attach() ran
@@ -4507,13 +4752,14 @@ wss.on('connection', (ws, req) => {
     if (revoked || !handle) return; // a frame already in flight when the lock landed
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
+    if (watchOnly) return; // a watcher sends nothing that reaches the agent
     if (msg.t === 'i') {
       const terminalReply = runstate.isTerminalReply(msg.d);
       handle.write(msg.d, { terminalReply });
       // Not every frame on this channel is you: the emulator answers the TUI's
       // device-attribute and cursor queries down the same path, instantly on
       // attach. Opening a pane is not sending it something.
-      if (!terminalReply) touchInput(session.id);
+      if (!terminalReply) { touchInput(session.id); clearDeliveryError(session.id); }
     }
     else if (msg.t === 'r') handle.resize(msg.cols, msg.rows);
     else if (msg.t === 'claim') handle.claim();
@@ -4547,10 +4793,6 @@ refreshEnvSkill();
 // (skeletons + stale-while-revalidate), so nothing is lost but the boot risk.
 setTimeout(() => { traceDigests().catch((e) => console.warn('[boot] traceDigests prefetch failed:', e?.message)); }, 4000);
 
-// Bucket backup: ask every few minutes whether one is due, and if so launch a
-// Job to do it on the Hub (docs/bucket-backup.md). Costs nothing when off or
-// when there is no HF_TOKEN — it reads the config and returns.
-backup.startBackupTimer(loadAmConfig);
 startDiskHealthMonitor();
 
 // Off-thread stall detector — must start early so it's watching before the
@@ -4584,6 +4826,7 @@ setTimeout(() => {
 }, 8000);
 
 server.listen(PORT, BIND_HOST, () => {
+  boards.start().catch((e) => console.error('[boards] start failed', e));
   console.log(`Agent Manager ${BIND_HOST}:${PORT}  engine=libghostty${ghosttyReady() ? '' : ' (UNAVAILABLE)'}  data=${DATA_DIR}`);
   console.log('⚠  No authentication: this app trusts whoever can reach it.');
   console.log('   Keep this Space PRIVATE — a public instance gives anyone a shell + your logged-in agents.');

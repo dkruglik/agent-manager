@@ -20,10 +20,19 @@ Distinct sources that collide after case, extension, normalization or truncation
 are rejected before either source or installation bytes change. The global
 session/group `slugify` function is unchanged.
 
+Each installed `SKILL.md` gets a `description:` taken from the source's
+frontmatter `description:` (or, failing that, its first heading or line). Runs
+of whitespace collapse to one space, the value is capped at 1024 characters
+(the Agent Skills spec limit), and it is written as a YAML double-quoted scalar
+with backslashes, quotes and control characters escaped. Installed bytes from an
+earlier release's rendering stay recognized as the manager's own: a save that was
+interrupted before an upgrade completes with the current rendering, and such
+installations can be adopted after the manifest is lost.
+
 Distribution is still enabled only by `SPACE_ID` or `AM_DISTRIBUTE_SKILLS=1`.
 The destinations remain ordinary `HOME/.agents/skills`, Claude's configured
-skills directory, `HOME/.hermes/skills`, and the `.agents/skills` directories
-under configured Gemini and OpenClaw homes. There are no new destinations.
+skills directory, `HOME/.hermes/skills`, and the `.agents/skills` directory
+under the configured OpenClaw home. There are no new destinations.
 The source, state and target roots are canonicalized; configured root aliases
 are supported and duplicate destinations are coalesced. Overlapping ownership
 roots are refused. Managed entries, including dangling symlinks and temporary
@@ -182,7 +191,7 @@ sufficient to finish that same deletion after restart.
 The discovered suites are `server/test/skills.test.mjs`,
 `server/test/skills-api.test.mjs` and `web/test/skills.browser.test.mjs`.
 The API/browser fixture clears inherited credentials, Space settings and harness
-homes, injects five disposable destinations, verifies them before opting into
+homes, injects four disposable destinations, verifies them before opting into
 distribution, and starts no real harnesses. Its fault preload exists only in the
 test fixture and is not used by the application.
 

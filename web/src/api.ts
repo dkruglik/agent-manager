@@ -1,6 +1,6 @@
 import { withDurableIntent } from './lib/durableIntent';
 import {withCreationIntent} from './lib/creationIntent';
-import type { Cli, Group, LaunchChoice, MoveTarget, RemoteInfo, RemoteMessage, Session, SessionState, Tree } from './types';
+import type { BoardInfo, BoardLink, Cli, Group, LaunchChoice, MoveTarget, RemoteInfo, RemoteMessage, Session, SessionState, Tree } from './types';
 import { ApiError, connectionError, decodeJsonText, decodeResponse } from './apiResponse';
 export { ApiError } from './apiResponse';
 import { requestHeaders } from './requestIntent';
@@ -42,8 +42,22 @@ export const setOverviewHidden = (ref: string, hidden: boolean): Promise<{ hidde
 const normalizePath = (path?: string) => (path && path.trim() ? path : '.');
 // Quickstart: create at the workspaces root, boot the CLI, and type the prompt
 // as soon as it's up — all server-side, no waiting in the UI.
-export const quickStart = (cli: string, prompt: string, name = '', path = '.', launch: LaunchChoice = {}): Promise<Session> =>
-  createRequest({ cli, name: name || undefined, path: path || '.', prompt: prompt || undefined, ...launch });
+export const quickStart = (
+  cli: string,
+  prompt: string,
+  name = '',
+  path = '.',
+  launch: LaunchChoice = {},
+  boards?: { personal?: boolean },
+): Promise<Session> =>
+  createRequest({
+    cli,
+    name: name || undefined,
+    path: path || '.',
+    prompt: prompt || undefined,
+    ...(boards ? { boards } : {}),
+    ...launch,
+  });
 
 // The name this cli would get if created now. Used to prefill the create
 // panel; the panel only SENDS a name when the operator edits it, so the server
@@ -51,13 +65,27 @@ export const quickStart = (cli: string, prompt: string, name = '', path = '.', l
 export const nextName = (cli: string): Promise<{ cli: string; name: string }> =>
   fetch(`/api/next-name?cli=${encodeURIComponent(cli)}`).then(json);
 
-const createRequest = (payload: {cli: string; name?: string; groupId?: string; path: string; prompt?: string} & LaunchChoice): Promise<Session> => {
+const createRequest = (payload: {
+  cli: string;
+  name?: string;
+  groupId?: string;
+  path: string;
+  prompt?: string;
+  boards?: { personal?: boolean };
+} & LaunchChoice): Promise<Session> => {
   const send = (requestId?: string) => fetch('/api/sessions', {method:'POST',headers:HEADERS,body:JSON.stringify({...payload,...(requestId?{requestId}:{})})}).then(json);
   return payload.cli==='codex' ? withCreationIntent(payload,send) : send();
 };
 
-export const createSession = (name: string, cli: string, groupId?: string, path?: string, launch: LaunchChoice = {}): Promise<Session> =>
-  createRequest({ name, cli, groupId, path: normalizePath(path), ...launch });
+export const createSession = (
+  name: string,
+  cli: string,
+  groupId?: string,
+  path?: string,
+  launch: LaunchChoice = {},
+  boards?: { personal?: boolean },
+): Promise<Session> =>
+  createRequest({ name, cli, groupId, path: normalizePath(path), ...(boards ? { boards } : {}), ...launch });
 
 export const listFolders = (p = ''): Promise<{ path: string; folders: string[] }> =>
   fetch(`/api/folders?path=${encodeURIComponent(p)}`).then(json);
@@ -65,6 +93,10 @@ export const listFolders = (p = ''): Promise<{ path: string; folders: string[] }
 export const reconnectSession = (id: string, recoveryKey: string) => fetch(`/api/sessions/${encodeURIComponent(id)}/reconnect`, {method:'POST',headers:HEADERS,body:JSON.stringify({recoveryKey})}).then(json);
 export const interruptSession = (id: string, turnId: string): Promise<{ok: boolean; requested: boolean; turnId: string}> =>
   fetch(`/api/sessions/${encodeURIComponent(id)}/interrupt`, {method:'POST',headers:HEADERS,body:JSON.stringify({turnId})}).then(json);
+
+// Lift a failed delivery's red mark (Session.deliveryError) by hand.
+export const dismissDeliveryError = (id: string) =>
+  fetch(`/api/sessions/${encodeURIComponent(id)}/delivery-error/dismiss`, { method: 'POST' }).then(json);
 
 export const stopSession = (id: string) =>
   fetch(`/api/sessions/${id}/stop`, { method: 'POST' }).then(json);
@@ -110,14 +142,6 @@ export const deleteGroup = (id: string) =>
 export const move = (ref: string, to: MoveTarget) =>
   fetch('/api/move', { method: 'POST', headers: HEADERS, body: JSON.stringify({ ref, to }) }).then(json);
 
-// Present only when a backup is unwell; null the rest of the time, so the
-// dashboard shows nothing in the normal case.
-export interface BackupHealth {
-  failing: boolean; stale: boolean; failures: number;
-  at: number | null; jobId: string | null; stage: string | null;
-  message: string | null; reason: string | null;
-  lastSuccessAt: number | null; jobsUrl: string;
-}
 // Agent-state checkpoints that are not getting through; null when all are.
 // See server/src/checkpoint-health.js.
 export interface CheckpointHealth {
@@ -153,7 +177,6 @@ export interface Info {
   canRelaunch?: boolean;
   secrets?: string[];
   bucketUnverified?: boolean;
-  backup?: BackupHealth | null;
   checkpoint?: CheckpointHealth | null;
   disk?: DiskHealth | null;
   welcomeSeen?: boolean;
@@ -290,7 +313,8 @@ export interface AmConfig {
   // After a restart, sessions that were running come back if you prompted them
   // within `days` (or had work still in flight).
   revive: { enabled: boolean; days: 1 | 3 | 7; continue: boolean };
-  backup: { every: BackupEvery; dataset: string; exclude: string[] };
+  // excludeVersion: how many groups of later-shipped defaults `exclude` has been
+  // offered; sent back on save so a removed default stays removed.
   defaultArtifactsSpace?: string;
   /** Revision of the committed bytes. Send it back to replace them. */
   rev?: string | null;
@@ -386,42 +410,6 @@ export const runCron = (id: string): Promise<{ ok: boolean; agentCreated: boolea
 export const deleteCron = (id: string): Promise<{ ok: boolean }> =>
   fetch(`/api/crons/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(jsonOrError);
 
-// ---- bucket backup: a Job on the Hub does the copying (docs/bucket-backup.md) ----
-export type BackupEvery = 'never' | '1h' | '3h' | '24h';
-export interface BackupStatus {
-  every: BackupEvery;
-  source: string | null;
-  staging: string;
-  dataset: string;
-  defaults: { dataset: string; staging: string };
-  hasToken: boolean;
-  canRunNow: boolean;
-  running: boolean;
-  unavailable: string | null;
-  // stage is null when the Hub did not answer — never guessed.
-  last: { at: number; jobId: string | null; stage: string | null } | null;
-  // One static URL lists every run by its `name=` label, so the row never
-  // needs a job id to link to them.
-  jobName: string;
-  jobsUrl: string;
-  // The tokens as stored, and the globs they expand to.
-  exclude: string[];
-  excludeDefaults: string[];
-  excludeIsDefault: boolean;
-  health: BackupHealth | null;
-  failures: number;
-  lastFailure: { at: number; jobId: string; stage: string; message: string | null; reason: string | null } | null;
-  lastSuccessAt: number | null;
-  nextDue: number | null;
-  datasetPrivate: boolean | null;
-  error: string | null;
-}
-export const backupStatus = (): Promise<BackupStatus> => fetch('/api/backup/status').then(json);
-// jsonOrError, not json: the refusals worth showing ("a backup is already
-// running") are in the body, and json() throws them away for a bare status.
-export const runBackup = (): Promise<{ job?: string }> =>
-  fetch('/api/backup/run', { method: 'POST' }).then(jsonOrError);
-
 export interface SecretsData {
   detected: string[];
   notes: Record<string, string>;
@@ -434,12 +422,49 @@ export const saveSecrets = (notes: Record<string, string>, base: string | null):
   settingsWrite('/api/secrets', { notes }, base);
 
 export interface QuotaWindow { usedPercent?: number; resetsAt?: number; windowMinutes?: number; }
+export interface UsageTokenBreakdown {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  cacheCreation1hTokens?: number;
+  reasoningOutputTokens?: number;
+}
+export interface ModelUsageBreakdown extends UsageTokenBreakdown {
+  name: string;
+  costUSD?: number;
+  missingPricing?: boolean;
+}
+export interface PeriodUsageBreakdown extends UsageTokenBreakdown {
+  models: ModelUsageBreakdown[];
+}
+export interface AntigravityQuotaBucket {
+  id: string;
+  name: string;
+  remainingFraction: number;
+  resetsAt?: number;
+}
+export interface AntigravityQuotaGroup { name: string; buckets: AntigravityQuotaBucket[]; }
+export type UsageRange = 7 | 30;
+export interface DailyUsage { date: string; tokens: number; costUSD: number; }
 export interface ProviderUsage {
+  daily?: DailyUsage[];
   tokensToday?: number; costToday?: number; tokensWeek?: number; costWeek?: number; totalCost?: number;
-  quota?: { fiveHour?: QuotaWindow; weekly?: QuotaWindow; opus?: QuotaWindow; updatedAt?: number; source?: 'live' | 'snapshot' } | null;
+  breakdownToday?: PeriodUsageBreakdown; breakdownWeek?: PeriodUsageBreakdown;
+  unpricedModels?: string[];
+  quota?: {
+    fiveHour?: QuotaWindow; weekly?: QuotaWindow; opus?: QuotaWindow;
+    groups?: AntigravityQuotaGroup[]; updatedAt?: number; source?: 'live' | 'snapshot';
+  } | null;
 }
 export interface Usage { providers: Record<string, ProviderUsage>; generatedAt: string; }
-export const getUsage = (provider?: string): Promise<Usage> => fetch(provider ? `/api/usage?provider=${provider}` : '/api/usage').then(json);
+export const getUsage = (provider?: string, days: UsageRange = 7): Promise<Usage> => {
+  const query = new URLSearchParams();
+  if (provider) query.set('provider', provider);
+  if (days === 30) query.set('days', String(days));
+  const suffix = query.toString();
+  return fetch(`/api/usage${suffix ? `?${suffix}` : ''}`).then(json);
+};
 
 // ---- overview (meta) ----
 export interface TurnEntry { answer: string; answerMd: string; ts: number; }
@@ -486,8 +511,8 @@ export const getMetaOne = (id: string): Promise<{ id: string; digest: MetaDigest
 // ---------- remote agents ----------
 // The pane polls this at the app's usual 2 s cadence. since=0 returns the tail;
 // a cursor returns only the delta.
-export const getRemoteLog = (id: string, since = 0): Promise<RemoteInfo & { messages: RemoteMessage[] }> =>
-  fetch(`/api/sessions/${id}/remote?since=${since}`).then(json);
+export const getRemoteLog = (id: string, since = 0, signal?: AbortSignal): Promise<RemoteInfo & { messages: RemoteMessage[] }> =>
+  fetch(`/api/sessions/${encodeURIComponent(id)}/remote?since=${since}`, signal ? { signal } : undefined).then(json);
 
 // The operator's turn goes through the same route a local agent's does, so the
 // server's deliver() shim decides what "typing at it" means.
@@ -652,8 +677,10 @@ export const traceDownloadUrl = (id: string) => `/api/trace/${encodeURIComponent
 // 'trace' is content-detected, not name-detected: a transcript is a .jsonl like
 // any other until /preview reads a line of it (see the route).
 export type FileKind = 'text' | 'markdown' | 'html' | 'image' | 'pdf' | 'video' | 'audio' | 'binary' | 'trace';
-export interface FileEntry { name: string; dir: boolean; size: number; mtime: number; kind?: FileKind; }
-export interface FileListing { path: string; root: string; entries: FileEntry[]; }
+// symlink: a link a file-link listing did not follow (it leads out of the root), so nothing about its target is known.
+export interface FileEntry { name: string; dir: boolean; size: number; mtime: number; kind?: FileKind; symlink?: boolean; }
+// truncated: how many more entries the folder holds than the server listed.
+export interface FileListing { path: string; root: string; entries: FileEntry[]; truncated?: number; }
 export interface FilePreview {
   path: string; name: string; size: number; mtime: number; kind: FileKind; mime: string;
   /** Content tag a save is checked against — null for files too big to edit. */
@@ -858,7 +885,11 @@ export type TraceBlock =
   | { type: 'tool_use'; id?: string; name: string; text: string; more?: number }
   | { type: 'tool_result'; id?: string; text: string; more?: number; failed?: boolean; durationMs?: number }
   | { type: 'shell'; command: string; stdout?: string; stderr?: string; exitCode?: number }
-  | { type: 'image'; src: string; mediaType?: string }
+  /**
+   * `src` is the trace image route for `ref` (the server never sends the bytes
+   * inline any more); an inline data-URL `src` from an older server still works.
+   */
+  | { type: 'image'; src: string; ref?: string; mediaType?: string; bytes?: number; width?: number; height?: number }
   | { type: 'compaction'; text: string };
 
 export interface TraceTurn {
@@ -1204,3 +1235,91 @@ export interface SessionRequest {
 export interface SessionInteraction {canSend: boolean; requests: SessionRequest[]; error: string | null;}
 export const answerSessionRequest = (id: string, key: string, response: {decision?: string; answers?: Record<string, string>}): Promise<{ok: boolean}> =>
   fetch(`/api/sessions/${encodeURIComponent(id)}/answer`, { method: 'POST', headers: HEADERS, body: JSON.stringify({key, ...response}) }).then(json);
+
+export const getBoards = (): Promise<{ boards: BoardInfo[]; links: BoardLink[] }> =>
+  fetch('/api/boards').then(json);
+
+export const addBoard = (name: string, url: string): Promise<BoardInfo> =>
+  fetch('/api/boards', { method: 'POST', headers: HEADERS, body: JSON.stringify({ name, url }) }).then(json);
+
+export const deleteBoard = (id: string): Promise<{ ok: boolean }> =>
+  fetch(`/api/boards/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(json);
+
+export interface BoardChannelInfo {
+  id: number;
+  name: string;
+  joined: boolean;
+}
+
+export const getBoardChannels = (boardId: string, sessionId?: string): Promise<{ channels: BoardChannelInfo[] }> => {
+  const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+  return fetch(`/api/boards/${encodeURIComponent(boardId)}/channels${qs}`).then(json);
+};
+
+export const joinBoardChannel = (boardId: string, sessionId: string, channelId: number): Promise<{ ok?: boolean }> =>
+  fetch(
+    `/api/boards/${encodeURIComponent(boardId)}/links/${encodeURIComponent(sessionId)}/channels/${encodeURIComponent(String(channelId))}`,
+    { method: 'PUT', headers: HEADERS },
+  ).then(json);
+
+export const leaveBoardChannel = (boardId: string, sessionId: string, channelId: number): Promise<{ ok?: boolean }> =>
+  fetch(
+    `/api/boards/${encodeURIComponent(boardId)}/links/${encodeURIComponent(sessionId)}/channels/${encodeURIComponent(String(channelId))}`,
+    { method: 'DELETE' },
+  ).then(json);
+
+export const linkBoardSession = (
+  boardId: string,
+  sessionId: string,
+  opts?: { inviteToken?: string; token?: string; channelId?: number; channelIds?: number[]; brief?: string },
+): Promise<BoardLink & { channelJoined?: boolean; channelsJoined?: number[]; briefSent?: boolean }> =>
+  fetch(`/api/boards/${encodeURIComponent(boardId)}/links`, {
+    method: 'POST',
+    headers: HEADERS,
+    // The server takes the invite as `inviteToken` (the operations log redacts it).
+    body: JSON.stringify({
+      sessionId,
+      inviteToken: opts?.inviteToken,
+      token: opts?.token,
+      channelId: opts?.channelId,
+      channelIds: opts?.channelIds,
+      brief: opts?.brief,
+    }),
+  }).then(json);
+
+export const unlinkBoardSession = (boardId: string, sessionId: string): Promise<{ ok: boolean }> =>
+  fetch(`/api/boards/${encodeURIComponent(boardId)}/links/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  }).then(json);
+
+export const recoverPersonalBoard = (use: 'bucket' | 'local'): Promise<{ ok: boolean; use: string }> =>
+  fetch('/api/boards/personal/recover', {
+    method: 'POST',
+    headers: HEADERS,
+    body: JSON.stringify({ use }),
+  }).then(json);
+
+export const setPersonalBoardAutoLink = (autoLink: boolean): Promise<{ ok?: boolean; autoLink: boolean }> =>
+  fetch('/api/boards/personal', {
+    method: 'PUT',
+    headers: HEADERS,
+    body: JSON.stringify({ autoLink }),
+  }).then(json);
+
+export const setBoardInvite = (boardId: string, inviteToken: string): Promise<{ ok?: boolean; hasInvite: boolean }> =>
+  fetch(`/api/boards/${encodeURIComponent(boardId)}/invite`, {
+    method: 'PUT',
+    headers: HEADERS,
+    body: JSON.stringify({ inviteToken }),
+  }).then(json);
+
+export const clearBoardInvite = (boardId: string): Promise<{ ok?: boolean; hasInvite?: boolean }> =>
+  fetch(`/api/boards/${encodeURIComponent(boardId)}/invite`, {
+    method: 'DELETE',
+  }).then(json);
+
+export const personalBoardSignIn = (): Promise<{ token: string }> =>
+  fetch('/api/boards/personal/signin', { method: 'POST' }).then(json);
+
+export const getAgentTail = (id: string, lines = 18): Promise<{ id: string; state: string; text: string; note?: string }> =>
+  fetch(`/api/agents/${encodeURIComponent(id)}/tail?lines=${lines}`).then(json);

@@ -52,7 +52,7 @@ const TIMEOUT_MS = 15_000;
 const configShape = (value: unknown) => {
   const c = value as Partial<ConfigValue> | null | undefined;
   return JSON.stringify({
-    artifacts: c?.artifacts, jobs: c?.jobs, archive: c?.archive, revive: c?.revive, backup: c?.backup,
+    artifacts: c?.artifacts, jobs: c?.jobs, archive: c?.archive, revive: c?.revive,
   });
 };
 // Key order is not content: the same descriptions rebuilt by a form and the

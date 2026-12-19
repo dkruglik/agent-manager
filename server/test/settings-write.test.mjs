@@ -77,7 +77,6 @@ const CONFIG_A = {
   jobs: { askAboveUsd: 12 },
   archive: { after: 'week' },
   revive: { enabled: false, days: 7, continue: false },
-  backup: { every: 'never', dataset: '', exclude: [] },
 };
 
 try {
@@ -179,6 +178,15 @@ try {
     `status ${overDamaged.status} ${JSON.stringify(overDamaged.body?.code)}`);
   check('the bytes that were there are still there',
     fs.readFileSync(CONFIG, 'utf8') === damaged);
+  fs.writeFileSync(CONFIG, before);
+
+  // ---- the removed bucket-backup setting: a saved one is ignored and dropped on the next save ----
+  fs.writeFileSync(CONFIG, JSON.stringify({ ...CONFIG_A, backup: { every: '1h', dataset: 'someone/backup', exclude: ['dist'] } }));
+  const legacy = await api('/api/config');
+  check('a saved backup setting is not read back', legacy.status === 200 && legacy.body?.backup === undefined, JSON.stringify(legacy.body?.backup));
+  const resaved = await putConfig({ ...CONFIG_A, backup: { every: '1h' } }, legacy.body.rev);
+  check('…and a save (even one that still sends it) drops it from disk',
+    resaved.status === 200 && JSON.parse(fs.readFileSync(CONFIG, 'utf8')).backup === undefined, `status ${resaved.status}`);
   fs.writeFileSync(CONFIG, before);
 
   // ---- descriptions, and the skill derived from them ----

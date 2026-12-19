@@ -85,7 +85,7 @@ function commandExists(cmd) {
 }
 
 // Installed CLI versions, resolved asynchronously (a few `--version` calls) and
-// cached so /api/clis stays fast. Slow starters (hermes = python venv, gemini)
+// cached so /api/clis stays fast. Slow starters (hermes = python venv)
 // can miss the boot-time pass — cliCatalog re-runs it for the gaps, throttled.
 const versionCache = new Map();
 let versionsAttemptedAt = 0;
@@ -195,11 +195,11 @@ const setupHint = (...keys) =>
 //    (auth.openai.com/codex/device plus a one-time code, completes in the
 //    pane), "Provide your own API key". So opening a session is enough, but
 //    the operator has to pick the second entry rather than the first.
-//  - gemini / opencode / hermes / openclaw / fx: no sign-in was observed that
+//  - opencode / hermes / openclaw / fx: no sign-in was observed that
 //    is confirmed to complete from a Space. fx offers a menu (Vercel / Codex /
 //    Grok) whose routes are unverified here; openclaw opens straight into a
-//    working TUI; gemini opens a folder-trust dialog first. Rather than guess,
-//    these are `null` and the UI recommends the API key.
+//    working TUI. Rather than guess, these are `null` and the UI recommends
+//    the API key.
 //
 // `note` is the one thing the operator must know that the pane does not make
 // obvious. Keep it to a sentence, or leave it out.
@@ -274,6 +274,7 @@ const claudeSettingsFlag = (perms) => {
 const withFlags = (base, f = '') => (f ? `${base} ${f}` : base);
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']; // `agy --help`, 1.4.10
+const PI_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const HERMES_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const OPENCLAW_THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'adaptive', 'max'];
 
@@ -311,17 +312,14 @@ const CLAUDE_CONFIRM = { pasted: /\[Pastedtext#\d+/, busy: /esc to interrupt/,
 const AGY_SKIP_PERMISSIONS = '--dangerously-skip-permissions';
 const agySession = (tail = '') => agyCommand(join(AGY_SKIP_PERMISSIONS, tail));
 
-const GEMINI_DEPRECATED = 'Gemini CLI is deprecated: Google replaced it with Antigravity CLI. '
-  + 'This session still works; start new ones with Antigravity.';
-
 /**
  * `promptDetector`: runner.promptReady can positively tell this CLI's empty
  * composer from everything else on its screen — checked on a pane captured
  * from the real CLI (test/fixtures/input-lines.json). Automatic input nobody
  * is watching (boot revival's continue message) goes only to these; for the
- * rest the sender skips and says so instead of guessing. Gemini, OpenClaw and
- * fx are absent because their only captures are startup dialogs, not a
- * composer; add the flag with a captured empty composer and a test.
+ * rest the sender skips and says so instead of guessing. OpenClaw and fx are
+ * absent because their only captures are startup dialogs, not a composer; add
+ * the flag with a captured empty composer and a test.
  * Cursor's captures live in test/fixtures/cursor-screens.json.
  * `{ idle: RegExp }` instead of `true` also requires that line below the
  * composer, for a CLI that keeps an empty composer on screen mid-turn.
@@ -365,24 +363,8 @@ export const CLIS = [
     confirmSubmit: CODEX_CONFIRM, promptDetector: true,
     npm: '@openai/codex',
     secrets: ['OPENAI_API_KEY'], setup: setupHint('OPENAI_API_KEY') },
-  // Thinking is not a launch flag: only a settings file sets it. Model only.
-  // Deprecated: Google replaced Gemini CLI with Antigravity CLI. New sessions
-  // are refused (index.js assertCreatable); existing ones launch as before.
-  // The install, hooks and state handling go one release later.
-  { id: 'gemini',   label: 'Gemini CLI',  bin: 'gemini',   color: '#4796e3', cont: null, resizeMode: 'repaint',
-    run: (f) => withFlags('gemini', f),
-    withPrompt: (q, _images, f) => `${withFlags('gemini', f)} -i ${q}`, // -i = interactive session seeded with the prompt
-    launch: { model: true, flags: ({ model }) => join(model && `-m ${shq(model)}`) },
-    deprecated: {
-      replacement: 'antigravity',
-      note: GEMINI_DEPRECATED,
-      refusal: 'Gemini CLI is deprecated: Google replaced it with Antigravity CLI, so new Gemini sessions '
-        + 'can no longer be created. Existing ones keep working; start new ones with Antigravity CLI.',
-    },
-    npm: '@google/gemini-cli',
-    secrets: ['GEMINI_API_KEY'], setup: setupHint('GEMINI_API_KEY') },
-  // Antigravity CLI (`agy`) is Google's successor to Gemini CLI and the one
-  // Google recommends for Gemini 4 Argon. It ignores GEMINI_API_KEY unless its
+  // Antigravity CLI (`agy`) is Google's coding agent and the one Google
+  // recommends for Gemini 4 Argon. It ignores GEMINI_API_KEY unless its
   // provider is set to "gemini", and otherwise asks for a Google sign-in, so
   // that setting is passed per launch while the key is present. --settings is
   // never saved, so a later Google sign-in still works once the key is gone.
@@ -452,7 +434,15 @@ export const CLIS = [
     withPrompt: (q, _images, f) => `${withFlags('opencode', f)} --prompt ${q}`,
     launch: { model: true, flags: ({ model }) => join(model && `-m ${shq(model)}`) },
     npm: 'opencode-ai',
-    secrets: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY'], setup: setupHint('ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY') },
+    secrets: ['HF_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY'], setup: setupHint('HF_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY') },
+  { id: 'pi', label: 'pi', bin: 'pi', color: '#d08a6d', resizeMode: 'repaint',
+    run: (f) => withFlags('pi --tui-mode regular --approve', f),
+    resume: (id, f) => withFlags(`pi --tui-mode regular --approve --session-id ${id}`, f),
+    withPrompt: (q, images = [], f) => join(withFlags('pi --tui-mode regular --approve', f), ...images.map((i) => `@${i}`), q),
+    launch: { model: true, efforts: PI_EFFORTS, flags: ({ model, effort }) => join(model && `--model ${shq(model)}`, effort && `--thinking ${shq(effort)}`) },
+    npm: '@earendil-works/pi-coding-agent',
+    secrets: ['HF_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY'],
+    setup: setupHint('HF_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY') },
   // Model ids are `<provider>/<model>` as listed from Hermes' own cache, and
   // the model part may hold a slash itself (huggingface/moonshotai/Kimi-K2.5),
   // so they are passed as --provider and -m separately. Flags go BEFORE -c,
@@ -503,6 +493,20 @@ export const CLIS = [
     ? [{ id: 'test-submit', label: 'Submit fixture', bin: 'node', color: '#8aa0ad', run: () => process.env.AM_TEST_SUBMIT_CMD, cont: null, promptDetector: true,
       confirmSubmit: CODEX_CONFIRM }]
     : []),
+  // Test-only deprecated CLI fixture for exercising assertCreatable and
+  // DeprecatedNotice. Absent from every normal runtime.
+  ...(process.env.AM_TEST_DEPRECATED_CLI === '1'
+    ? [{ id: 'test-deprecated', label: 'Deprecated fixture', bin: 'test-deprecated', color: '#4796e3', cont: null, resizeMode: 'repaint',
+      run: (f) => withFlags('test-deprecated', f),
+      withPrompt: (q, _images, f) => `${withFlags('test-deprecated', f)} -i ${q}`,
+      launch: { model: true, flags: ({ model }) => join(model && `-m ${shq(model)}`) },
+      deprecated: {
+        replacement: 'antigravity',
+        note: 'Deprecated fixture is deprecated: existing sessions still work; start new ones with Antigravity.',
+        refusal: 'Deprecated fixture is deprecated, so new sessions can no longer be created.',
+      },
+      secrets: ['GEMINI_API_KEY'], setup: setupHint('GEMINI_API_KEY') }]
+    : []),
 ];
 
 /**
@@ -511,11 +515,26 @@ export const CLIS = [
  * are re-checked against the safe shapes (a hand-edited sessions.json must not
  * reach a shell), and a value the CLI cannot take is dropped.
  */
+const PI_HF_DEFAULT_MODEL = 'huggingface/deepseek-ai/DeepSeek-V4.1-Flash-1017';
+const HF_DEFAULT_MODELS = {
+  pi: PI_HF_DEFAULT_MODEL,
+  opencode: 'huggingface/moonshotai/Kimi-K3.1-Pro',
+};
+
+export const defaultLaunchModel = (cli, env = process.env) =>
+  env.HF_TOKEN?.trim() ? (HF_DEFAULT_MODELS[cli] || '') : '';
+
+export const defaultLaunchEffort = (cli, model, env = process.env) => {
+  if (cli !== 'pi' || !env.HF_TOKEN?.trim()) return '';
+  const effectiveModel = model === undefined ? defaultLaunchModel(cli, env) : model;
+  return effectiveModel === PI_HF_DEFAULT_MODEL ? 'high' : '';
+};
+
 export function launchChoice(session) {
   const spec = cliById(session?.cli)?.launch;
   if (!spec) return { model: '', effort: '' };
-  const model = spec.model && typeof session.model === 'string' && LAUNCH_MODEL.test(session.model) ? session.model : '';
-  const effort = spec.efforts && typeof session.effort === 'string' && LAUNCH_EFFORT.test(session.effort) ? session.effort : '';
+  const model = spec.model && typeof session.model === 'string' && LAUNCH_MODEL.test(session.model) ? session.model : defaultLaunchModel(session.cli);
+  const effort = spec.efforts && typeof session.effort === 'string' && LAUNCH_EFFORT.test(session.effort) ? session.effort : defaultLaunchEffort(session.cli, model);
   return { model, effort };
 }
 export function launchFlags(session) {
@@ -542,9 +561,6 @@ function isConfigured(id) {
     case 'codex':
       return hasEnv('OPENAI_API_KEY', 'CODEX_API_KEY')
         || fileOk(path.join(env.CODEX_HOME || path.join(home, '.codex'), 'auth.json'));
-    case 'gemini':
-      return hasEnv('GEMINI_API_KEY', 'GOOGLE_API_KEY')
-        || fileOk(path.join(env.GEMINI_CLI_HOME || home, '.gemini', 'oauth_creds.json'));
     case 'cursor':
       return hasEnv('CURSOR_API_KEY')
         || fileOk(path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'cursor', 'auth.json'));
@@ -559,10 +575,14 @@ function isConfigured(id) {
       return hasEnv('GEMINI_API_KEY');
     case 'opencode': {
       const xdgConfig = env.XDG_CONFIG_HOME || path.join(home, '.config');
-      return hasEnv('ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY')
+      return hasEnv('HF_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY')
         || fileOk(path.join(home, '.local', 'share', 'opencode', 'auth.json')) // pre-1.x
         || fileOk(path.join(xdgConfig, 'opencode', 'opencode.jsonc'))          // 1.x user config
         || fileOk(path.join(xdgConfig, 'opencode', 'opencode.json'));
+    }
+    case 'pi': {
+      if (hasEnv('HF_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY')) return true;
+      try { const auth = JSON.parse(fs.readFileSync(path.join(env.PI_CODING_AGENT_DIR || path.join(home, '.pi', 'agent'), 'auth.json'), 'utf8')); return !!auth && typeof auth === 'object' && Object.keys(auth).length > 0; } catch { return false; }
     }
     case 'hermes':
       // HF_TOKEN: hermes has a huggingface provider (HF router models).

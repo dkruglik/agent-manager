@@ -53,7 +53,7 @@ export const SWAPPED = ['server', 'scripts', 'public', 'session.bashrc'];
 // COPY in the Dockerfile is covered by SWAPPED or by this list.
 export const REBUILD_FILES = [
   'Dockerfile', '.dockerignore', 'entrypoint.sh', 'codex-requirements.toml',
-  'gemini-system-defaults.json', 'scripts/am-codex-repin-hook.sh',
+  'scripts/am-codex-repin-hook.sh',
   // Which agent CLIs the image contains. A dev-preview swap cannot install or
   // remove binaries, so a change here needs a full rebuild.
   'scripts/cli-allowlist.sh', 'am-install-clis',

@@ -14,7 +14,7 @@ CLI's shared default cannot move it. See `launch` in `server/src/config.js`.
 |---|---|---|---|
 | claude | `--model` | `--effort` low…max | its own `/model` picker (below); aliases if that fails |
 | codex | `-m` | `-c model_reasoning_effort=` per model | `codex debug models` |
-| gemini | `-m` | — (settings file only) | `VALID_GEMINI_MODELS` in the installed gemini-cli bundle |
+| pi | `--model provider/model` | `--thinking` | `pi --list-models` (after best-effort `pi update --models`) |
 | opencode | `-m provider/model` | — (TUI ignores a config variant) | `opencode models` |
 | antigravity | `--model` (ids carry a tier, e.g. `gemini-4-argon-high`) | `--effort` low…max | `agy models` (network; the `modelProvider: gemini` setting when only `GEMINI_API_KEY` is set) |
 | cursor | `--model` (ids carry a tier, e.g. `grok-4.7-low`; the `id[effort=…]` form is rejected) | — | `cursor-agent models` (network, about 1.4 s; `auto` left out) |
@@ -58,3 +58,5 @@ sent.
   `AM_CLAUDE_MODEL_PROBE=0` turns it off). A server you start by hand, a local
   install or a test server does not probe, and offers the aliases. Sessions
   never inherit the variable, and the test runner forces it to `0`.
+
+With `HF_TOKEN`, pi defaults to `huggingface/deepseek-ai/DeepSeek-V4.1-Flash-1017` and applies `high` effort (`--thinking high`) when that model is selected without an explicit effort; opencode defaults to `huggingface/moonshotai/Kimi-K3.1-Pro`. Without `HF_TOKEN`, or when another pi model is selected without an explicit effort, each CLI chooses its own default.

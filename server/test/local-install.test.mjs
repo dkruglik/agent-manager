@@ -95,8 +95,8 @@ const writeFakeNpm = (failing) => {
     '  case "$a" in',
     '    @anthropic-ai/claude-code*) name=claude ;;',
     '    @openai/codex*) name=codex ;;',
-    '    @google/gemini-cli*) name=gemini ;;',
     '    opencode-ai*) name=opencode ;;',
+    '    @earendil-works/pi-coding-agent*) name=pi ;;',
     '    openclaw*) name=openclaw ;;',
     '    *) continue ;;',
     '  esac',
@@ -151,8 +151,8 @@ assert.match(requiredFails.stderr, /claude did not install/);
 const localDefault = plan('local');
 assert.equal(localDefault.status, 0, localDefault.stderr);
 assert.deepEqual(planOf(localDefault), {
-  claude: 'install required', codex: 'install required', gemini: 'install optional',
-  opencode: 'install optional', openclaw: 'install optional',
+  claude: 'install required', codex: 'install required',
+  opencode: 'install optional', pi: 'install optional', openclaw: 'install optional',
   cursor: 'skip optional', vibe: 'skip optional', hermes: 'skip optional', fx: 'skip optional', antigravity: 'skip optional',
 });
 // The committed file is what a real checkout installs: claude and cursor.
@@ -256,7 +256,7 @@ if (process.platform === 'linux' && process.arch === 'x64') {
 }
 
 // fx and agy are upstream's pinned-pointer installs (ADD + verified RUN), not allowlist-gated.
-for (const id of ['claude', 'codex', 'gemini', 'opencode', 'openclaw', 'cursor', 'hermes']) {
+for (const id of ['claude', 'codex', 'opencode', 'pi', 'openclaw', 'cursor', 'hermes']) {
   assert.match(dockerfile, new RegExp(`am_cli_install ${id} 1`), `${id} is gated in the image`);
 }
 // Each RUN is a new shell, so a gate that forgot to load the allowlist would

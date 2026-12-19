@@ -42,7 +42,7 @@ const stub = `#!/bin/sh
 for a in "$@"; do [ -n "$STUB_FAIL" ] && [ "$a" = "$STUB_FAIL" ] && exit 3; done
 exit 0
 `;
-for (const name of ['claude', 'codex', 'gemini', 'opencode', 'hermes', 'openclaw', 'fx', 'agy', 'cursor-agent', 'vibe']) {
+for (const name of ['claude', 'codex', 'opencode', 'pi', 'hermes', 'openclaw', 'fx', 'agy', 'cursor-agent', 'vibe']) {
   fs.writeFileSync(path.join(BIN, name), stub, { mode: 0o755 });
 }
 
@@ -89,7 +89,7 @@ test('a stored value with a bad shape never reaches the line', () => {
   }
   assert.equal(config.launchFlags({ cli: 'claude', model: 'opus', effort: 'high' }), "--model 'opus' --effort 'high'");
   assert.equal(config.launchFlags({ cli: 'fx', model: 'opus', effort: 'high' }), '', 'fx takes neither');
-  assert.equal(config.launchFlags({ cli: 'gemini', model: 'gemini-2.5-pro', effort: 'high' }), "-m 'gemini-2.5-pro'", 'gemini: model only');
+  assert.equal(config.launchFlags({ cli: 'opencode', model: 'anthropic/claude-fable-5', effort: 'high' }), "-m 'anthropic/claude-fable-5'", 'opencode: model only');
   assert.equal(config.launchFlags({ cli: 'openclaw', model: 'x', effort: 'high' }), "--thinking 'high'", 'openclaw: effort only');
   assert.equal(config.launchFlags({ cli: 'antigravity', model: 'gemini-4-argon-high', effort: 'max' }), "--model 'gemini-4-argon-high' --effort 'max'");
   assert.equal(config.launchFlags({ cli: 'shell', model: 'x' }), '');
@@ -167,13 +167,6 @@ test('shared Codex helper: the TUI argv carries the flags, and checks their shap
   assert.throws(() => tuiSpec({ ...target, model: NASTY }, {}), /Invalid shared client target/);
   assert.throws(() => tuiSpec({ ...target, effort: 'high"; x' }, {}), /Invalid shared client target/);
   assert.throws(() => tuiSpec({ ...target, model: 5 }, {}), /Invalid shared client target/);
-});
-
-test('gemini: fresh, seeded, restarted (no resume)', () => {
-  const choice = { model: 'gemini-2.5-pro' };
-  assert.deepEqual(launch(runner.commandFor(make('gemini', choice))).calls, [['gemini', '-m', 'gemini-2.5-pro']]);
-  assert.deepEqual(launch(runner.commandFor(make('gemini', { ...choice, pendingPrompt: 'hi' }))).calls, [['gemini', '-m', 'gemini-2.5-pro', '-i', 'hi']]);
-  assert.deepEqual(launch(runner.commandFor(make('gemini', { ...choice, everStarted: true }))).calls, [['gemini', '-m', 'gemini-2.5-pro']]);
 });
 
 test('opencode: fresh, seeded, pinned, continue, shared folder', () => {
@@ -283,8 +276,102 @@ test('claude: Settings permissions reach every launch as one quoted --settings',
     fs.writeFileSync(file, JSON.stringify({}));
     assert.equal(launch(runner.commandFor(make('claude', {}))).calls[0].includes('--settings'), false);
     fs.writeFileSync(file, JSON.stringify({ agentPermissions: { claude: rules } }));
-    assert.equal(launch(runner.commandFor(make('gemini', {}))).calls[0].includes('--settings'), false);
+    assert.equal(launch(runner.commandFor(make('codex', {}))).calls[0].includes('--settings'), false);
   } finally {
     fs.rmSync(file, { force: true });
+  }
+});
+
+test('pi pins fresh and resumed panes and preserves explicit choices', () => {
+  const seeded = make('pi', { model: 'huggingface/moonshotai/Kimi-K3.1-Pro', effort: 'high', pendingPrompt: 'hello', pendingImagePaths: ['/tmp/a b.png'] });
+  const expected = ['pi', '--tui-mode', 'regular', '--approve', '--session-id', seeded.sessionUuid, '--model', seeded.model, '--thinking', 'high'];
+  assert.deepEqual(launch(runner.commandFor(seeded)).calls, [[...expected, '--', '@/tmp/a b.png', 'hello']]);
+  for (const prompt of ['--help', '- Review the README']) {
+    assert.deepEqual(launch(runner.commandFor({ ...seeded, pendingPrompt: prompt })).calls, [[...expected, '--', '@/tmp/a b.png', prompt]]);
+  }
+  assert.deepEqual(launch(runner.commandFor({ ...seeded, pendingPrompt: '' })).calls, [[...expected, '--', '@/tmp/a b.png']]);
+  assert.deepEqual(launch(runner.commandFor({ ...seeded, pendingPrompt: '', pendingImagePaths: [] })).calls, [expected]);
+  assert.deepEqual(launch(runner.commandFor({ ...seeded, everStarted: true })).calls, [expected]);
+  assert.throws(() => runner.commandFor({ ...seeded, sessionUuid: 'bad;command' }));
+});
+
+test('HF defaults apply to pi (DeepSeek V4.1 Flash + high) and opencode (Kimi), with explicit choices taking precedence', () => {
+  const prior = process.env.HF_TOKEN;
+  const PI_DEFAULT = 'huggingface/deepseek-ai/DeepSeek-V4.1-Flash-1017';
+  const OC_DEFAULT = 'huggingface/moonshotai/Kimi-K3.1-Pro';
+  try {
+    process.env.HF_TOKEN = 'test';
+    // Pi defaults on actual launch paths (fresh, seeded, resumed)
+    const freshPi = make('pi');
+    assert.deepEqual(launch(runner.commandFor(freshPi)).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', freshPi.sessionUuid, '--model', PI_DEFAULT, '--thinking', 'high'],
+    ]);
+    const seededPi = make('pi', { pendingPrompt: 'ship it', pendingImagePaths: ['/tmp/p.png'] });
+    assert.deepEqual(launch(runner.commandFor(seededPi)).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', seededPi.sessionUuid, '--model', PI_DEFAULT, '--thinking', 'high', '--', '@/tmp/p.png', 'ship it'],
+    ]);
+    assert.deepEqual(launch(runner.commandFor({ ...freshPi, everStarted: true })).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', freshPi.sessionUuid, '--model', PI_DEFAULT, '--thinking', 'high'],
+    ]);
+
+    // Explicit overrides of the new Pi default (model only, effort only, both)
+    const explicitDeepSeek = make('pi', { model: PI_DEFAULT });
+    assert.deepEqual(launch(runner.commandFor(explicitDeepSeek)).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', explicitDeepSeek.sessionUuid, '--model', PI_DEFAULT, '--thinking', 'high'],
+    ]);
+    const explicitDeepSeekLow = make('pi', { model: PI_DEFAULT, effort: 'low' });
+    assert.deepEqual(launch(runner.commandFor(explicitDeepSeekLow)).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', explicitDeepSeekLow.sessionUuid, '--model', PI_DEFAULT, '--thinking', 'low'],
+    ]);
+    const overrideEffort = make('pi', { effort: 'low' });
+    assert.deepEqual(launch(runner.commandFor(overrideEffort)).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', overrideEffort.sessionUuid, '--model', PI_DEFAULT, '--thinking', 'low'],
+    ]);
+    const overrideOff = make('pi', { effort: 'off' });
+    assert.deepEqual(launch(runner.commandFor(overrideOff)).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', overrideOff.sessionUuid, '--model', PI_DEFAULT, '--thinking', 'off'],
+    ]);
+    // Other explicitly selected Pi models (e.g. existing saved Kimi without effort) keep implicit CLI effort (no --thinking)
+    const savedKimiNoEffort = make('pi', { model: OC_DEFAULT, everStarted: true });
+    assert.deepEqual(launch(runner.commandFor(savedKimiNoEffort)).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', savedKimiNoEffort.sessionUuid, '--model', OC_DEFAULT],
+    ]);
+    const otherModelNoEffort = make('pi', { model: 'openai/example' });
+    assert.deepEqual(launch(runner.commandFor(otherModelNoEffort)).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', otherModelNoEffort.sessionUuid, '--model', 'openai/example'],
+    ]);
+    const savedBoth = make('pi', { model: OC_DEFAULT, effort: 'medium', everStarted: true });
+    assert.deepEqual(launch(runner.commandFor(savedBoth)).calls, [
+      ['pi', '--tui-mode', 'regular', '--approve', '--session-id', savedBoth.sessionUuid, '--model', OC_DEFAULT, '--thinking', 'medium'],
+    ]);
+
+    // Bad stored shapes fall back cleanly to the safe defaults and never reach the shell
+    assert.deepEqual(config.launchChoice({ cli: 'pi', model: NASTY, effort: 'high; rm -rf /' }), { model: PI_DEFAULT, effort: 'high' });
+    assert.deepEqual(config.launchChoice({ cli: 'pi', model: OC_DEFAULT, effort: 'high; rm -rf /' }), { model: OC_DEFAULT, effort: '' });
+
+    // OpenCode default is unchanged (Kimi, no effort); other CLIs get no HF default
+    assert.deepEqual(config.launchChoice({ cli: 'opencode' }), { model: OC_DEFAULT, effort: '' });
+    assert.deepEqual(config.launchChoice({ cli: 'opencode', model: 'openai/example' }), { model: 'openai/example', effort: '' });
+    for (const other of ['claude', 'codex', 'hermes', 'antigravity', 'openclaw']) {
+      assert.deepEqual(config.launchChoice({ cli: other }), { model: '', effort: '' }, `${other} has no HF default`);
+    }
+
+    // Without HF_TOKEN (unset or whitespace), Pi and OpenCode get no default model or effort
+    for (const token of [undefined, '   ']) {
+      if (token === undefined) delete process.env.HF_TOKEN; else process.env.HF_TOKEN = token;
+      assert.deepEqual(config.launchChoice({ cli: 'pi' }), { model: '', effort: '' });
+      assert.deepEqual(config.launchChoice({ cli: 'pi', model: PI_DEFAULT }), { model: PI_DEFAULT, effort: '' });
+      assert.deepEqual(config.launchChoice({ cli: 'opencode' }), { model: '', effort: '' });
+      const plainPi = make('pi');
+      assert.deepEqual(launch(runner.commandFor(plainPi)).calls, [
+        ['pi', '--tui-mode', 'regular', '--approve', '--session-id', plainPi.sessionUuid],
+      ]);
+      const explicitNonHf = make('pi', { model: 'openai/example', effort: 'medium' });
+      assert.deepEqual(launch(runner.commandFor(explicitNonHf)).calls, [
+        ['pi', '--tui-mode', 'regular', '--approve', '--session-id', explicitNonHf.sessionUuid, '--model', 'openai/example', '--thinking', 'medium'],
+      ]);
+    }
+  } finally {
+    if (prior !== undefined) process.env.HF_TOKEN = prior; else delete process.env.HF_TOKEN;
   }
 });

@@ -25,7 +25,7 @@ process.env.AM_INPUT_REQUIRED_DIR = path.join(TMP, 'input-required');
 
 const sessions = await import('../src/sessions.js');
 const runner = await import('../src/runner.js');
-const { cliById } = await import('../src/config.js');
+const { cliById, agyCommand } = await import('../src/config.js');
 sessions.init();
 
 let pass = 0, fail = 0;
@@ -58,6 +58,9 @@ check('without one, agy is left to its own sign-in', argvOf(agy.run(), ''), '[--
 check('a seeded prompt stays one argument', argvOf(agy.withPrompt("'say hi; now'"), 'k'),
   '[--settings][{"modelProvider":"gemini"}][--dangerously-skip-permissions][-i][say hi; now]');
 check('continue keeps the provider', argvOf(agy.cont(), 'k'), '[--settings][{"modelProvider":"gemini"}][--dangerously-skip-permissions][-c]');
+check('a subcommand keeps the provider but not the session-only flag', argvOf(agyCommand('models'), 'k'),
+  '[--settings][{"modelProvider":"gemini"}][models]');
+check('and without a key it is bare', argvOf(agyCommand('models'), ''), '[models]');
 
 console.log('\nfirst launch and restart');
 const s = sessions.create({ name: 'agy', cli: 'antigravity', path: 'proj-a' });
@@ -96,6 +99,29 @@ fs.writeFileSync(path.join(conv, `${ID}.db`), '');
 check('an existing one is resumed', run(pinned), `[--settings][{"modelProvider":"gemini"}][--dangerously-skip-permissions][--conversation][${ID}]`);
 sessions.update(s.id, { antigravityConversationId: 'x; touch /tmp/owned' });
 check('only a uuid reaches the launch line', runner.commandFor(sessions.get(s.id)).includes('owned'), false);
+
+console.log('\nlaunching trusts the folder for agy, and only for agy');
+{
+  const settings = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'settings.json');
+  // Stubs that exit at once: what matters is what ran before the spawn.
+  for (const b of ['agy', 'opencode']) fs.writeFileSync(path.join(bin, b), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath}`;
+  try {
+    const a = sessions.create({ name: 'agy-trust', cli: 'antigravity', path: 'trust-a' });
+    const g = sessions.create({ name: 'oc-trust', cli: 'opencode', path: 'trust-g' });
+    runner.ensureRunning(sessions.get(a.id));
+    runner.ensureRunning(sessions.get(g.id));
+    const listed = JSON.parse(fs.readFileSync(settings, 'utf8')).trustedWorkspaces || [];
+    const real = (p) => fs.realpathSync(path.join(DATA, 'workspaces', p));
+    check('the agy folder is trusted by its real path', listed.includes(real('trust-a')), true);
+    check('another CLI\'s folder is not', listed.includes(real('trust-g')), false);
+    check('one entry for one launch', listed.filter((x) => x === real('trust-a')).length, 1);
+  } finally {
+    process.env.PATH = savedPath;
+    await runner.stopAll(2000);
+  }
+}
 
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -17,8 +17,8 @@
 //              it starts the operator's signed-in Claude, which a test or dev
 //              server must not do. Sessions never inherit the variable.
 //  - codex   : `codex debug models` — JSON with each model's effort levels
-//  - gemini  : the VALID_GEMINI_MODELS registry in the installed gemini-cli
-//              bundle (it has no list command)
+//  - pi      : `pi update --models` (best-effort catalog refresh), then
+//              `pi --list-models`
 //  - opencode: `opencode models` — only providers that have credentials
 //  - antigravity: `agy models` — TSV `id<TAB>label`, asked over the network,
 //              with the same key provider as a launch
@@ -31,13 +31,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { CLIS, cliById, STATE_DIR, WORKSPACES_DIR, LAUNCH_MODEL, LAUNCH_EFFORT, cliCatalog, agyCommand } from './config.js';
+import { CLIS, cliById, STATE_DIR, WORKSPACES_DIR, LAUNCH_MODEL, LAUNCH_EFFORT, cliCatalog, agyCommand, defaultLaunchModel, defaultLaunchEffort } from './config.js';
 import { vibeHome } from './vibe-conversation.js';
 import { ApiError } from './api-errors.js';
 import { scrapeClaudePicker, killGroup, CLAUDE_FAMILIES } from './claude-models.js';
 
 const FILE = path.join(STATE_DIR, 'cli-models.json');
 const TIMEOUT_MS = 30_000;
+const PI_UPDATE_TIMEOUT_MS = 15_000;
 
 const MAX_OUTPUT = 64 * 1024 * 1024;
 
@@ -76,26 +77,6 @@ export function runList(command, { timeout = TIMEOUT_MS, env = process.env } = {
   });
 }
 
-/**
- * gemini-cli's VALID_GEMINI_MODELS set, from its bundled source: each name in
- * the set is a `var NAME = "id"` (or an alias of another one) in the same file.
- * Also its two "auto" routers, which `-m` takes as well.
- */
-export function parseGeminiRegistry(text) {
-  const set = /VALID_GEMINI_MODELS\s*=\s*(?:\/\*[^*]*\*\/\s*)?new Set\(\[([^\]]*)\]\)/.exec(text);
-  if (!set) return [];
-  const resolve = (expr, depth = 0) => {
-    const e = expr.trim();
-    const lit = /^["'`]([^"'`]+)["'`]$/.exec(e);
-    if (lit) return lit[1];
-    if (depth > 5 || !/^[A-Za-z_$][\w$]*$/.test(e)) return null;
-    const def = new RegExp(`(?:var|let|const)\\s+${e.replace(/\$/g, '\\$')}\\s*=\\s*([^;\\n]+)`).exec(text);
-    return def ? resolve(def[1], depth + 1) : null;
-  };
-  const names = [...set[1].split(','), 'PREVIEW_GEMINI_MODEL_AUTO', 'DEFAULT_GEMINI_MODEL_AUTO'];
-  return [...new Set(names.map((n) => resolve(n)).filter((id) => id && /^(?:gemini|gemma|auto)-[a-z0-9.-]+$/.test(id)))];
-}
-
 /** Every `claude-<family>-<major>[-<minor>]` id in some text (the binary). */
 export function claudeIdsIn(text) {
   const ids = new Set();
@@ -116,6 +97,12 @@ export function parseCodexModels(stdout) {
 /** `opencode models`: one `provider/model` per line. */
 export function parseOpencodeModels(stdout) {
   return String(stdout).split('\n').map((l) => l.trim()).filter((l) => /^[^\s/]+\/\S+$/.test(l)).map((id) => ({ id }));
+}
+
+export function parsePiModels(stdout) {
+  return String(stdout).split('\n').map((l) => l.trim().split(/\s+/))
+    .filter((row) => row.length >= 6 && row[0] !== 'provider' && /^(yes|no)$/.test(row[4]) && /^(yes|no)$/.test(row[5]) && LAUNCH_MODEL.test(`${row[0]}/${row[1]}`))
+    .map(([provider, model]) => ({ id: `${provider}/${model}` }));
 }
 
 /** `agy models`: `id<TAB>label` per line, after a "Fetching…" line on stderr. */
@@ -216,14 +203,28 @@ export function parseVibeCatalog(json) {
   return out;
 }
 
+/**
+ * The Pi list source. Refreshes Pi's model catalog first (best-effort) so new
+ * upstream models appear without a manual `pi update --models` or rebuild.
+ */
+export function piSource({
+  update = () => runList('pi update --models', { timeout: PI_UPDATE_TIMEOUT_MS }),
+  list = () => runList('pi --list-models'),
+} = {}) {
+  return async () => {
+    try {
+      await update();
+    } catch (e) {
+      console.warn(`[model-catalog] pi update --models: ${String(e && e.message || e).slice(0, 300)}`);
+    }
+    return { models: parsePiModels(await list()), source: 'pi --list-models' };
+  };
+}
+
 const SOURCES = {
   claude: claudeSource(),
   codex: async () => ({ models: parseCodexModels(await runList('codex debug models')), source: 'codex debug models' }),
-  gemini: async () => {
-    const file = (await runList(`grep -l 'VALID_GEMINI_MODELS *=' "$(dirname "$(readlink -f "$(command -v gemini)")")"/*.js`)).split('\n')[0].trim();
-    const models = parseGeminiRegistry(await fs.promises.readFile(file, 'utf8')).map((id) => ({ id }));
-    return { models, source: `gemini-cli bundle (${path.basename(file)})` };
-  },
+  pi: piSource(),
   opencode: async () => ({ models: parseOpencodeModels(await runList('opencode models')), source: 'opencode models' }),
   antigravity: async () => ({ models: parseAgyModels(await runList(agyCommand('models'))), source: 'agy models' }),
   cursor: async () => ({ models: parseCursorModels(await runList('cursor-agent models')), source: 'cursor-agent models' }),
@@ -316,9 +317,11 @@ export function launchOptions() {
         id: c.id,
         model: models.length > 0,
         models,
+        defaultModel: defaultLaunchModel(c.id) || null,
         // Per-model CLIs (codex) carry their levels on each model; the select
         // follows the chosen one. Otherwise one list for the whole CLI.
         efforts: perModel ? null : (c.launch.efforts || null),
+        defaultEffort: defaultLaunchEffort(c.id) || null,
         perModelEfforts: perModel,
         source: entry.source || null,
         at: entry.at || null,

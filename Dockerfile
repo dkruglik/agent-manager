@@ -24,7 +24,7 @@ FROM node:24-bookworm AS runtime
 # agents and humans reach for (jq/htop/sqlite3/editors/media, fonts so headless
 # Chromium screenshots don't render tofu).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      tmux git git-lfs ca-certificates curl python3 make g++ ripgrep bubblewrap rsync util-linux \
+      tmux git git-lfs ca-certificates curl python3 make g++ ripgrep fd-find bubblewrap rsync util-linux \
       jq htop lsof tree ncdu sqlite3 vim nano zip unzip file procps less \
       ffmpeg imagemagick fonts-liberation fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/* \
@@ -36,7 +36,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN git config --system safe.directory '*' \
     && git config --system init.defaultBranch main \
     && git config --system user.name 'Agent Manager' \
-    && git config --system user.email 'agents@agent-manager.local'
+    # Noreply email of the hf-agent-manager[bot] GitHub App, so commits show its avatar on GitHub.
+    && git config --system user.email '367760288+hf-agent-manager[bot]@users.noreply.github.com'
 
 ARG GO_VERSION=1.27.4
 RUN curl -fsSLo /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
@@ -91,13 +92,9 @@ RUN chmod 755 /etc/codex/hooks/am-codex-repin-hook.sh
 # when the allowlist does not name them.
 RUN . /opt/agent-manager/cli-allowlist.sh \
     && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \
-    && if am_cli_install gemini 1; then \
-         npm install -g "$(am_cli_npm_spec gemini)" || echo "gemini-cli install failed"; \
+    && if am_cli_install pi 1; then \
+         npm install -g "$(am_cli_npm_spec pi)" || echo "pi install failed"; \
        fi
-# Gemini merges hook arrays across settings layers. The lowest-priority system
-# defaults layer adds an observation-only ToolPermission hook without replacing
-# any user or project hooks.
-COPY gemini-system-defaults.json /etc/gemini-cli/system-defaults.json
 RUN . /opt/agent-manager/cli-allowlist.sh \
     && am_cli_allowlist_load "$AM_INSTALL_CLIS_FILE" \
     && if am_cli_install opencode 1; then \
@@ -246,6 +243,15 @@ RUN PW="$(node -p 'require("/tmp/web-package.json").devDependencies.playwright.r
       && ls /opt/pw-browsers \
       || echo "playwright chromium install failed"
 
+# The personal msgboard AM runs on 127.0.0.1 and serves at /board/ (server/src/boards.js).
+# Its own venv, so agents' Python environments can't break it. MSGBOARD_REF pins the version (a commit of msgboard's main branch).
+ARG MSGBOARD_REF=37893449f4ace050e63162c6c0b7e074b89588ff
+RUN uv venv /opt/msgboard --python /usr/bin/python3 \
+      && uv pip install --python /opt/msgboard/bin/python "msgboard @ git+https://github.com/huggingface/msgboard@${MSGBOARD_REF}" \
+      && chmod -R a+rX /opt/msgboard \
+      || echo "msgboard install failed: AM runs without the personal board"
+ENV AM_MSGBOARD_BIN=/opt/msgboard/bin/msgboard
+
 # Batteries-included default python: a dedicated venv first on PATH (system
 # python stays apt-owned/PEP-668 clean). One-off scripts get the data stack
 # without setup; real projects still build their own uv env on $AM_LOCAL.
@@ -316,7 +322,7 @@ RUN . /opt/agent-manager/cli-allowlist.sh \
     fi; \
     echo "  ----------------------------------------------------------"; \
     missing=""; \
-    for c in claude codex gemini agy cursor-agent opencode openclaw hermes fx vibe ccusage uv hf; do \
+    for c in claude codex agy cursor-agent opencode pi openclaw hermes fx vibe ccusage uv hf; do \
       case "$c" in \
         agy) id=antigravity ;; \
         cursor-agent) id=cursor ;; \
@@ -368,7 +374,7 @@ COPY --chown=node:node session.bashrc /app/
 # tell whether a PR stack needs a full rebuild instead (server/src/dev-preview.js
 # REBUILD_FILES; the playwright pin is read from web/package.json). Small, and
 # inert unless the Space sets AM_DEV_PREVIEW=1.
-COPY --chown=node:node Dockerfile .dockerignore entrypoint.sh codex-requirements.toml gemini-system-defaults.json am-install-clis /app/.image-inputs/
+COPY --chown=node:node Dockerfile .dockerignore entrypoint.sh codex-requirements.toml am-install-clis /app/.image-inputs/
 COPY --chown=node:node scripts/am-codex-repin-hook.sh scripts/cli-allowlist.sh /app/.image-inputs/scripts/
 COPY --chown=node:node web/package.json web/package-lock.json /app/.image-inputs/web/
 
