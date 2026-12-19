@@ -14,11 +14,13 @@ Delegations that used to hang or get lost now finish or fail loudly. In producti
 - Renaming a session, or `/clear` on a parent pane, no longer makes a job stale.
 - Failed callbacks retry after 5 s, 15 s, then every 60 s.
 - Terminal jobs and receipts older than 30 days are deleted (hourly prune).
-- A hung state or observe call (10 s timeout) no longer freezes all jobs.
+- A hung state, observe or prepare call (10 s timeout) no longer freezes all jobs; create answers `503 prepare-timeout` when the target cannot be inspected in time.
+- A queued prompt survives a transient failure of the re-pin (it retries with backoff); only a decision error ends it.
+- A state-tier job (for example a local Codex pane) left `dispatch-uncertain` resolves after 5 minutes instead of 24 h.
 
 Local Codex panes are unchanged: they stay on the state tier. Plan iteration it-7 is not built (see Known limits). Nothing is switched on by a flag; this applies as soon as Agent Manager restarts.
 
-Evidence for the 5-minute deadline: on 133 matched Claude jobs the prompt appeared in the transcript p50 0.39 s and p99 1.4 s after create. One outlier at 352 s retried dispatch 8 times and was confirmed at 352 s. The deadline counts from the confirmed dispatch, so it does not affect that job.
+Evidence for the 5-minute deadline: for Vibe, the 4 production jobs with a readable journal timestamp show the prompt 0.5, 0.5, 0.6 and 2.7 s after create (the other 14 cannot be timed: Vibe compacts its early journal records). That is a small sample; the outcome is final, so a Vibe prompt that appears later than 5 minutes is reported `turn-not-matched` and not re-reported. Check 2 below confirms Vibe on the live system. On 133 matched Claude jobs the prompt appeared in the transcript p50 0.39 s and p99 1.4 s after create. One outlier at 352 s retried dispatch 8 times and was confirmed at 352 s. The deadline counts from the confirmed dispatch, so it does not affect that job.
 
 ## Before deploy
 

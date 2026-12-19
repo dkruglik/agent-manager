@@ -89,8 +89,11 @@ typed. AM types it when the target rests, up to the 24 h expiry (then
 `dispatch-not-confirmed`). Every re-dispatch, including one after
 `input-line-busy`, re-reads the transcript pin and the expected text just
 before typing, so a pane cleared meanwhile is watched in its new session. A
-re-prepare that finds the target busy again counts no attempt; one that fails
-ends the job `dispatch-uncertain` with the error code. Still `409`: an
+re-prepare that finds the target busy again counts no attempt. One that fails
+with a decision error (stale identity, unsupported pair, no trace) ends the job
+(`stale`, or `dispatch-uncertain` with the error code). Any other failure
+(timeout, socket or file error) keeps the prompt and retries after 5 s, 15 s,
+then every 60 s, up to the attempt cap; nothing is typed meanwhile. Still `409`: an
 incompatible active job (`delegation-busy` from another job), limits,
 self-delegation, an id conflict and an unsupported pair.
 
@@ -154,7 +157,8 @@ resolves `uncertain` (`turn-not-matched`) and the callback is sent. Its text
 starts with a line saying AM did not see the prompt; read the child before
 relying on it. A job left `dispatch-uncertain`, or restored in `dispatching`,
 and unmatched 5 minutes after its last dispatch attempt resolves `uncertain`
-(`dispatch-not-confirmed`). Cursor targets are exempt: Cursor writes nothing
+(`dispatch-not-confirmed`); this rule covers state-tier targets too. Cursor
+targets are exempt: Cursor writes nothing
 until its turn ends, so they keep the 24 h rule.
 
 Once an outcome is known the callback has a 24 h window. If it has not landed
@@ -168,7 +172,9 @@ Retention: terminal jobs and their callback receipts are deleted 30 days after
 their last update (an hourly pass). A deleted job's id is new work and its GET
 is `404`, so a notify `requestId` is idempotent for about 30 days. A state or
 observe call that does not settle within 10 s skips that job for one tick
-instead of stopping all jobs.
+instead of stopping all jobs; a `prepare` that does not settle in 10 s makes
+create answer `503 prepare-timeout` with nothing typed. Typing itself is never
+timed out, because a timeout would not stop it.
 
 ### Queued prompts: the outbox and the requestId
 
