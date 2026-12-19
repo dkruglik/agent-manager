@@ -164,13 +164,53 @@ try {
     // Sidebar frame states (#242/#244, 2026-11-10): 814,413 -> 816,076 (+1,663)
     // for the row marks, legend, unread wiring and the working -> done hold, all
     // drawn by the sidebar on first paint. Raised to 797.
+    // Reader: always load back to the last prompt (#236, 2026-11-03): main
+    // 812,680 here, this branch 814,327 (+1,647): +308 for the fill itself
+    // (holdsPrompt, FILL_PROMPT_*, the top row's warning) and +1,339 for the
+    // review's fixes (keepLeadKey, pinFirstRowBottom, size-based charging,
+    // the poll guard). All of it is the main reader's store, model and scroll
+    // anchoring, which the entry carries. 795 is 247 short; raised to 796,
+    // ~0.8 kB of headroom.
+    // The re-review's fixes (1a2b919) add 1,447 more: 815,774. Identity keys
+    // for steps (stepKeys) and the lead exchange (keepLeadKey on tool and
+    // message ids), the exhaustive block-size switch and the pin's geometry
+    // check; the same eager reader code. 670 over 796; raised to 797, 354 of
+    // headroom.
+    // #236 rebased onto main after the sidebar frame states (2026-11-22): main
+    // 816,076, merged 818,426 (+2,350), the reader fill and its review fixes
+    // above, all eager reader code. 2,298 over 797; raised to 800, 774 of
+    // headroom.
+    // Reader <-> terminal switch (#214, 2026-11-30): main 815,496 -> 817,163
+    // (+1,667). TerminalPane is +1,261 of it: holding a hidden terminal's frames
+    // and parking its socket (onmessage/onclose) and keeping both surfaces
+    // mounted. That code runs in the same task as the mode switch, so it
+    // cannot wait on a lazy chunk; the rest is App's warm set (+lib/warmPanes)
+    // and the reader prewarm. 11 over 798, so raised to 799.
+    // #214 rebased onto main after #236 (2026-11-30): main 818,792, this branch
+    // 820,440 (+1,648, the same code). 216 over 801; raised to 802, 808 of
+    // headroom.
+    // Failed-delivery red mark (2026-11-30): main 821,122 (126 under 802),
+    // this branch 821,692 (+570: rowMark's deliveryError, the Overview card's
+    // note with its Dismiss, the dismiss call). It marks the sidebar row, the
+    // Overview card and the pane header, all entry surfaces, so it cannot wait
+    // on a lazy chunk. 444 over 802; raised to 803, 580 of headroom.
+    // Remove Gemini CLI (#269, 2026-11-30): main 821,692, this branch 823,174
+    // (+1,482: Logo's unavailable-CLI glyph and dark-theme fallback, cliNotice
+    // for removed CLIs on Sidebar/Overview/pane, and TerminalPane's non-retriable
+    // WS close code 4004 refusal state). All entry-surface code, none lazy-able.
+    // 902 over 803; raised to 805 (1,146 of headroom, above toolchain variance).
     // Phone drags on the alternate screen (2026-11-21): 815,509 -> 816,204
     // (+695), 76 over 797, for lib/touchWheel.ts and its wiring in the
     // terminal's touch handler, which runs on first paint. Raised to 798.
     // Cursor clear-and-reprint follow (2026-11-23): 816,633 -> 817,625 (+992),
     // 473 over 798, for lib/terminalClearFollow.ts and its wiring in the
     // terminal's output handler, which runs on first paint. Raised to 799.
-    assert.ok(entry.length <= 799 * 1024, `entry chunk is ${(entry.length / 1024).toFixed(0)} kB, over the 799 kB budget`);
+    // Merge of huggingface/main with the fork (2026-12): both sides' entry code
+    // is eager. Measured 855 kB on the merge (theirs 805, fork 799 before): the
+    // pi harness, boards and usage overview from main plus the fork's cursor,
+    // vibe and delegation UI. The panel-marker check below still holds, so no
+    // lazy panel leaked into the entry. Raised to 856.
+    assert.ok(entry.length <= 856 * 1024, `entry chunk is ${(entry.length / 1024).toFixed(0)} kB, over the 856 kB budget`);
     // One literal only that panel's module contains — a dynamic import that
     // merely wraps an unchanged graph would leave these in the entry.
     for (const [panel, marker] of [

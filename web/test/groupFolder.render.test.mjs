@@ -125,7 +125,9 @@ try {
 
     const clickAddOnGroup = async (groupName) => {
       await page.locator(`button.g-add[title="New agent in ${groupName}"]`).click({ force: true });
-      return (await page.locator('.controls .fp-path').innerText()).trim();
+      const path = (await page.locator('.controls .fp-path').innerText()).trim();
+      await page.keyboard.press('Escape'); // the create panel is a modal over the sidebar; close it before the next + click
+      return path;
     };
 
     assert.equal(await clickAddOnGroup('Explicit Team'), 'my-team');

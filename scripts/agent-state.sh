@@ -32,11 +32,10 @@ CODEX_HOME="${CODEX_HOME:-$AM_LOCAL/codex-home}"
 CODEX_DURABLE="${CODEX_DURABLE:-$DATA_DIR/state/codex}"
 CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$AM_LOCAL/agent-state/claude}"
 CLAUDE_DURABLE="${CLAUDE_DURABLE:-$DATA_DIR/state/claude}"
-GEMINI_CLI_HOME="${GEMINI_CLI_HOME:-$AM_LOCAL/agent-state/gemini-home}"
-GEMINI_LIVE="${GEMINI_LIVE:-$GEMINI_CLI_HOME/.gemini}"
-GEMINI_DURABLE="${GEMINI_DURABLE:-$DATA_DIR/state/gemini}"
 OPENCLAW_STATE_DIR="${OPENCLAW_STATE_DIR:-$AM_LOCAL/oc-home/.openclaw}"
 OPENCLAW_DURABLE="${OPENCLAW_DURABLE:-$DATA_DIR/state/openclaw-backup}"
+PI_CODING_AGENT_DIR="${PI_CODING_AGENT_DIR:-$AM_LOCAL/pi-agent}"
+PI_DURABLE="${PI_DURABLE:-$DATA_DIR/state/pi}"
 OPENCODE_LIVE="${OPENCODE_LIVE:-$AM_LOCAL/opencode-share}"
 OPENCODE_DURABLE="${OPENCODE_DURABLE:-$DATA_DIR/state/opencode}"
 HERMES_LIVE="${HERMES_LIVE:-$AM_LOCAL/hermes}"
@@ -325,6 +324,16 @@ mark_checkpoint_floor() {
 # `.~tmp~` is where --delay-updates keeps a file until its rename. An rsync
 # that died left some behind in the durable trees; they are never state, so no
 # restore brings one back and no checkpoint copies one out again.
+# --temp-dir: every rsync that writes onto $DATA_DIR keeps its temporaries on
+# LOCAL disk. Its default temporary is `.<name>.XXXXXX` beside the target, and
+# the bucket mount refuses to create any name starting with `._` (EACCES), so
+# every `_`-prefixed file (`__init__.py`, `_config.yml`) failed with exit 23.
+# A temporary in --temp-dir is `<name>.XXXXXX` and never on the mount. Its
+# rename to $DATA_DIR crosses filesystems (EXDEV), so rsync copies it to
+# `.~tmp~/<name>` there and --delay-updates renames that into place at the
+# end. --delay-updates is what keeps this atomic: without it, rsync answers
+# EXDEV by writing over the target in place. So the two always go together,
+# and the directory is one per pass, removed when the pass ends.
 rsync_tree() {
   bounded "rsync from ${SRC_DESC:-$DATA_DIR}" "" rsync --exclude '.~tmp~/' --exclude '**/.~tmp~/***' "$@"; _rs_rc=$?
   [ "$_rs_rc" -eq 24 ] && _rs_rc=0
@@ -395,9 +404,15 @@ rsync_adapter() {
         --exclude '**/cache/***' --exclude '**/.tmp/***' --exclude '**/mcp-oauth-locks/***' \
         --exclude '/tmp/***' --exclude '/plugins/.remote-plugin-install-staging/***' "$@" ;;
     claude)
-      if [ "$_dir" = restore ]; then rsync_tree --exclude '/backups/***' "$@"; else rsync_tree "$@"; fi ;;
+      # skills/synced/ is Claude Code's cache of the account's claude.ai skills,
+      # downloaded again on start, so it is never checkpointed or restored.
+      # (Before #265 moved rsync temp files to local disk, their `__init__.py`
+      # files also triggered EACCES on the bucket's `._` temp-name restriction.)
+      if [ "$_dir" = restore ]; then rsync_tree --exclude '/backups/***' --exclude '/skills/synced/***' "$@"
+      else rsync_tree --exclude '/skills/synced/***' "$@"; fi ;;
     fx)
       rsync_tree --exclude '*.lock' --exclude 'index.pending' "$@" ;;
+    pi) rsync_tree --exclude '*.lock' --exclude '/bin/***' --exclude '/tmp/***' "$@" ;;
     antigravity)
       # Databases go through checkpoint_antigravity, never a raw copy. On a
       # restore, the valid live databases restore_antigravity listed stay as
@@ -631,7 +646,7 @@ checkpoint_tree() {
   hint="$stamp.batch"
   ct_work="$stamp.work.$$"
   rm -rf "$ct_work"
-  mkdir -p "$ct_work"
+  mkdir -p "$ct_work/rsync-tmp"
   mark_checkpoint_floor "$next"
   : > "$ct_work/old"; : > "$ct_work/keep.first"; : > "$ct_work/keep.last"
   : > "$ct_work/untested"; : > "$ct_work/single"
@@ -684,8 +699,9 @@ checkpoint_tree() {
     # the remote tree every 15 seconds — a critical property on the bucket
     # mount. Destination temporaries close before rename, retaining the prior
     # object if this process dies during transfer.
+    # --temp-dir on local disk: see rsync_tree.
     rsync_adapter checkpoint "$key" -a -r --from0 --files-from="$ct_chunk" --delay-updates \
-      "$live/" "$durable/" 2> "$ct_work/err"; ct_one=$?
+      --temp-dir="$ct_work/rsync-tmp" "$live/" "$durable/" 2> "$ct_work/err"; ct_one=$?
     if [ "$ct_one" -eq 0 ]; then
       cat "$ct_work/err" >&2
       ct_copied=$((ct_copied + ct_count))
@@ -886,6 +902,7 @@ checkpoint_sqlite_tree() {
   stage_dir="$AM_LOCAL/agent-state-snapshots"
   mkdir -p "$stage_dir" "$durable/checkpoints"
   staged="$stage_dir/$checkpoint_name.$$.tmp"
+  sqlite_tmp="$stage_dir/$checkpoint_name.$$.rsync-tmp"
   rm -f "$staged"
   escaped=$(printf '%s' "$staged" | sed "s/'/''/g")
 
@@ -905,7 +922,10 @@ checkpoint_sqlite_tree() {
     FAIL_REASON="the backup of $source is not a valid database; the previous checkpoint is kept"; FAIL_PATHS="$db_name"
     return 1
   fi
-  guard rsync -a -I --delay-updates "$staged" "$durable/checkpoints/$checkpoint_name" 2> "$staged.err"; sqlite_rc=$?
+  # --temp-dir on local disk: see rsync_tree.
+  rm -rf "$sqlite_tmp"; mkdir -p "$sqlite_tmp"
+  guard rsync -a -I --delay-updates --temp-dir="$sqlite_tmp" "$staged" "$durable/checkpoints/$checkpoint_name" 2> "$staged.err"; sqlite_rc=$?
+  rm -rf "$sqlite_tmp"
   cat "$staged.err" >&2
   if [ "$sqlite_rc" -ne 0 ]; then
     FAIL_RC="$sqlite_rc" FAIL_PATHS="checkpoints/$checkpoint_name"
@@ -1016,6 +1036,8 @@ checkpoint_antigravity() {
   stage_dir="$AM_LOCAL/agent-state-snapshots"
   mkdir -p "$stage_dir"
   staged="$stage_dir/antigravity.$$.tmp"
+  agy_tmp="$stage_dir/antigravity.$$.rsync-tmp"
+  rm -rf "$agy_tmp"; mkdir -p "$agy_tmp"
   db_failed=0
   while IFS= read -r rel; do
     [ -s "$live/$rel" ] || continue
@@ -1024,7 +1046,8 @@ checkpoint_antigravity() {
     if agy_backup "$live/$rel" "$staged"; then
       mkdir -p "$(dirname "$durable/$rel")"
       # -I, as in checkpoint_sqlite_tree: same size and second is not "unchanged".
-      guard rsync -a -I --delay-updates "$staged" "$durable/$rel" && continue
+      # --temp-dir on local disk: see rsync_tree.
+      guard rsync -a -I --delay-updates --temp-dir="$agy_tmp" "$staged" "$durable/$rel" && continue
     fi
     tries=$(awk -v r="$rel" '{ n = $1; sub(/^[0-9]+ /, "") } $0 == r { print n; exit }' "$db_retry" 2>/dev/null)
     tries=$(( ${tries:-0} + 1 ))
@@ -1039,7 +1062,7 @@ checkpoint_antigravity() {
       [ -n "$FAIL_REASON" ] || FAIL_REASON="could not take a consistent copy of a database"
     fi
   done < "$db_list"
-  rm -f "$staged" "$db_list"
+  rm -rf "$staged" "$db_list" "$agy_tmp"
   mv "$retry_next" "$db_retry"
   mv "$left_next" "$db_left"
   mv "$db_next" "$db_stamp"
@@ -1244,8 +1267,8 @@ MIRROR_ROOT="$AM_LOCAL/agent-state-mirror"
 MOUNT_LOCK="$AM_LOCAL/agent-state-mount-read.lock"
 
 # The bucket mounted at $DATA_DIR, from GET /api/spaces/$SPACE_ID — the same
-# source backup.js/visibility.js use. Prints the bucket id, or nothing when
-# there is no bucket at $DATA_DIR (local disk). Returns non-zero, with the
+# source visibility.js uses. Prints the bucket id, or nothing when there
+# is no bucket at $DATA_DIR (local disk). Returns non-zero, with the
 # reason on stderr, when it CANNOT TELL.
 bucket_id() {
   [ -n "${AGENT_STATE_BUCKET:-}" ] && { echo "$AGENT_STATE_BUCKET"; return 0; }
@@ -1280,6 +1303,8 @@ mirror_filters() {
         '- db-backups/*' '- */db-backups/*' '- plugins/.remote-plugin-install-staging/*' \
         '- mcp-oauth-locks/*' '- */mcp-oauth-locks/*' \
         '- *.sqlite*' '- *.db' '- *.db-*' '- *-wal' '- *-shm' ;;
+    pi)
+      printf '%s\n' '- *.lock' '- bin/*' '- tmp/*' ;;
     fx)
       printf '%s\n' '- *.lock' '- index.pending' '- */index.pending' ;;
     cursor)
@@ -1323,7 +1348,7 @@ mirror_filters() {
           | grep -E '^\.claude\.json\.backup\.[0-9]+$' | sort -t . -k 5,5n | tail -n "$KEEP_CLAUDE_BACKUPS" \
           | sed 's|^|+ backups/|'
       fi
-      echo '- backups/*' ;;
+      printf '%s\n' '- skills/synced/*' '- backups/*' ;;  # synced skills: see rsync_adapter
   esac
 }
 
@@ -1425,8 +1450,8 @@ restore_codex() { restore_tree codex "$1" "$CODEX_HOME"; }
 restore_claude() {
   restore_tree claude "$1" "$CLAUDE_CONFIG_DIR" "projects file-history" && restore_claude_backups "$1"
 }
-restore_gemini() { restore_tree gemini "$1" "$GEMINI_LIVE"; }
 restore_openclaw() { restore_tree openclaw "$1" "$OPENCLAW_STATE_DIR"; }
+restore_pi() { restore_tree pi "$1" "$PI_CODING_AGENT_DIR"; }
 restore_opencode() { restore_sqlite_tree "$1" "$OPENCODE_LIVE" opencode.db opencode.db; }
 restore_hermes() { restore_sqlite_tree "$1" "$HERMES_LIVE" state.db state.db; }
 restore_fx() { restore_tree fx "$1" "$FX_LIVE"; }
@@ -1464,18 +1489,20 @@ checkpoint_home() {
   checkpoint_tree home "$1" "$2"
 }
 
-ADAPTERS="codex claude gemini openclaw opencode hermes fx antigravity cursor vibe"
+ADAPTERS="codex claude openclaw pi opencode hermes fx antigravity cursor vibe"
 [ "$HOME_ENABLED" = 1 ] && ADAPTERS="$ADAPTERS home"
 live_of() {
   case "$1" in
-    codex) echo "$CODEX_HOME" ;; claude) echo "$CLAUDE_CONFIG_DIR" ;; gemini) echo "$GEMINI_LIVE" ;;
+    codex) echo "$CODEX_HOME" ;; claude) echo "$CLAUDE_CONFIG_DIR" ;;
+    pi) echo "$PI_CODING_AGENT_DIR" ;;
     openclaw) echo "$OPENCLAW_STATE_DIR" ;; opencode) echo "$OPENCODE_LIVE" ;; hermes) echo "$HERMES_LIVE" ;;
     fx) echo "$FX_LIVE" ;; antigravity) echo "$ANTIGRAVITY_LIVE" ;; cursor) echo "$CURSOR_LIVE" ;; vibe) echo "$VIBE_LIVE" ;; home) echo "$HOME_LIVE" ;;
   esac
 }
 durable_of() {
   case "$1" in
-    codex) echo "$CODEX_DURABLE" ;; claude) echo "$CLAUDE_DURABLE" ;; gemini) echo "$GEMINI_DURABLE" ;;
+    codex) echo "$CODEX_DURABLE" ;; claude) echo "$CLAUDE_DURABLE" ;;
+    pi) echo "$PI_DURABLE" ;;
     openclaw) echo "$OPENCLAW_DURABLE" ;; opencode) echo "$OPENCODE_DURABLE" ;; hermes) echo "$HERMES_DURABLE" ;;
     fx) echo "$FX_DURABLE" ;; antigravity) echo "$ANTIGRAVITY_DURABLE" ;; cursor) echo "$CURSOR_DURABLE" ;; vibe) echo "$VIBE_DURABLE" ;; home) echo "$HOME_DURABLE" ;;
   esac
@@ -1608,11 +1635,14 @@ if [ "$MODE" = migrate-antigravity ]; then
     *) echo "usage: $0 migrate-antigravity <dir named antigravity-cli or config>" >&2; exit 2 ;;
   esac
   mkdir -p "$ANTIGRAVITY_DURABLE"
-  if ! rsync_adapter checkpoint antigravity -a --update "$legacy" "$ANTIGRAVITY_DURABLE/"; then
+  stage_dir="$AM_LOCAL/agent-state-snapshots"
+  # --temp-dir on local disk, with --delay-updates: see rsync_tree.
+  migrate_tmp="$stage_dir/antigravity-migrate.$$.rsync-tmp"
+  rm -rf "$migrate_tmp"; mkdir -p "$stage_dir" "$migrate_tmp"
+  if ! rsync_adapter checkpoint antigravity -a --update --delay-updates --temp-dir="$migrate_tmp" "$legacy" "$ANTIGRAVITY_DURABLE/"; then
+    rm -rf "$migrate_tmp"
     echo "agent-state: could not migrate $legacy" >&2; exit 1
   fi
-  stage_dir="$AM_LOCAL/agent-state-snapshots"
-  mkdir -p "$stage_dir"
   staged="$stage_dir/antigravity-migrate.$$.tmp"
   moved=0 skipped=0
   list="$stage_dir/antigravity-migrate.$$.list"
@@ -1621,14 +1651,14 @@ if [ "$MODE" = migrate-antigravity ]; then
     src="$parent/$rel" dst="$ANTIGRAVITY_DURABLE/$rel"
     # --update, as for every other file: a newer durable copy stays.
     if [ -e "$dst" ] && [ "$dst" -nt "$src" ] && { [ ! -e "$src-wal" ] || [ "$dst" -nt "$src-wal" ]; }; then continue; fi
-    if agy_backup "$src" "$staged" && mkdir -p "$(dirname "$dst")" && rsync -a "$staged" "$dst"; then
+    if agy_backup "$src" "$staged" && mkdir -p "$(dirname "$dst")" && rsync -a --delay-updates --temp-dir="$migrate_tmp" "$staged" "$dst"; then
       moved=$((moved + 1))
     else
       echo "agent-state: could not take a consistent copy of $src; it stays in the rollback copy" >&2
       skipped=$((skipped + 1))
     fi
   done < "$list"
-  rm -f "$staged" "$list"
+  rm -rf "$staged" "$list" "$migrate_tmp"
   log "migrate: $legacy: $moved database(s) copied through SQLite's backup, $skipped left in the rollback copy"
   exit 0
 fi
@@ -1731,9 +1761,20 @@ if [ "$MODE" = prune ]; then
     return "$_rm_rc"
   }
   prune_subtree() {
-    _root="$1"
+    _base="$1" _rel="$2" _root="$1/$2"
     [ -e "$_root" ] || [ -L "$_root" ] || return 0
-    if [ -L "$_root" ]; then log "prune: left ${_root#"$DATA_DIR"/} alone (a symlink)"; return 0; fi
+    _cur="$_base"
+    if [ -L "$_cur" ]; then log "prune: left ${_root#"$DATA_DIR"/} alone (a symlink)"; return 0; fi
+    _rest="$_rel"
+    while [ -n "$_rest" ]; do
+      _part="${_rest%%/*}"
+      _cur="$_cur/$_part"
+      if [ -L "$_cur" ]; then log "prune: left ${_root#"$DATA_DIR"/} alone (a symlink)"; return 0; fi
+      case "$_rest" in
+        */*) _rest="${_rest#*/}" ;;
+        *) _rest="" ;;
+      esac
+    done
     [ -d "$_root" ] && [ "$budget" -gt 0 ] || return 0
     find "$_root" \( -type f -o -type l \) -print0 | head -z -n "$budget" > "$WORK/list"
     _n=$(tr -cd '\0' < "$WORK/list" | wc -c | tr -d ' ')
@@ -1745,8 +1786,9 @@ if [ "$MODE" = prune ]; then
     [ "$_n" -gt 0 ] && log "prune: ${_root#"$DATA_DIR"/}: removed $_n files"
   }
   for rel in .tmp tmp cache mcp-oauth-locks plugins/cache plugins/.remote-plugin-install-staging; do
-    prune_subtree "$CODEX_DURABLE/$rel"
+    prune_subtree "$CODEX_DURABLE" "$rel"
   done
+  prune_subtree "$CLAUDE_DURABLE" "skills/synced"
   # Claude config backups beyond the newest few. What to keep and what to
   # delete come from ONE listing, read and acted on while holding the
   # checkpoint lock, so a backup a checkpoint publishes is either in that
@@ -1811,7 +1853,7 @@ fi
 # (whose environment exports these very paths) orphaned six open Codex
 # rollouts. At boot no agent runs yet, so the check costs nothing there.
 open_in_live_roots() {
-  ls -l /proc/[0-9]*/fd 2>/dev/null | awk -v roots="$CODEX_HOME|$CLAUDE_CONFIG_DIR|$GEMINI_LIVE|$OPENCLAW_STATE_DIR|$OPENCODE_LIVE|$HERMES_LIVE|$FX_LIVE|$ANTIGRAVITY_LIVE|$CURSOR_LIVE|$VIBE_LIVE" '
+  ls -l /proc/[0-9]*/fd 2>/dev/null | awk -v roots="$CODEX_HOME|$CLAUDE_CONFIG_DIR|$OPENCLAW_STATE_DIR|$PI_CODING_AGENT_DIR|$OPENCODE_LIVE|$HERMES_LIVE|$FX_LIVE|$ANTIGRAVITY_LIVE|$CURSOR_LIVE|$VIBE_LIVE" '
     BEGIN { n = split(roots, r, "|") }
     /^\/proc\/[0-9]+\/fd:$/ { pid = $0; sub(/^\/proc\//, "", pid); sub(/\/fd:$/, "", pid); next }
     / -> / { t = $0; sub(/^.* -> /, "", t)
@@ -1934,8 +1976,8 @@ if [ "$MODE" = restore ]; then
 else
   run_checkpoint codex checkpoint_tree codex "$CODEX_HOME" "$CODEX_DURABLE"
   run_checkpoint claude checkpoint_tree claude "$CLAUDE_CONFIG_DIR" "$CLAUDE_DURABLE"
-  run_checkpoint gemini checkpoint_tree gemini "$GEMINI_LIVE" "$GEMINI_DURABLE"
   run_checkpoint openclaw checkpoint_tree openclaw "$OPENCLAW_STATE_DIR" "$OPENCLAW_DURABLE"
+  run_checkpoint pi checkpoint_tree pi "$PI_CODING_AGENT_DIR" "$PI_DURABLE"
   run_checkpoint opencode checkpoint_sqlite_tree "$OPENCODE_LIVE" "$OPENCODE_DURABLE" opencode.db opencode.db
   run_checkpoint hermes checkpoint_sqlite_tree "$HERMES_LIVE" "$HERMES_DURABLE" state.db state.db
   run_checkpoint fx checkpoint_tree fx "$FX_LIVE" "$FX_DURABLE"

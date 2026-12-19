@@ -45,7 +45,6 @@ const MAIN = {
   '.dockerignore': '**/node_modules\n',
   'entrypoint.sh': '#!/bin/sh\n',
   'codex-requirements.toml': '# req\n',
-  'gemini-system-defaults.json': '{}\n',
   'scripts/cli-allowlist.sh': '# allowlist\n',
   'am-install-clis': '# none\n',
 };

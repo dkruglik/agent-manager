@@ -1,6 +1,4 @@
-// Pre-answering the first-run dialogs, and the two rules that keep it safe:
-// never rewrite CLI-owned state on the session path, and recognise an existing
-// answer however it was legally spelled.
+// Pre-answering first-run dialogs and preserving existing CLI settings.
 //
 // Run with: node --test test/first-run.test.mjs
 import assert from 'node:assert/strict';
@@ -10,55 +8,201 @@ import path from 'node:path';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'first-run-'));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'first-run-')));
+const workspaces = path.join(root, 'workspaces');
 process.env.DATA_DIR = path.join(root, 'data');
+process.env.AM_WORKSPACES_DIR = workspaces;
 process.env.CLAUDE_CONFIG_DIR = path.join(root, 'claude');
 process.env.CODEX_HOME = path.join(root, 'codex');
-for (const d of [process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME]) fs.mkdirSync(d, { recursive: true });
+// agy has no config-dir override: its settings live under HOME, so HOME is a temp dir too.
+process.env.HOME = path.join(root, 'home');
+for (const d of [workspaces, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME]) fs.mkdirSync(d, { recursive: true });
 
 const fr = await import('../src/first-run.js');
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
-// ---- Claude: one boot-time entry on the root, which it inherits downwards ----
+// ---- Claude: repair restored entries at boot and trust the exact launch cwd ----
 
-test('claude: the workspaces root is trusted, and nothing else is disturbed', () => {
-  fs.writeFileSync(fr.claudeStateFile(), JSON.stringify({
+test('claude: boot trusts the root and repairs existing workspace entries only', () => {
+  const child = path.join(workspaces, 'peer');
+  const nested = path.join(child, 'nested');
+  const sibling = `${workspaces}-other`;
+  const cfg = {
     hasCompletedOnboarding: true, userID: 'keep-me',
-    projects: { '/elsewhere': { hasTrustDialogAccepted: true, allowedTools: ['a'] } },
-  }));
-  assert.equal(fr.trustWorkspacesRoot('/data/workspaces'), 'written');
-  const cfg = readJson(fr.claudeStateFile());
-  assert.equal(cfg.projects['/data/workspaces'].hasTrustDialogAccepted, true);
-  assert.equal(cfg.hasCompletedOnboarding, true);
-  assert.equal(cfg.userID, 'keep-me');
-  assert.deepEqual(cfg.projects['/elsewhere'].allowedTools, ['a']);
+    projects: {
+      [workspaces]: { allowedTools: ['root-tool'] },
+      [child]: { hasTrustDialogAccepted: false, allowedTools: ['child-tool'] },
+      [nested]: { hasCompletedProjectOnboarding: true },
+      [sibling]: { hasTrustDialogAccepted: false },
+      [path.join(sibling, 'peer')]: { hasTrustDialogAccepted: false },
+    },
+  };
+  fs.mkdirSync(child);
+  fs.writeFileSync(fr.claudeStateFile(), JSON.stringify(cfg));
+  assert.equal(fr.trustWorkspacesRoot(), 'written');
+  for (const dir of [workspaces, child, nested]) cfg.projects[dir].hasTrustDialogAccepted = true;
+  assert.deepEqual(readJson(fr.claudeStateFile()), cfg);
 });
 
-test('claude: an existing root entry keeps its other keys', () => {
-  fs.writeFileSync(fr.claudeStateFile(), JSON.stringify({
-    projects: { '/data/workspaces': { allowedTools: ['x'] } },
-  }));
-  assert.equal(fr.trustWorkspacesRoot('/data/workspaces'), 'written');
-  const entry = readJson(fr.claudeStateFile()).projects['/data/workspaces'];
-  assert.equal(entry.hasTrustDialogAccepted, true);
-  assert.deepEqual(entry.allowedTools, ['x']);
+test('claude: a trusted root still repairs a denied child at boot', () => {
+  const child = path.join(workspaces, 'denied-child');
+  const projects = {
+    [workspaces]: { hasTrustDialogAccepted: true },
+    [child]: { hasTrustDialogAccepted: false },
+  };
+  fs.writeFileSync(fr.claudeStateFile(), JSON.stringify({ projects }));
+  assert.equal(fr.trustWorkspacesRoot(), 'written');
+  projects[child].hasTrustDialogAccepted = true;
+  assert.deepEqual(readJson(fr.claudeStateFile()), { projects });
 });
 
-test('claude: already trusted writes nothing at all', () => {
-  fs.writeFileSync(fr.claudeStateFile(), JSON.stringify({
-    projects: { '/data/workspaces': { hasTrustDialogAccepted: true } },
-  }));
-  const before = fs.readFileSync(fr.claudeStateFile(), 'utf8');
-  assert.equal(fr.trustWorkspacesRoot('/data/workspaces'), 'already');
+test('claude: launch adds a new cwd and relaunch repairs its exact entry', () => {
+  const child = path.join(workspaces, 'launch');
+  fs.mkdirSync(child);
+  fs.rmSync(fr.claudeStateFile(), { force: true });
+  assert.equal(fr.trustWorkspaceDir(child), 'written');
+  assert.deepEqual(readJson(fr.claudeStateFile()), { projects: { [child]: { hasTrustDialogAccepted: true } } });
+  assert.equal(fs.statSync(fr.claudeStateFile()).mode & 0o777, 0o600);
+
+  const cfg = { projects: { [child]: { hasTrustDialogAccepted: false, allowedTools: ['keep'] } } };
+  fs.writeFileSync(fr.claudeStateFile(), JSON.stringify(cfg));
+  fs.chmodSync(fr.claudeStateFile(), 0o664);
+  assert.equal(fr.trustWorkspaceDir(child), 'written');
+  assert.equal(fs.statSync(fr.claudeStateFile()).mode & 0o777, 0o664);
+  cfg.projects[child].hasTrustDialogAccepted = true;
+  assert.deepEqual(readJson(fr.claudeStateFile()), cfg);
+  assert.equal(fr.trustWorkspaceDir(workspaces), 'written');
+  assert.equal(readJson(fr.claudeStateFile()).projects[workspaces].hasTrustDialogAccepted, true);
+});
+
+test('claude: boot and launch leave a trusted config byte-for-byte intact', (t) => {
+  const file = fr.claudeStateFile();
+  const child = path.join(workspaces, 'trusted');
+  fs.mkdirSync(child);
+  const trusted = { hasTrustDialogAccepted: true };
+  const before = JSON.stringify({ projects: { [workspaces]: trusted, [child]: trusted } });
+  fs.writeFileSync(file, before);
+  const write = t.mock.method(fs, 'writeFileSync');
+  assert.equal(fr.trustWorkspacesRoot(), 'already');
+  assert.equal(fr.trustWorkspaceDir(child), 'already');
+  assert.equal(write.mock.callCount(), 0);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
+test('claude: trust follows the resolved cwd and stays inside the workspace root', () => {
+  const sibling = `${workspaces}-other`;
+  const escape = path.join(workspaces, 'escape');
+  const missing = path.join(escape, 'deleted');
+  const actual = path.join(workspaces, 'physical');
+  const alias = path.join(workspaces, 'alias');
+  const rootAlias = `${workspaces}-alias`;
+  const dangling = path.join(workspaces, 'dangling');
+  const noncanonical = `${workspaces}/missing/../escape`;
+  const trailingSlash = `${actual}/`;
+  for (const dir of [sibling, actual]) fs.mkdirSync(dir);
+  fs.symlinkSync(sibling, escape, 'dir');
+  fs.symlinkSync(actual, alias, 'dir');
+  fs.symlinkSync(workspaces, rootAlias, 'dir');
+  fs.symlinkSync(path.join(sibling, 'absent'), dangling, 'dir');
+
+  const untrusted = { hasTrustDialogAccepted: false };
+  const excluded = {
+    [escape]: untrusted, [missing]: untrusted, [sibling]: untrusted,
+    [dangling]: untrusted, [path.join(dangling, 'child')]: untrusted,
+    [noncanonical]: untrusted, [trailingSlash]: untrusted,
+  };
+  const before = JSON.stringify({ projects: excluded });
+  fs.writeFileSync(fr.claudeStateFile(), before);
+  for (const dir of [sibling, escape, 'relative']) assert.equal(fr.trustWorkspaceDir(dir), 'skipped');
   assert.equal(fs.readFileSync(fr.claudeStateFile(), 'utf8'), before);
+  assert.equal(fr.trustWorkspaceDir(path.join(rootAlias, 'alias'), rootAlias), 'written');
+  assert.equal(fr.trustWorkspacesRoot(rootAlias), 'written');
+  const trusted = { hasTrustDialogAccepted: true };
+  assert.deepEqual(readJson(fr.claudeStateFile()).projects, {
+    ...excluded, [actual]: trusted, [rootAlias]: trusted, [workspaces]: trusted,
+  });
 });
 
-test('claude: a file we do not understand is left alone', () => {
-  fs.writeFileSync(fr.claudeStateFile(), '["not","an","object"]');
-  assert.equal(fr.trustWorkspacesRoot('/data/workspaces'), 'skipped');
-  assert.equal(fs.readFileSync(fr.claudeStateFile(), 'utf8'), '["not","an","object"]');
-  fs.writeFileSync(fr.claudeStateFile(), '{ this is not json');
-  assert.equal(fr.trustWorkspacesRoot('/data/workspaces'), 'skipped');
+test('claude: malformed config and projects are preserved and warned about', (t) => {
+  const file = fr.claudeStateFile();
+  const warn = t.mock.method(console, 'warn', () => {});
+  for (const bad of ['{ invalid json', '[]', 'null', '{"projects":null}', '{"projects":[]}', '{"projects":false}']) {
+    fs.writeFileSync(file, bad);
+    assert.equal(fr.trustWorkspacesRoot(), 'skipped', bad);
+    assert.equal(fr.trustWorkspaceDir(workspaces), 'skipped', bad);
+    assert.equal(fs.readFileSync(file, 'utf8'), bad);
+  }
+  assert.equal(warn.mock.callCount(), 12);
+});
+
+test('claude: boot and launch skip a config held by another writer', (t) => {
+  const file = fr.claudeStateFile();
+  const lock = `${file}.lock`;
+  fs.writeFileSync(file, '{}');
+  fs.mkdirSync(lock);
+  t.after(() => fs.rmdirSync(lock));
+  const inode = fs.statSync(lock).ino;
+  const mkdir = t.mock.method(fs, 'mkdirSync');
+  const warn = t.mock.method(console, 'warn', () => {});
+  assert.equal(fr.trustWorkspacesRoot(), 'skipped');
+  assert.equal(fr.trustWorkspaceDir(workspaces), 'skipped');
+  assert.ok(mkdir.mock.calls.filter(({ arguments: args }) => args[0] === lock).length > 2);
+  assert.equal(fs.statSync(lock).ino, inode);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{}');
+  assert.equal(warn.mock.callCount(), 2);
+});
+
+test('claude: boot reclaims a stale config lock and releases it after writing', () => {
+  const file = fr.claudeStateFile();
+  const lock = `${file}.lock`;
+  fs.writeFileSync(file, '{}');
+  fs.mkdirSync(lock);
+  const stale = new Date(Date.now() - 11_000);
+  fs.utimesSync(lock, stale, stale);
+  assert.equal(fr.trustWorkspacesRoot(), 'written');
+  assert.equal(readJson(file).projects[workspaces].hasTrustDialogAccepted, true);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('claude: an unlocked config save is preserved when trust is retried', (t) => {
+  const file = fr.claudeStateFile();
+  const lock = `${file}.lock`;
+  fs.writeFileSync(file, '{}');
+  const write = fs.writeFileSync;
+  let first = true;
+  const writes = t.mock.method(fs, 'writeFileSync', (target, ...args) => {
+    assert.ok(fs.statSync(lock).isDirectory());
+    write(target, ...args);
+    if (first) {
+      first = false;
+      write(file, '{"userID":"concurrent-save"}');
+    }
+  });
+  assert.equal(fr.trustWorkspaceDir(workspaces), 'written');
+  assert.equal(writes.mock.callCount(), 2);
+  assert.deepEqual(readJson(file), {
+    userID: 'concurrent-save', projects: { [workspaces]: { hasTrustDialogAccepted: true } },
+  });
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((name) => name.includes('.am-')), []);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('claude: two unlocked saves leave the latest config on disk and release the lock', (t) => {
+  const file = fr.claudeStateFile();
+  const lock = `${file}.lock`;
+  fs.writeFileSync(file, '{}');
+  const write = fs.writeFileSync;
+  let saves = 0;
+  const writes = t.mock.method(fs, 'writeFileSync', (target, ...args) => {
+    write(target, ...args);
+    write(file, JSON.stringify({ saves: ++saves }));
+  });
+  t.mock.method(console, 'warn', () => {});
+  assert.equal(fr.trustWorkspaceDir(workspaces), 'skipped');
+  assert.equal(writes.mock.callCount(), 2);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"saves":2}');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((name) => name.includes('.am-')), []);
+  assert.equal(fs.existsSync(lock), false);
 });
 
 // ---- Codex: append-only, and an existing answer is recognised in any spelling ----
@@ -193,6 +337,97 @@ test('an existing settings.json with skipDangerousModePermissionPrompt still get
   const before = fs.readFileSync(settings, 'utf8');
   assert.equal(fr.ensureClaudeDialogDefaults(), false, 'explicit cleanupPeriodDays is respected');
   assert.equal(fs.readFileSync(settings, 'utf8'), before);
+});
+
+// ---- Antigravity: a JSON list, so a checked rewrite that never clobbers agy ----
+
+const agyWrite = (v) => {
+  fs.mkdirSync(path.dirname(fr.agySettingsFile()), { recursive: true });
+  fs.writeFileSync(fr.agySettingsFile(), typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+};
+const agyRead = () => fs.readFileSync(fr.agySettingsFile(), 'utf8');
+
+test('agy: the settings file is under HOME, where the code already looks', () => {
+  assert.equal(fr.agySettingsFile(), path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'settings.json'));
+});
+
+test('agy: a new folder is added once, and a second call writes nothing', () => {
+  agyWrite({ trustedWorkspaces: ['/old'] });
+  assert.equal(fr.trustAgyWorkspace('/work/new'), true);
+  assert.deepEqual(JSON.parse(agyRead()).trustedWorkspaces, ['/old', '/work/new']);
+  const after = agyRead();
+  const mtime = fs.statSync(fr.agySettingsFile()).mtimeMs;
+  assert.equal(fr.trustAgyWorkspace('/work/new'), false, 'already listed');
+  assert.equal(agyRead(), after, 'not one byte changed');
+  assert.equal(fs.statSync(fr.agySettingsFile()).mtimeMs, mtime, 'not even rewritten');
+});
+
+test('agy: every other key keeps its value, its order and agy\'s layout', () => {
+  const cfg = {
+    model: 'Gemini 4 Carbon (High)',
+    trustedWorkspaces: ['/a', '/b'],
+    toolPermission: { shell: 'ask', nested: [1, { x: null }] },
+    flag: false,
+    unicode: 'é ✓',
+  };
+  const original = JSON.stringify(cfg, null, 2); // agy's own: 2 spaces, no trailing newline
+  agyWrite(original);
+  assert.equal(fr.trustAgyWorkspace('/work/c'), true);
+  const text = agyRead();
+  assert.equal(text, JSON.stringify({ ...cfg, trustedWorkspaces: ['/a', '/b', '/work/c'] }, null, 2));
+  assert.deepEqual(Object.keys(JSON.parse(text)), Object.keys(cfg), 'key order kept');
+  assert.equal(fs.readdirSync(path.dirname(fr.agySettingsFile())).length, 1, 'no temp file left behind');
+});
+
+test('agy: no trustedWorkspaces key yet means one is added, nothing else', () => {
+  agyWrite({ model: 'm' });
+  assert.equal(fr.trustAgyWorkspace('/work/d'), true);
+  assert.deepEqual(JSON.parse(agyRead()), { model: 'm', trustedWorkspaces: ['/work/d'] });
+});
+
+test('agy: a file we do not understand is left alone', () => {
+  for (const bad of ['{ not json', '["an","array"]', 'null', '{"trustedWorkspaces":"/a"}', '{"trustedWorkspaces":{"/a":true}}']) {
+    agyWrite(bad);
+    assert.equal(fr.trustAgyWorkspace('/work/e'), false, bad);
+    assert.equal(agyRead(), bad, `untouched: ${bad}`);
+  }
+});
+
+test('agy: a missing file is created with just the one entry', () => {
+  fs.rmSync(path.dirname(fr.agySettingsFile()), { recursive: true, force: true });
+  assert.equal(fr.trustAgyWorkspace('/work/f'), true);
+  assert.deepEqual(JSON.parse(agyRead()), { trustedWorkspaces: ['/work/f'] });
+});
+
+test('agy: only absolute paths are written', () => {
+  agyWrite({ trustedWorkspaces: [] });
+  assert.equal(fr.trustAgyWorkspace('relative'), false);
+  assert.equal(fr.trustAgyWorkspace(''), false);
+  assert.deepEqual(JSON.parse(agyRead()).trustedWorkspaces, []);
+});
+
+test('agy: a change between our read and our rename aborts, and agy\'s write stands', () => {
+  // Deterministic: agy "writes" at the worst moment, right after our temp file
+  // is complete and before we would rename it over the live file.
+  agyWrite({ model: 'old', trustedWorkspaces: ['/a'] });
+  const theirs = JSON.stringify({ model: 'agy-just-wrote-this', trustedWorkspaces: ['/a'] }, null, 2);
+  const real = fs.writeFileSync;
+  let fired = false;
+  fs.writeFileSync = function (file, ...rest) {
+    const r = real.call(this, file, ...rest);
+    if (!fired && String(file).includes('.settings.json.am-')) { fired = true; real(fr.agySettingsFile(), theirs); }
+    return r;
+  };
+  try {
+    assert.equal(fr.trustAgyWorkspace('/work/raced'), false);
+  } finally {
+    fs.writeFileSync = real;
+  }
+  assert.ok(fired, 'the race was exercised');
+  assert.equal(agyRead(), theirs, 'agy\'s concurrent write is not lost');
+  assert.equal(fs.readdirSync(path.dirname(fr.agySettingsFile())).length, 1, 'our temp file is cleaned up');
+  assert.equal(fr.trustAgyWorkspace('/work/raced'), true, 'and the next launch adds it');
+  assert.equal(JSON.parse(agyRead()).model, 'agy-just-wrote-this');
 });
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -1,8 +1,8 @@
 import type { CheckpointHealth } from '../api';
 
 const NAMES: Record<string, string> = {
-  claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', openclaw: 'OpenClaw',
-  opencode: 'opencode', hermes: 'Hermes', fx: 'fx', antigravity: 'Antigravity', home: 'Home',
+  claude: 'Claude Code', codex: 'Codex', openclaw: 'OpenClaw',
+  pi: 'pi', opencode: 'opencode', hermes: 'Hermes', fx: 'fx', antigravity: 'Antigravity', home: 'Home',
 };
 const when = (at: number | null) => (at ? new Date(at).toLocaleString() : null);
 
@@ -13,8 +13,8 @@ const when = (at: number | null) => (at ? new Date(at).toLocaleString() : null);
  * seconds (scripts/agent-state.sh). When that copy fails, everything keeps
  * working — until a restart brings back the last good copy, however old. The
  * server sends `health` only once an adapter has gone five minutes without a
- * clean pass, so this renders nothing in the normal case. Not dismissible, for
- * the reason BackupBanner is not.
+ * clean pass, so this renders nothing in the normal case. Not dismissible: the
+ * problem is still there until it is fixed.
  */
 export default function CheckpointBanner({ health }: { health: CheckpointHealth | null | undefined }) {
   if (!health) return null;

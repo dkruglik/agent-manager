@@ -28,11 +28,10 @@ const env = {
   CODEX_DURABLE: path.join(data, 'state/codex'),
   CLAUDE_CONFIG_DIR: path.join(local, 'claude'),
   CLAUDE_DURABLE: path.join(data, 'state/claude'),
-  GEMINI_CLI_HOME: path.join(local, 'gemini-home'),
-  GEMINI_LIVE: path.join(local, 'gemini-home/.gemini'),
-  GEMINI_DURABLE: path.join(data, 'state/gemini'),
   OPENCLAW_STATE_DIR: path.join(local, 'openclaw'),
   OPENCLAW_DURABLE: path.join(data, 'state/openclaw'),
+  PI_CODING_AGENT_DIR: path.join(local, 'pi-agent'),
+  PI_DURABLE: path.join(data, 'state/pi'),
   OPENCODE_LIVE: path.join(local, 'opencode'),
   OPENCODE_DURABLE: path.join(data, 'state/opencode'),
   HERMES_LIVE: path.join(local, 'hermes'),
@@ -74,13 +73,15 @@ try {
 
   const codexRel = 'sessions/2026/08/04/rollout-test.jsonl';
   const claudeRel = 'projects/work/session.jsonl';
-  const geminiRel = 'tmp/work/chats/session-test.jsonl';
   const clawRel = 'agents/main/sessions/session.jsonl';
   const fxRel = 'sessions/1787565046083-1787565046083966744-936b6f5838945f4a/events.jsonl';
   put(path.join(env.CODEX_DURABLE, codexRel), '{"turn":1}\n');
   put(path.join(env.CLAUDE_DURABLE, claudeRel), '{"turn":1}\n');
-  put(path.join(env.GEMINI_DURABLE, geminiRel), '{"turn":1}\n');
   put(path.join(env.OPENCLAW_DURABLE, clawRel), '{"turn":1}\n');
+  put(path.join(env.PI_DURABLE, 'sessions/work/one.jsonl'), 'pi trace');
+  put(path.join(env.PI_DURABLE, 'bin/fd'), 'binary');
+  put(path.join(env.PI_DURABLE, 'tmp/temporary'), 'temporary');
+  put(path.join(env.PI_DURABLE, 'sessions/work/auth.lock'), 'lock');
   put(path.join(env.FX_DURABLE, fxRel), '{"kind":"session_started"}\n');
   // A durable tree written before the excludes existed can still hold these.
   put(path.join(env.FX_DURABLE, 'sessions/1787565046083-1787565046083966744-936b6f5838945f4a/session.lock'), 'pid\n');
@@ -92,10 +93,13 @@ try {
       && !fs.lstatSync(path.join(env.CODEX_HOME, 'sessions')).isSymbolicLink());
   check('Claude transcript restores locally',
     fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR, claudeRel), 'utf8') === '{"turn":1}\n');
-  check('Gemini transcript restores under GEMINI_CLI_HOME',
-    fs.readFileSync(path.join(env.GEMINI_LIVE, geminiRel), 'utf8') === '{"turn":1}\n');
   check('OpenClaw transcript restores locally',
     fs.readFileSync(path.join(env.OPENCLAW_STATE_DIR, clawRel), 'utf8') === '{"turn":1}\n');
+  check('pi transcript restores without transient files',
+    fs.readFileSync(path.join(env.PI_CODING_AGENT_DIR, 'sessions/work/one.jsonl'), 'utf8') === 'pi trace'
+      && !fs.existsSync(path.join(env.PI_CODING_AGENT_DIR, 'bin/fd'))
+      && !fs.existsSync(path.join(env.PI_CODING_AGENT_DIR, 'tmp/temporary'))
+      && !fs.existsSync(path.join(env.PI_CODING_AGENT_DIR, 'sessions/work/auth.lock')));
   check('fx transcript restores locally',
     fs.readFileSync(path.join(env.FX_LIVE, fxRel), 'utf8') === '{"kind":"session_started"}\n');
   // A lock names a process that died with the old container, and the pending
@@ -139,6 +143,17 @@ try {
     fs.readFileSync(path.join(env.OPENCODE_DURABLE, 'setup.json'), 'utf8') === '{"configured":true}\n');
   check('Hermes ordinary files checkpoint before state.db exists',
     fs.readFileSync(path.join(env.HERMES_DURABLE, 'config.yaml'), 'utf8') === 'configured: true\n');
+
+  put(path.join(env.PI_CODING_AGENT_DIR, 'sessions/work/two.jsonl'), 'new pi trace');
+  put(path.join(env.PI_CODING_AGENT_DIR, 'bin/local'), 'binary');
+  put(path.join(env.PI_CODING_AGENT_DIR, 'tmp/local'), 'temporary');
+  put(path.join(env.PI_CODING_AGENT_DIR, 'auth.lock'), 'lock');
+  run('checkpoint');
+  check('pi checkpoints its trace but excludes transient files',
+    fs.readFileSync(path.join(env.PI_DURABLE, 'sessions/work/two.jsonl'), 'utf8') === 'new pi trace'
+      && !fs.existsSync(path.join(env.PI_DURABLE, 'bin/local'))
+      && !fs.existsSync(path.join(env.PI_DURABLE, 'tmp/local'))
+      && !fs.existsSync(path.join(env.PI_DURABLE, 'auth.lock')));
 
   // fx: the credential and the transcript must reach the bucket; its live locks
   // must not, or a restored container starts against a lock nobody holds.
@@ -784,6 +799,9 @@ try {
     const stamps = Array.from({ length: 8 }, (_, i) => 1792000000000 + i * 1000);
     for (const s of stamps) put(path.join(e.CLAUDE_DURABLE, `backups/.claude.json.backup.${s}`), `${s}`);
     put(path.join(e.CLAUDE_DURABLE, 'file-history/sess/abc@v1'), 'before edit');
+    const synced = 'skills/synced/org_acct/xlsx/scripts/__init__.py';
+    put(path.join(e.CLAUDE_DURABLE, synced), 'stale');
+    put(path.join(e.CLAUDE_DURABLE, 'skills/open-pr/SKILL.md'), 'mine');
     execFileSync('sh', [script, 'restore'], { env: e });
     check('Codex tmp/, plugin cache and install staging are not restored',
       junk.every((rel) => !fs.existsSync(path.join(e.CODEX_HOME, rel))));
@@ -794,10 +812,19 @@ try {
       JSON.stringify(restoredBackups) === JSON.stringify(stamps.slice(-5).map((s) => `.claude.json.backup.${s}`)), restoredBackups.join(','));
     check('Claude file-history (what /rewind restores from) is restored',
       fs.existsSync(path.join(e.CLAUDE_CONFIG_DIR, 'file-history/sess/abc@v1')));
+    check('Claude skills/synced/ is not restored; the user\'s own skills are',
+      !fs.existsSync(path.join(e.CLAUDE_CONFIG_DIR, 'skills/synced'))
+        && fs.existsSync(path.join(e.CLAUDE_CONFIG_DIR, 'skills/open-pr/SKILL.md')));
+    fs.rmSync(path.join(e.CLAUDE_DURABLE, 'skills/synced'), { recursive: true });
+    put(path.join(e.CLAUDE_CONFIG_DIR, synced), 'new');
+    put(path.join(e.CLAUDE_CONFIG_DIR, 'skills/mine/SKILL.md'), 'new');
     for (const rel of junk) { fs.rmSync(path.join(e.CODEX_DURABLE, rel)); put(path.join(e.CODEX_HOME, rel), 'new junk'); }
     execFileSync('sh', [script, 'checkpoint'], { env: e });
     check('Codex junk written locally is not checkpointed either',
       junk.every((rel) => !fs.existsSync(path.join(e.CODEX_DURABLE, rel))));
+    check('Claude skills/synced/ is not checkpointed; a new skill of the user\'s is',
+      !fs.existsSync(path.join(e.CLAUDE_DURABLE, 'skills/synced'))
+        && fs.existsSync(path.join(e.CLAUDE_DURABLE, 'skills/mine/SKILL.md')));
     fs.rmSync(r, { recursive: true, force: true });
   }
 
@@ -820,6 +847,9 @@ try {
     put(path.join(e.CLAUDE_DURABLE, 'backups/notes.txt'), 'not a backup');
     put(path.join(e.CLAUDE_DURABLE, 'file-history/sess/abc@v1'), 'before edit');
     put(path.join(e.CLAUDE_DURABLE, 'projects/p/s.jsonl'), '{}');
+    put(path.join(e.CLAUDE_DURABLE, 'skills/synced/org_acct/xlsx/SKILL.md'), 'cached');
+    put(path.join(e.CLAUDE_DURABLE, 'skills/synced/org_acct/xlsx/.recalc.py.0xyzq1'), 'rsync leftover');
+    put(path.join(e.CLAUDE_DURABLE, 'skills/open-pr/SKILL.md'), 'mine');
     const out = execFileSync('sh', [script, 'prune'], { env: e, encoding: 'utf8' });
     check('prune removes the excluded Codex junk from the durable side',
       junk.every((rel) => !fs.existsSync(path.join(e.CODEX_DURABLE, rel))), out);
@@ -827,10 +857,27 @@ try {
       keep.every((rel) => fs.existsSync(path.join(e.CODEX_DURABLE, rel)))
         && fs.existsSync(path.join(e.CLAUDE_DURABLE, 'file-history/sess/abc@v1'))
         && fs.existsSync(path.join(e.CLAUDE_DURABLE, 'projects/p/s.jsonl'))
-        && fs.existsSync(path.join(e.CLAUDE_DURABLE, 'backups/notes.txt')));
+        && fs.existsSync(path.join(e.CLAUDE_DURABLE, 'backups/notes.txt'))
+        && fs.existsSync(path.join(e.CLAUDE_DURABLE, 'skills/open-pr/SKILL.md')));
+    check('prune removes Claude skills/synced/ from the durable side',
+      !fs.existsSync(path.join(e.CLAUDE_DURABLE, 'skills/synced')), out);
     check('prune never follows a symlink, at the top or inside a junk tree',
       fs.readFileSync(path.join(outside, 'precious.txt'), 'utf8') === 'keep me'
         && fs.lstatSync(path.join(e.CODEX_DURABLE, 'cache')).isSymbolicLink(), out);
+    // An intermediate symlink (e.g. skills/ -> outside) must not cause prune to
+    // delete outside/synced/** either.
+    {
+      const { r: rs, e: es } = fresh('prune-symlink-parent');
+      const outsideSkills = path.join(rs, 'outside-skills');
+      put(path.join(outsideSkills, 'synced/precious.txt'), 'keep me');
+      fs.mkdirSync(es.CLAUDE_DURABLE, { recursive: true });
+      fs.symlinkSync(outsideSkills, path.join(es.CLAUDE_DURABLE, 'skills'));
+      const symOut = execFileSync('sh', [script, 'prune'], { env: es, encoding: 'utf8' });
+      check('prune never follows a symlink in an intermediate path component',
+        fs.readFileSync(path.join(outsideSkills, 'synced/precious.txt'), 'utf8') === 'keep me'
+          && fs.lstatSync(path.join(es.CLAUDE_DURABLE, 'skills')).isSymbolicLink(), symOut);
+      fs.rmSync(rs, { recursive: true, force: true });
+    }
     const left = fs.readdirSync(path.join(e.CLAUDE_DURABLE, 'backups')).filter((n) => n.startsWith('.claude.json.backup.')).sort();
     check('prune keeps the newest five Claude config backups',
       JSON.stringify(left) === JSON.stringify(stamps.slice(-5).map((s) => `.claude.json.backup.${s}`)), left.join(','));
@@ -963,9 +1010,10 @@ try {
     put(path.join(e.CODEX_DURABLE, 'sessions/2026/10/19/rollout.jsonl'), '{"turn":1}\n');
     put(path.join(e.CODEX_DURABLE, 'mcp-oauth-locks/4242'), 'pid');
     put(path.join(e.CODEX_DURABLE, 'logs_1.db'), 'not restored');
+    put(path.join(e.CLAUDE_DURABLE, 'skills/synced/org_acct/xlsx/SKILL.md'), 'cached');
+    put(path.join(e.CLAUDE_DURABLE, 'skills/open-pr/SKILL.md'), 'mine');
     put(path.join(e.FX_DURABLE, 'sessions/s1/events.jsonl'), '{}\n');
     put(path.join(e.FX_DURABLE, 'sessions/s1/session.lock'), 'pid');
-    put(path.join(e.GEMINI_DURABLE, 'settings.json'), '{}');
     put(path.join(e.OPENCLAW_DURABLE, 'agents/main/sessions/s.jsonl'), '{}');
     for (const [dir, name] of [[e.OPENCODE_DURABLE, 'opencode.db'], [e.HERMES_DURABLE, 'state.db']]) {
       fs.mkdirSync(path.join(dir, 'checkpoints'), { recursive: true });
@@ -974,7 +1022,6 @@ try {
     const restored = () => fs.existsSync(path.join(e.CODEX_HOME, 'sessions/2026/10/19/rollout.jsonl'))
       && fs.existsSync(path.join(e.CLAUDE_CONFIG_DIR, 'projects/p5/s.jsonl'))
       && fs.existsSync(path.join(e.FX_LIVE, 'sessions/s1/events.jsonl'))
-      && fs.existsSync(path.join(e.GEMINI_LIVE, 'settings.json'))
       && fs.existsSync(path.join(e.OPENCLAW_STATE_DIR, 'agents/main/sessions/s.jsonl'))
       && sql(path.join(e.OPENCODE_LIVE, 'opencode.db'), 'select x from t') === '42'
       && sql(path.join(e.HERMES_LIVE, 'state.db'), 'select x from t') === '42';
@@ -1012,6 +1059,11 @@ try {
     check('API: #180\'s discards are not downloaded (Codex *.db, mcp-oauth-locks, fx locks; old backups)',
       !downloads.some((l) => /logs_1\.db|mcp-oauth-locks|session\.lock/.test(l))
         && downloads.filter((l) => /backups\//.test(l)).length === 5, downloads.join(' | '));
+    check('API: Claude skills/synced/ is not downloaded; the user\'s own skills are',
+      !downloads.some((l) => /skills\/synced/.test(l))
+        && !fs.existsSync(path.join(f.e.CLAUDE_CONFIG_DIR, 'skills/synced'))
+        && downloads.some((l) => /skills\/open-pr\/SKILL\.md/.test(l))
+        && fs.existsSync(path.join(f.e.CLAUDE_CONFIG_DIR, 'skills/open-pr/SKILL.md')), downloads.join(' | '));
     check('API: the mirror is gone afterwards', !fs.existsSync(path.join(f.e.AM_LOCAL, 'agent-state-mirror')));
     fs.rmSync(f.r, { recursive: true, force: true });
   }
@@ -1029,7 +1081,7 @@ try {
       res.code === 0 && f.restored() && f.backups() && f.hfLog() === ''
         && /bucket API not usable \(HF_TOKEN is not set; add an HF_TOKEN that can read the bucket/.test(text), text.slice(-800));
     check('mount reads run strictly one at a time across all eight adapters',
-      mount.runs >= 8 && mount.most === 1, JSON.stringify(mount));
+      mount.runs >= 7 && mount.most === 1, JSON.stringify(mount));
     fs.rmSync(f.r, { recursive: true, force: true });
   }
 

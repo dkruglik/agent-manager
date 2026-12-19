@@ -99,6 +99,7 @@ export default function LaunchPicker({ cli, canModel, value, onChange, disabled 
   const models = entry?.models || [];
   const efforts = effortsFor(value.model);
   const chosen = models.find((m) => m.id === value.model);
+  const defaultEffort = chosen?.defaultEffort || ((!value.model || value.model === entry?.defaultModel) ? entry?.defaultEffort : null) || null;
   const title = entry?.source ? `Models from ${entry.source}${entry.at ? `, ${new Date(entry.at).toLocaleString()}` : ''}` : undefined;
   const setModel = (model: string) => {
     const next: LaunchChoice = { ...value, model: model || undefined };
@@ -111,19 +112,19 @@ export default function LaunchPicker({ cli, canModel, value, onChange, disabled 
     <div className="launch-pick">
       {canModel && (models.length ? (
         <select aria-label="Model" title={title} value={value.model || ''} disabled={disabled} onChange={(e) => setModel(e.target.value)}>
-          <option value="">Model: CLI default</option>
+          <option value="">Model: {entry?.defaultModel || 'CLI default'}</option>
           {models.map((m) => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}
         </select>
       ) : (
         // No list (yet): the CLI default, and the way to ask again.
         <select aria-label="Model" disabled title={entry?.error || undefined} value="">
-          <option value="">{busy ? 'Model: listing…' : 'Model: CLI default (no list)'}</option>
+          <option value="">{busy ? 'Model: listing…' : `Model: ${entry?.defaultModel || 'CLI default'} (no list)`}</option>
         </select>
       ))}
       {efforts.length > 0 && (
         <select aria-label="Reasoning effort" value={value.effort || ''} disabled={disabled}
           onChange={(e) => onChange({ ...value, effort: e.target.value || undefined })}>
-          <option value="">Effort: default{chosen?.defaultEffort ? ` (${chosen.defaultEffort})` : ''}</option>
+          <option value="">Effort: default{defaultEffort ? ` (${defaultEffort})` : ''}</option>
           {efforts.map((e) => <option key={e} value={e}>{e}</option>)}
         </select>
       )}

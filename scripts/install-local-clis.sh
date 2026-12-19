@@ -9,7 +9,7 @@ set -eu
 #   2. AM_INSTALL_CLIS, when set and not empty (`claude,cursor`).
 #   3. am-install-clis at the repo root, when it lists any ids. Override the
 #      path with AM_INSTALL_CLIS_FILE.
-#   4. Otherwise claude, codex, gemini, opencode and openclaw.
+#   4. Otherwise claude, codex, opencode, pi and openclaw.
 #
 # Claude and Codex are required when selected: a failed install stops the run.
 # Every other CLI is best-effort, as in the image. An allowlist that omits
@@ -85,7 +85,7 @@ install_one() {
   cli=$1
   echo "Installing $cli ..."
   case "$cli" in
-    claude|codex|gemini|opencode|openclaw)
+    claude|codex|pi|opencode|openclaw)
       package=$(am_cli_npm_spec "$cli")
       binary=$(am_cli_binary "$cli")
       if npm install -g --no-audit --no-fund "$package" && command -v "$binary" >/dev/null 2>&1; then

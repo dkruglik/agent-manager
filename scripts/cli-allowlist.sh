@@ -13,7 +13,7 @@
 #      unless AM_INSTALL_CLIS_FILE points somewhere else). Blank lines and
 #      `#` comments are ignored. An empty or missing file is not a list.
 #   3. Otherwise the caller's historical default. For the local script that is
-#      claude, codex, gemini, opencode and openclaw. For the image it is those
+#      claude, codex, opencode, pi and openclaw. For the image it is those
 #      five plus cursor, hermes, fx, antigravity and vibe.
 #
 # Ids are the catalog ids from server/src/config.js. `agy` is antigravity and
@@ -28,12 +28,12 @@ set -eu
 
 # Catalog order is the install order. am_cli_ids prints it space-separated.
 am_cli_ids() {
-  printf '%s\n' 'claude codex gemini opencode openclaw cursor hermes fx antigravity vibe'
+  printf '%s\n' 'claude codex opencode pi openclaw cursor hermes fx antigravity vibe'
 }
 
 am_cli_canon() {
   case "$1" in
-    claude|codex|gemini|opencode|openclaw|cursor|hermes|fx|antigravity|vibe)
+    claude|codex|opencode|pi|openclaw|cursor|hermes|fx|antigravity|vibe)
       printf '%s\n' "$1" ;;
     agy) printf '%s\n' antigravity ;;
     cursor-agent) printf '%s\n' cursor ;;
@@ -47,8 +47,8 @@ am_cli_npm_spec() {
   case "$1" in
     claude) printf '%s\n' '@anthropic-ai/claude-code@latest' ;;
     codex) printf '%s\n' '@openai/codex@latest' ;;
-    gemini) printf '%s\n' '@google/gemini-cli@latest' ;;
     opencode) printf '%s\n' 'opencode-ai@latest' ;;
+    pi) printf '%s\n' '@earendil-works/pi-coding-agent@latest' ;;
     openclaw) printf '%s\n' 'openclaw@latest' ;;
     *) return 1 ;;
   esac
@@ -58,8 +58,8 @@ am_cli_binary() {
   case "$1" in
     claude) printf '%s\n' claude ;;
     codex) printf '%s\n' codex ;;
-    gemini) printf '%s\n' gemini ;;
     opencode) printf '%s\n' opencode ;;
+    pi) printf '%s\n' pi ;;
     openclaw) printf '%s\n' openclaw ;;
     cursor) printf '%s\n' cursor-agent ;;
     hermes) printf '%s\n' hermes ;;
@@ -84,7 +84,7 @@ am_cli_is_required() {
 # and the no-argument run stayed the five npm CLIs.
 am_cli_local_default() {
   case "$1" in
-    claude|codex|gemini|opencode|openclaw) return 0 ;;
+    claude|codex|opencode|pi|openclaw) return 0 ;;
     *) return 1 ;;
   esac
 }

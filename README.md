@@ -15,7 +15,7 @@ short_description: Private cloud manager for AI coding CLI sessions
 
 **Your coding agents, together in one private workspace.**
 
-Run Claude Code, Codex, Antigravity CLI, Cursor CLI, Vibe CLI, opencode, Hermes, OpenClaw and fx from
+Run Claude Code, Codex, Antigravity CLI, Cursor CLI, Vibe CLI, opencode, pi, Hermes, OpenClaw and fx from
 your browser. Follow several tasks side by side, read the conversation or open
 the terminal, and pick up from another device while your Space stays running.
 
@@ -138,8 +138,7 @@ unfinished turn picks up by itself. Configure both in **Settings → General →
 Restart sessions after a reboot** ([details](docs/session-revive.md)).
 
 Without a bucket, local files and logins are temporary. For details on what is
-saved, see [state checkpoints](docs/agent-state-checkpoints.md) and
-[bucket backups](docs/bucket-backup.md).
+saved, see [state checkpoints](docs/agent-state-checkpoints.md).
 
 ## Go further
 

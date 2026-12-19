@@ -1,9 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Sidebar from './components/Sidebar';
-import type { QuickStartAttachmentOptions } from './components/Sidebar';
+import type { BoardCreateChoice, QuickStartAttachmentOptions } from './components/Sidebar';
+import BoardShell, { type PendingOpenDm } from './components/BoardShell';
+import type { PendingBoardAuthorize, PendingBoardSignIn } from './lib/boardLink';
 import TerminalPane from './components/TerminalPane';
 import PaneFilePreview from './components/PaneFilePreview';
 import { retainFileViewer } from './lib/fileViewer';
+import { nextWarmPanes } from './lib/warmPanes';
 import type { FileLinkRequest } from './lib/fileLinks';
 import RemotePane from './components/RemotePane';
 import SettingsShell, { type SettingsPage } from './components/SettingsShell';
@@ -28,13 +31,13 @@ import { leftWorking } from './lib/rowMark';
 import { applyAck, furtherMark, isUnread, retireLocal, unreadIds, type ReadMark } from './lib/unread';
 // Matches the server's per-request cap; the client splits rather than being cut.
 const ACK_CHUNK = 100;
-import type { Cli, GridSpec, LaunchChoice, MoveTarget, OverviewChip, OverviewSort, Session, Tree } from './types';
+import type { BoardInfo, BoardLink, Cli, GridSpec, LaunchChoice, MoveTarget, OverviewChip, OverviewSort, Session, Tree } from './types';
 import { onPaneMode, readPaneMode, writePaneMode } from './lib/paneMode';
 import { OPEN_SESSION_EVENT } from './lib/openSession';
 import { hiddenSessionIds } from './lib/overviewHidden';
 import { paneOwnsBack } from './lib/mobileBack';
 import { isPassive, isRemote, isShareable } from './types';
-import { EyeGlyph, EyeOffGlyph, GridGlyph, ListGlyph, SortGlyph } from './components/icons';
+import { BoardGlyph, EyeGlyph, EyeOffGlyph, GridGlyph, ListGlyph, SortGlyph } from './components/icons';
 import { createLatestRefresh, observeAppReturns } from './lib/appRefresh';
 import { serverReach } from './lib/serverReach';
 import { needsBucket } from './lib/storageGate';
@@ -46,7 +49,7 @@ const VV_DEBUG = new URLSearchParams(location.search).has('vvdebug');
 const ViewportDebug = lazy(() => import('./components/ViewportDebug'));
 // Only dev-preview Spaces render it (AM_DEV_PREVIEW=1), so it stays out of the entry chunk.
 const DevPreviewBar = lazy(() => import('./components/DevPreviewBar'));
-// Shown only while a backup or a checkpoint is failing. If the chunk cannot be
+// Shown only while a checkpoint is failing or the disk is low. If the chunk cannot be
 // fetched the app carries on without the line rather than fail with it.
 const HealthBanners = lazy(() => import('./components/HealthBanners').catch(() => ({ default: () => null })));
 
@@ -82,6 +85,13 @@ function autoGrid(n: number): GridSpec {
 
 const ROOT_PATH = '.';
 const WARM_TERMINAL_LIMIT = 12;
+// Of those retained panes, how many (besides the visible ones) keep BOTH views
+// once built — the terminal attached under the reader, the reader mounted under
+// the terminal — so the reader <-> terminal toggle is a visibility change. The
+// rest keep only the view being shown, as before: a hidden reader holds its
+// rendered rows and a hidden terminal its socket, and neither is free. A
+// released reader still keeps its cached transcript window (readerStore).
+const WARM_BOTH_LIMIT = 3;
 const normalizePath = (p?: string | null) => (p && p.trim() ? p : ROOT_PATH);
 // The Overview's filter chips. The label IS the chip, so there is no second
 // display string that can drift from the value; the tooltips carry the rest.
@@ -453,7 +463,7 @@ export default function App() {
   // app reopens by itself within a check cycle of the lock clearing. While
   // unlocked it is re-read every 30 s in a visible tab, so status that changes
   // without a lock transition (the unverified-bucket warning clearing once the
-  // bucket verifies, backup health) is accurate without a reload. Cached state
+  // bucket verifies, checkpoint health) is accurate without a reload. Cached state
   // on the server: no Hub work per tab.
   useEffect(() => {
     const t = setInterval(() => { if (info?.locked || !document.hidden) loadInfo(); }, info?.locked ? 15_000 : 30_000);
@@ -534,6 +544,77 @@ export default function App() {
   // treeLoaded gates the selection check below: until the first tree actually
   // arrives, "your agent isn't in this tree" only means the tree is still empty.
   const [treeLoaded, setTreeLoaded] = useState(false);
+
+  // Embedded personal + external Msgboard shell state (kept mounted alongside AM for 0ms switching).
+  const [boards, setBoards] = useState<BoardInfo[]>([]);
+  const [boardLinks, setBoardLinks] = useState<BoardLink[]>([]);
+  const [viewMode, setViewMode] = useState<'am' | 'board'>('am');
+  const [activeBoardId, setActiveBoardId] = useState<string>('personal');
+  const [boardUnread, setBoardUnread] = useState(0);
+  const [pendingOpenDm, setPendingOpenDm] = useState<PendingOpenDm | null>(null);
+  const dmSeqRef = useRef(0);
+  const [pendingBoardSignIn, setPendingBoardSignIn] = useState<PendingBoardSignIn | null>(null);
+  const signInSeqRef = useRef(0);
+  const [pendingBoardAuthorize, setPendingBoardAuthorize] = useState<PendingBoardAuthorize | null>(null);
+  const authSeqRef = useRef(0);
+  const boardsReqSeqRef = useRef(0);
+  const refreshBoards = useCallback(() => {
+    const seq = ++boardsReqSeqRef.current;
+    api.getBoards().then((res) => {
+      if (seq !== boardsReqSeqRef.current) return;
+      setBoards(res.boards || []);
+      setBoardLinks(res.links || []);
+      setActiveBoardId((cur) => {
+        if (res.boards?.some((b) => b.id === cur)) return cur;
+        return res.boards?.[0]?.id || 'personal';
+      });
+    }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    refreshBoards();
+    const t = window.setInterval(refreshBoards, 15000);
+    return () => window.clearInterval(t);
+  }, [refreshBoards]);
+  // Poll faster while the embedded personal board sidecar is still booting.
+  const personalStarting = boards.some((b) => b.personal && !b.ready);
+  useEffect(() => {
+    if (!personalStarting) return;
+    const t = window.setInterval(refreshBoards, 2500);
+    return () => window.clearInterval(t);
+  }, [personalStarting, refreshBoards]);
+  const openBoardsView = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setViewMode('board');
+  }, []);
+  const boardLinkBySession = useMemo(() => {
+    const map: Record<string, BoardLink> = {};
+    for (const l of boardLinks) {
+      if (!map[l.sessionId] || l.boardId === 'personal') map[l.sessionId] = l;
+    }
+    return map;
+  }, [boardLinks]);
+  const openAgentInBoard = useCallback((sessionId: string) => {
+    const link = boardLinkBySession[sessionId];
+    if (!link) return;
+    setActiveBoardId(link.boardId);
+    setPendingOpenDm({ boardId: link.boardId, principalId: link.principalId, seq: ++dmSeqRef.current });
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setViewMode('board');
+  }, [boardLinkBySession]);
+  const startBoardSignIn = useCallback((req: Omit<PendingBoardSignIn, 'seq'>) => {
+    setPendingBoardSignIn({ ...req, seq: ++signInSeqRef.current });
+    setActiveBoardId(req.boardId);
+    setSettingsOpen(false);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setViewMode('board');
+  }, []);
+  const startBoardAuthorize = useCallback((boardId: string) => {
+    setPendingBoardAuthorize({ boardId, seq: ++authSeqRef.current });
+    setActiveBoardId(boardId);
+    setSettingsOpen(false);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setViewMode('board');
+  }, []);
   const treeRefresh = useRef<ReturnType<typeof createLatestRefresh<Tree>> | null>(null);
   // An agent the tree says has just finished, held on the spinner (rowMark's
   // `settling`) until a fresh meta read has answered for it. Without it the
@@ -923,6 +1004,16 @@ export default function App() {
   const retainedTerminalIds = [...visibleTerminalIds, ...warmTerminalIds]
     .filter((id, i, all) => !!sessById[id] && all.indexOf(id) === i)
     .slice(0, Math.max(WARM_TERMINAL_LIMIT, visibleTerminalIds.length));
+  // The visible panes and the few seen just before them keep both views. The
+  // bound applies on every route, including ones that show no pane at all.
+  const [recentIds, setRecentIds] = useState<string[]>([]);
+  useEffect(() => {
+    setRecentIds((previous) => nextWarmPanes(previous, visibleTerminalIds, WARM_BOTH_LIMIT, (id) => !!sessById[id]));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleTerminalKey, sessionIdsKey]);
+  // Visible panes count on the render that shows them; the effect above
+  // remembers them for later renders and applies the bound.
+  const warmBoth = new Set([...visibleTerminalIds, ...recentIds]);
 
   // Pane rearrangement (drag a pane header onto another tile).
   const [paneDrag, setPaneDrag] = useState(false);
@@ -939,19 +1030,43 @@ export default function App() {
   }, [visibleIds, focusedId]);
 
   // actions
-  const createSession = async (name: string, cli: string, path: string, groupId?: string, launch?: LaunchChoice) => {
+  const linkSessionsToBoards = async (targets: { id: string; name: string }[], extraBoardIds?: string[]) => {
+    if (!extraBoardIds?.length || !targets.length) return;
+    const errs: string[] = [];
+    for (const s of targets) {
+      for (const boardId of extraBoardIds) {
+        const b = boards.find((x) => x.id === boardId);
+        try {
+          await api.linkBoardSession(boardId, s.id);
+        } catch (e) {
+          errs.push(`${s.name} → ${b?.name || boardId}: ${(e as Error).message || 'could not link'}`);
+        }
+      }
+    }
+    refreshBoards();
+    if (errs.length) {
+      setToast(`Created, but some board links failed — ${errs.join('; ')}`);
+      window.setTimeout(() => setToast(null), 6500);
+    }
+  };
+  const createSession = async (name: string, cli: string, path: string, groupId?: string, launch?: LaunchChoice, boardChoice?: BoardCreateChoice) => {
     try {
-      const s = await api.createSession(name, cli, groupId, path, launch);
+      const boardsParam = boardChoice?.skipPersonalAutoLink ? { personal: false } : undefined;
+      const s = await api.createSession(name, cli, groupId, path, launch, boardsParam);
       rememberPath(s.path);
       await refresh();
+      await linkSessionsToBoards([{ id: s.id, name: s.name }], boardChoice?.extraBoardIds);
+      refreshBoards();
+      window.setTimeout(refreshBoards, 1200);
       if (groupId) { setActiveRef(`g:${groupId}`); setFocusedId(s.id); }
       else setActiveRef(`s:${s.id}`);
     } catch (e) { showErr('Couldn’t create the agent')(e); }
   };
   // Quickstart: server boots the agent and types the prompt; we jump straight
   // to the new pane so you watch it happen.
-  const prepareQuickStart = async (cli: string, name = '', path = '.', launch?: LaunchChoice) => {
-    const created = await api.createSession(name, cli, undefined, path, launch);
+  const prepareQuickStart = async (cli: string, name = '', path = '.', launch?: LaunchChoice, boardChoice?: BoardCreateChoice) => {
+    const boardsParam = boardChoice?.skipPersonalAutoLink ? { personal: false } : undefined;
+    const created = await api.createSession(name, cli, undefined, path, launch, boardsParam);
     rememberPath(created.path);
     await refresh();
     return created;
@@ -972,18 +1087,21 @@ export default function App() {
       await refresh();
     }
   };
-  const quickStart = async (cli: string, prompt: string, name = '', path = '.', attachmentOptions?: QuickStartAttachmentOptions, launch?: LaunchChoice) => {
+  const quickStart = async (cli: string, prompt: string, name = '', path = '.', attachmentOptions?: QuickStartAttachmentOptions, launch?: LaunchChoice, boardChoice?: BoardCreateChoice) => {
     try {
       let sessionId: string;
+      let sessionName = name || cli;
       let sessionPath: string | null = path;
+      const boardsParam = boardChoice?.skipPersonalAutoLink ? { personal: false } : undefined;
       if (attachmentOptions && (attachmentOptions.sessionId || attachmentOptions.attachments.length)) {
         if (attachmentOptions.sessionId) {
           sessionId = attachmentOptions.sessionId;
         } else {
           // Defensive fallback for a submit racing the target-creation render.
           // Normal attachment uploads create this stopped target immediately.
-          const created = await prepareQuickStart(cli, name, path, launch);
+          const created = await prepareQuickStart(cli, name, path, launch, boardChoice);
           sessionId = created.id;
+          sessionName = created.name;
           sessionPath = created.path;
           attachmentOptions.onSessionCreated(created.id);
         }
@@ -993,12 +1111,16 @@ export default function App() {
         await api.sendInput(sessionId, prompt,
           attachmentOptions.attachments.map((attachment) => attachment.attachment!.id));
       } else {
-        const created = await api.quickStart(cli, prompt, name, path, launch);
+        const created = await api.quickStart(cli, prompt, name, path, launch, boardsParam);
         sessionId = created.id;
+        sessionName = created.name;
         sessionPath = created.path;
       }
       rememberPath(sessionPath);
       await refresh();
+      await linkSessionsToBoards([{ id: sessionId, name: sessionName }], boardChoice?.extraBoardIds);
+      refreshBoards();
+      window.setTimeout(refreshBoards, 1200);
       setActiveRef(`s:${sessionId}`);
     } catch (e) {
       // Quickstart owns a persistent inline recovery state (including the
@@ -1010,22 +1132,38 @@ export default function App() {
   };
   // Creations land in an explicitly targeted group (the group's + button),
   // else the group you're currently looking at; loose otherwise.
-  const newSession = (name: string, cli: string, path: string, groupId?: string, launch?: LaunchChoice) =>
-    createSession(name, cli, path, groupId ?? activeGroup?.id, launch);
-  const newGroup = async (name: string, cart?: { cli: string; count: number }[], path = ROOT_PATH) => {
+  const newSession = (name: string, cli: string, path: string, groupId?: string, launch?: LaunchChoice, boardChoice?: BoardCreateChoice) =>
+    createSession(name, cli, path, groupId ?? activeGroup?.id, launch, boardChoice);
+  const newGroup = async (name: string, cart?: { cli: string; count: number }[], path = ROOT_PATH, boardChoice?: BoardCreateChoice) => {
     let created: string | null = null;
+    const createdAgents: { id: string; name: string }[] = [];
+    const boardsParam = boardChoice?.skipPersonalAutoLink ? { personal: false } : undefined;
     try {
       const g = await api.createGroup(name, path);
       created = g.id;
       rememberPath(g.path ?? path);
       for (const { cli, count } of cart || []) {
         const base = cliMap[cli]?.label || cli;
+        const boardLinkable = cli !== 'shell' && !isPassive(cli);
         for (let i = 0; i < count; i++) {
-          const s = await api.createSession(count > 1 ? `${base} ${i + 1}` : base, cli, g.id, path);
+          // A remote agent's name becomes its fixed address, so let the server pick
+          // a free one rather than reusing "Remote agent 1" from an earlier group.
+          const s = await api.createSession(
+            isRemote(cli) ? '' : count > 1 ? `${base} ${i + 1}` : base,
+            cli,
+            g.id,
+            path,
+            undefined,
+            boardLinkable ? boardsParam : undefined,
+          );
           rememberPath(s.path);
+          if (boardLinkable) createdAgents.push({ id: s.id, name: s.name });
         }
       }
       await refresh();
+      await linkSessionsToBoards(createdAgents, boardChoice?.extraBoardIds);
+      refreshBoards();
+      window.setTimeout(refreshBoards, 1200);
       setActiveRef(`g:${g.id}`);
     } catch (e) {
       if (created) {
@@ -1077,7 +1215,7 @@ export default function App() {
   // so in words worth passing on — a generic toast here would leave the reader
   // guessing at a rule the UI is meant to be teaching.
   const deleteSession = (id: string) => api.deleteSession(id)
-    .then(() => { if (activeRef === `s:${id}`) setActiveRef(null); refresh(); })
+    .then(() => { if (activeRef === `s:${id}`) setActiveRef(null); refresh(); refreshBoards(); })
     .catch((e: unknown) => showErr(e instanceof Error && e.message ? e.message : 'Couldn’t delete the agent')(e));
   const shareTrace = async (id: string) => {
     const pane = sessById[id];
@@ -1295,10 +1433,13 @@ export default function App() {
               <TerminalPane
                 session={s}
                 onShare={isShareable(s.cli) ? () => setShareId(s.id) : undefined}
+                onOpenBoard={boardLinkBySession[s.id] ? () => openAgentInBoard(s.id) : undefined}
                 cli={cliMap[s.cli]}
+                cliRemoved={clis.length > 0 && !cliMap[s.cli]}
                 theme={theme}
                 zoom={zoom}
                 mode={paneMode}
+                warm={warmBoth.has(s.id)}
                 groupName={groupNameOf[s.id]}
                 focused={shown && sessions.length > 1 && s.id === focusedId}
                 visible={shown && deckVisible}
@@ -1412,6 +1553,12 @@ export default function App() {
             onOpenSharedTrace={openSharedTrace}
             demoMode={!!info?.demoMode}
             onToggleDemo={toggleDemo}
+            boards={boards}
+            boardLinks={boardLinks}
+            sessions={tree.sessions}
+            onBoardsChanged={refreshBoards}
+            onSignInBoard={startBoardSignIn}
+            onAuthorizeBoard={startBoardAuthorize}
           />
         )} />
       </SettingsShell>
@@ -1420,6 +1567,36 @@ export default function App() {
         immune — it is fixed too, so a displaced fixed subtree would carry it
         along — but the history it keeps still shows the displacement happening. */}
     {VV_DEBUG && <Suspense fallback={null}><ViewportDebug /></Suspense>}
+    {boards.length > 0 && (
+      <BoardShell
+        active={viewMode === 'board' && !settingsOpen}
+        boards={boards}
+        links={boardLinks}
+        sessions={tree.sessions}
+        clis={clis}
+        cliMap={cliMap}
+        defaultPath={lastPath}
+        activeBoardId={activeBoardId}
+        onSelectBoard={setActiveBoardId}
+        onOpenAm={() => setViewMode('am')}
+        onOpenBoardSettings={() => { setSettingsPage('boards'); setSettingsOpen(true); }}
+        onOpenSession={(sid) => {
+          setViewMode('am');
+          const g = tree.groups.find((x) => x.sessionIds.includes(sid));
+          openSession(sid, g?.id);
+        }}
+        onUnreadTotal={setBoardUnread}
+        onRefreshTree={refresh}
+        onBoardsChanged={refreshBoards}
+        onSignInBoard={startBoardSignIn}
+        pendingOpenDm={pendingOpenDm}
+        onPendingDmHandled={() => setPendingOpenDm(null)}
+        pendingSignIn={pendingBoardSignIn}
+        onPendingSignInHandled={() => setPendingBoardSignIn(null)}
+        pendingAuthorize={pendingBoardAuthorize}
+        onPendingAuthorizeHandled={() => setPendingBoardAuthorize(null)}
+      />
+    )}
     <div className={`app${settingsOpen ? ' app-suspended' : ''}${isMobile ? (mobileStage ? ' m-stage' : ' m-home') : ''}`}>
       {showBucket ? (
         <BucketPrompt waiting={bucketWaiting} onAttached={() => setBucketWaiting(true)} onSkip={skipBucket} />
@@ -1516,6 +1693,9 @@ export default function App() {
         onPinSession={pinSession}
         onPinGroup={pinGroup}
         onToggleOverviewHidden={toggleOverviewHidden}
+        onOpenBoards={boards.length > 0 ? openBoardsView : undefined}
+        boardUnread={boardUnread}
+        boards={boards}
       />
 
       <div className="main">
@@ -1533,6 +1713,18 @@ export default function App() {
             ) : (
               <span className="mtitle mono">{activeRef === 'overview' ? 'Overview' : activeSingle?.name}</span>
             )}
+            {boards.length > 0 && (
+              <button
+                className="icon-btn board-switch-btn"
+                style={{ marginLeft: 'auto' }}
+                onClick={openBoardsView}
+                title="Switch to Msgboard"
+                aria-label="Switch to Msgboard"
+              >
+                <BoardGlyph />
+                {boardUnread > 0 && <span className="brand-badge" aria-hidden="true">{boardUnread > 99 ? '99+' : boardUnread}</span>}
+              </button>
+            )}
           </div>
         )}
         {/* A restart shipped a new web build (serverReach): offered, never forced,
@@ -1546,7 +1738,7 @@ export default function App() {
         {/* Visible where you already are, on every view. Rides on /api/info,
             which is polled every 15s, so no new request for the normal case. */}
         {noBucket && !showBucket && <NoBucketBanner onShow={() => { setSettingsOpen(false); setBucketAsked(true); }} />}
-        {(info?.backup || info?.checkpoint || info?.disk) && <Suspense><HealthBanners backup={info.backup} checkpoint={info.checkpoint} disk={info.disk} onOpenSettings={() => { setSettingsPage('general'); setSettingsOpen(true); }} /></Suspense>}
+        {(info?.checkpoint || info?.disk) && <Suspense><HealthBanners checkpoint={info.checkpoint} disk={info.disk} /></Suspense>}
         <div className="stage">
           {renderTiles(
             isMobile && !mobileStage

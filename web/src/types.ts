@@ -7,6 +7,18 @@ export interface InputRequired {
   detectedAt: string;
 }
 
+export interface DeliveryError {
+  code: string;
+  from: string;
+  at: string;
+  retries: number;
+  /** The text was typed before it failed (it may be on the input line). */
+  typed?: boolean;
+  /** "Prompt from x not delivered (code, N retries): …" */
+  summary: string;
+  message: string;
+}
+
 export interface Session {
   id: string;
   name: string;
@@ -38,6 +50,10 @@ export interface Session {
   pinnedAt?: string;
   /** Native CLI event says an interactive TUI dialog is currently pending. */
   inputRequired?: InputRequired | null;
+  /** A prompt to it finally failed after every retry (server index.js
+   *  markDeliveryFailed). Shown red until a later prompt lands, the operator
+   *  types in the pane, it is stopped or archived, or it is dismissed. */
+  deliveryError?: DeliveryError | null;
   // Only on `cli: 'trace'` panes: what the read-only trace view is pointed at.
   // A regular agent session needs no such record — it reads its own transcript.
   traceSource?: { kind: 'session' | 'bundle'; ref: string } | null;
@@ -85,8 +101,10 @@ export interface LaunchOptions {
     id: string;
     model: boolean;
     models: LaunchModel[];
+    defaultModel?: string | null;
     /** CLI-wide effort values; null when they follow the model (perModelEfforts). */
     efforts: string[] | null;
+    defaultEffort?: string | null;
     perModelEfforts: boolean;
     source: string | null;
     at: string | null;
@@ -222,3 +240,23 @@ export type MoveTarget =
   | { kind: 'into'; groupId: string }
   | { kind: 'pair'; sessionId: string }
   | { kind: 'before' | 'after'; ref: string };
+
+export interface BoardInfo {
+  id: string;
+  name: string;
+  personal: boolean;
+  url: string;
+  ready: boolean;
+  autoLink?: boolean;
+  hasInvite?: boolean;
+  /** 'replica-diverged': the personal board stopped rather than save over a newer copy. */
+  error?: string;
+}
+
+export interface BoardLink {
+  boardId: string;
+  principalId: number;
+  sessionId: string;
+  name: string;
+  owner?: string | null;
+}

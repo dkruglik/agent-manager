@@ -1,7 +1,8 @@
 import CodexSharedSessions from './CodexSharedSessions';
 import { MessengersSection } from './MessengersSection';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { isPassive, isRemote, type Cli } from '../types';
+import { isPassive, isRemote, type BoardInfo, type BoardLink, type Cli, type Session } from '../types';
+import type { PendingBoardSignIn } from '../lib/boardLink';
 import * as api from '../api';
 import { appRootUrl } from '../lib/appUrl';
 import { buildLabel } from '../lib/buildLabel';
@@ -22,6 +23,7 @@ const loadUsage = () => import('./UsagePanel');
 const loadApiLog = () => import('./ApiLog');
 const loadSkills = () => import('./SkillsEditor');
 const loadCron = () => import('./CronSettings');
+const loadBoards = () => import('./BoardsSettings');
 const loadPreview = () => import('./DevPreviewPanel');
 
 // 'already the latest' and 'updated' must not read the same: a run where
@@ -269,7 +271,7 @@ function PermissionRules({ label, lists, onChange }: { label: string; lists: api
 
 export default function SettingsView({
   page, onClose, theme, onToggleTheme, clis, onClisChanged, info, onShowWelcome, demoMode, onToggleDemo,
-  onOpenSharedTrace,
+  onOpenSharedTrace, boards = [], boardLinks = [], sessions = [], onBoardsChanged, onSignInBoard, onAuthorizeBoard,
 }: {
   page: Page;
   /** Closing from inside a page (a shared trace opened). The shell owns the tabs. */
@@ -285,6 +287,12 @@ export default function SettingsView({
   onOpenSharedTrace?: (repo: string) => Promise<void>;
   demoMode?: boolean;
   onToggleDemo?: () => void;
+  boards?: BoardInfo[];
+  boardLinks?: BoardLink[];
+  sessions?: Session[];
+  onBoardsChanged?: () => void;
+  onSignInBoard?: (req: Omit<PendingBoardSignIn, 'seq'>) => void;
+  onAuthorizeBoard?: (boardId: string) => void;
 }) {
   const [relaunch, setRelaunch] = useState<{ busy?: boolean; msg?: string; confirm?: boolean }>({});
   const [sharedTrace, setSharedTrace] = useState('');
@@ -362,8 +370,8 @@ export default function SettingsView({
     cfgAsked.current = json;
     void configSaver.request(cfg);
   }, [cfg]);
-  const cfgState = useSaverState(configSaver);
-  const cfgSaved = cfgState.status;
+  // Subscribes the panel to the saver, so a derived-status change that lands after a save re-renders it.
+  useSaverState(configSaver);
   // A number being typed is not a number yet. The box keeps what was typed —
   // including the empty moment between "1" and "17" — while the setting keeps
   // its last valid value, so an incomplete edit cannot be saved as a reset to 0.
@@ -376,48 +384,6 @@ export default function SettingsView({
   };
   const usdValue = usdDraft === null ? (cfg?.jobs.askAboveUsd ?? 0) : usdOf(usdDraft);
   const usdText = usdDraft === null ? String(cfg?.jobs.askAboveUsd ?? 0) : usdDraft;
-
-  // Bucket backup: the copying happens in an HF Job, so the row reports what the
-  // Hub says about the last one rather than anything we remember locally.
-  const [bk, setBk] = useState<api.BackupStatus | null>(null);
-  const [bkBusy, setBkBusy] = useState(false);
-  const [bkMsg, setBkMsg] = useState('');
-  const [skipDraft, setSkipDraft] = useState('');
-  const loadBackup = () => api.backupStatus().then(setBk).catch(() => {});
-  useEffect(() => { loadBackup(); }, []);
-  // Re-read after a save lands, so the interval and privacy dot stop disagreeing
-  // with what was just chosen.
-  useEffect(() => { if (cfgSaved === 'saved') loadBackup(); }, [cfgSaved]);
-  // While a Job is in flight, follow it: the copying happens on the Hub, so the
-  // only way to see it finish is to ask.
-  useEffect(() => {
-    if (!bk?.running) return;
-    const t = setInterval(loadBackup, 10_000);
-    return () => clearInterval(t);
-  }, [bk?.running]);
-  // One token per commit, deduped, whitespace and shell characters dropped — the
-  // server normalizes again, since it is the side that must not be trusted.
-  const addSkip = () => {
-    if (!cfg) return;
-    const t = skipDraft.trim().replace(/^\/+/, '').replace(/\/+$/, '');
-    setSkipDraft('');
-    if (!t || !/^[A-Za-z0-9._*?/-]+$/.test(t) || cfg.backup.exclude.includes(t)) return;
-    setCfg({ ...cfg, backup: { ...cfg.backup, exclude: [...cfg.backup.exclude, t] } });
-  };
-
-  const doBackup = async () => {
-    setBkBusy(true);
-    setBkMsg('');
-    try {
-      // On success the status line takes over — it names the running job and
-      // links to it, so repeating the id here would just be noise.
-      await api.runBackup();
-    } catch (e) {
-      setBkMsg((e as Error).message || 'Could not launch the backup.');
-    }
-    await loadBackup();
-    setBkBusy(false);
-  };
 
   // App self-update: version check on open, update on confirm.
   const [upd, setUpd] = useState<api.UpdateCheck | null>(null);
@@ -817,195 +783,6 @@ export default function SettingsView({
                   </span>
                 </div>
 
-                {/* row-top: the description runs four lines, and the interval is
-                    the thing you read it for — it belongs level with the text, not
-                    floating halfway down beside it. */}
-                <div className="setting-row row-top">
-                  <div>
-                    <div className="s-label">Back up the bucket</div>
-                    <div className="s-help">
-                      Snapshots your work — workspaces, transcripts, config — to a private dataset on
-                      the Hub every hour, so you can get back any past version. Caches and dependency
-                      folders are skipped, and saved logins are left out: a snapshot is never a place
-                      to keep credentials. Nothing is ever written to or deleted from your bucket.
-                    </div>
-                    {/* A kv table, not a run-on sentence: the destinations and a
-                        timestamp are things you scan, not read. The two repos
-                        default to the same id string — one a dataset, one a
-                        bucket — so each row says which it is. */}
-                    {bk?.canRunNow && (bk.last || cfg.backup.every !== 'never') && (
-                      <div className="kv kv-inline">
-                        <div>
-                          <span>Backup dataset</span>
-                          <b>
-                            <a
-                              className="mono"
-                              href={`https://huggingface.co/datasets/${bk.dataset || bk.defaults.dataset}`}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {bk.dataset || bk.defaults.dataset}
-                            </a>
-                            {bk.datasetPrivate === false && (
-                              <span style={{ color: 'var(--danger)' }}> — not private</span>
-                            )}
-                          </b>
-                        </div>
-                        <div>
-                          <span>Backup jobs</span>
-                          <b><a href={bk.jobsUrl} target="_blank" rel="noreferrer">{bk.jobName}</a></b>
-                        </div>
-                        {/* A timestamp, not a stage. The job's own state belongs
-                            on the jobs page linked above — reporting it here meant
-                            reporting it wrongly whenever the Hub did not answer. */}
-                        <div>
-                          <span>Last updated</span>
-                          <b>{bk.lastSuccessAt ? new Date(bk.lastSuccessAt).toLocaleString() : 'never'}</b>
-                        </div>
-                        {/* The dashboard strip says a backup is failing; this says
-                            what the Job actually reported, which is what tells you
-                            whether it is yours to fix. The message and the Job's own
-                            reason are a paragraph you read once, so they hang off the
-                            timestamp as a tooltip rather than wrapping across the
-                            table and pushing every other row around. */}
-                        {bk.lastFailure && (
-                          <div>
-                            <span>Last failure</span>
-                            <b className="kv-fail">
-                              {new Date(bk.lastFailure.at).toLocaleString()}
-                              {bk.failures > 1 ? ` (${bk.failures} in a row)` : ''}
-                              {(bk.lastFailure.message || bk.lastFailure.reason) && (
-                                <span
-                                  className="tip"
-                                  tabIndex={0}
-                                  data-tip={[bk.lastFailure.message, bk.lastFailure.reason].filter(Boolean).join(' — ')}
-                                ><InfoGlyph className="tip-i" /></span>
-                              )}
-                            </b>
-                          </div>
-                        )}
-                        {bk.error && (
-                          <div>
-                            <span>Could not launch</span>
-                            <b style={{ color: 'var(--danger)' }}>{bk.error}</b>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <span className="cfg-ctl">
-                    <div className="seg cfg-seg">
-                      {(['never', '1h', '3h', '24h'] as const).map((e) => (
-                        <button
-                          key={e}
-                          className={cfg.backup.every === e ? 'on' : ''}
-                          disabled={!bk?.hasToken && e !== 'never'}
-                          onClick={() => setCfg({ ...cfg, backup: { ...cfg.backup, every: e } })}
-                        >
-                          {e === 'never' ? 'off' : e}
-                        </button>
-                      ))}
-                    </div>
-                  </span>
-                </div>
-                {/* Full width, outside the row: whichever of these applies is the
-                    thing to read before touching the control above. Without a
-                    token, why the intervals are dead; with one, who pays. */}
-                {!bk?.hasToken ? (
-                  <div className="s-warn">
-                    Only <b>off</b> is available: backing up needs a write-scoped{' '}
-                    <span className="mono">HF_TOKEN</span> Space secret, and this Space has none. Without one
-                    there is no way to launch the Job or write to the Hub.
-                  </div>
-                ) : (
-                  <div className="s-warn">
-                    Each run is an <b>HF Job billed to your account</b> — cpu-basic, $0.01 per hour of runtime,
-                    so a few minutes per backup — plus Hub storage for both copies (the mirror is about the size
-                    of your bucket). Every 1h means 24 runs a day.
-                  </div>
-                )}
-
-                {/* On demand regardless of the interval: taking one backup
-                    before a risky change should not mean switching on a
-                    schedule. It belongs directly under the intervals it stands
-                    beside — it used to sit past the skip-folders field, a screen
-                    away from the control it relates to. The cost note stays
-                    above it: that is what you want to have read before pressing
-                    a button that starts a billed Job. Disabled while a run is in
-                    flight — two Jobs uploading to one dataset would race. */}
-                {bk?.canRunNow && (
-                  <button
-                    className="btn-ghost bk-now"
-                    disabled={bkBusy || bk.running}
-                    onClick={doBackup}
-                  >
-                    {bkBusy ? 'Launching…' : bk.running ? 'Backing up…' : 'Back up now'}
-                  </button>
-                )}
-                {bkMsg && <div className="s-help" style={{ marginTop: 6 }}>{bkMsg}</div>}
-
-                {/* Folders to keep out of the history. An env directory is
-                    thousands of files the backup has to hash and none of them
-                    worth keeping — measured, that is 7s of work versus 1s.
-                    Full width, outside the row: thirty chips wrapping inside the
-                    label column read as a wall, and the field they belong to is a
-                    text input, which wants the whole measure. */}
-                {bk?.canRunNow && (
-                  <>
-                    <div className="s-help skiphead" style={{ marginTop: 10 }}>
-                      <span>
-                        Skip these folders — type a name and press Enter. Anywhere they appear
-                        (<span className="mono">node_modules</span>, <span className="mono">.venv</span>),
-                        they stay out of the history. Everything here is something a command puts
-                        back; nothing is skipped for being large. Remove any you want kept.
-                      </span>
-                      {/* The default list is long and picked from measurements, so an operator
-                          who trims it has no way back without retyping 30 names. Hidden when
-                          the list already matches the defaults, so it is never a no-op —
-                          compared against the local edit rather than the server's copy, or it
-                          would linger until the next status poll. */}
-                      {bk.excludeDefaults?.length > 0
-                        && (cfg.backup.exclude.length !== bk.excludeDefaults.length
-                          || cfg.backup.exclude.some((t, i) => t !== bk.excludeDefaults[i])) && (
-                        <button
-                          className="btn-ghost skiprestore"
-                          onClick={() => setCfg({ ...cfg, backup: { ...cfg.backup, exclude: [...bk.excludeDefaults] } })}
-                        >Restore defaults</button>
-                      )}
-                    </div>
-                    <div className="tagf" onClick={(e) => {
-                      if (e.target === e.currentTarget) (e.currentTarget.querySelector('input') as HTMLInputElement)?.focus();
-                    }}>
-                      {cfg.backup.exclude.map((t) => (
-                        <span className="tagf-chip mono" key={t}>
-                          {t}
-                          <button
-                            className="tagf-x"
-                            aria-label={`Stop skipping ${t}`}
-                            onClick={() => setCfg({ ...cfg, backup: { ...cfg.backup, exclude: cfg.backup.exclude.filter((x) => x !== t) } })}
-                          >×</button>
-                        </span>
-                      ))}
-                      <input
-                        className="tagf-input mono"
-                        placeholder={cfg.backup.exclude.length ? 'add another…' : 'node_modules'}
-                        value={skipDraft}
-                        onChange={(e) => setSkipDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          // Enter or comma commits; Backspace on an empty box
-                          // takes the last chip back, as tag fields do.
-                          if (e.key === 'Enter' || e.key === ',') {
-                            e.preventDefault();
-                            addSkip();
-                          } else if (e.key === 'Backspace' && !skipDraft && cfg.backup.exclude.length) {
-                            setCfg({ ...cfg, backup: { ...cfg.backup, exclude: cfg.backup.exclude.slice(0, -1) } });
-                          }
-                        }}
-                        onBlur={addSkip}
-                      />
-                    </div>
-                  </>
-                )}
                 <div className="setting-row">
                   <div>
                     <div className="s-label">Restart sessions after a reboot</div>
@@ -1190,6 +967,24 @@ export default function SettingsView({
           </div>
         )}
 
+        {page === 'boards' && (
+          <div className="settings-page wide">
+            <h2>Boards</h2>
+            <p className="s-help">Manage your embedded personal board, external Msgboard tabs, and saved member invites. Create and link agents directly from + Agents on each board.</p>
+            <LazyPanel load={loadBoards} what="the boards page" render={(m) => (
+              <m.default
+                boards={boards}
+                links={boardLinks}
+                sessions={sessions}
+                cliMap={Object.fromEntries(clis.map((c) => [c.id, c]))}
+                onChanged={onBoardsChanged || (() => {})}
+                onSignInBoard={onSignInBoard || (() => {})}
+                onAuthorizeBoard={onAuthorizeBoard}
+              />
+            )} />
+          </div>
+        )}
+
         {page === 'usage' && (
           <div className="settings-page wide">
             <h2>Usage</h2>
@@ -1213,7 +1008,7 @@ export default function SettingsView({
         {page === 'skills' && (
           <div className="settings-page wide">
             <h2>Skills</h2>
-            <p className="s-help">Reusable markdown/text skills. Saved skills are published as <span className="mono">SKILL.md</span> to every agent (Claude, Codex, Gemini, opencode, Hermes) and available in all new sessions. View renders markdown; Edit is plain text.</p>
+            <p className="s-help">Reusable markdown/text skills. Saved skills are published as <span className="mono">SKILL.md</span> to every agent (Claude, Codex, Antigravity, opencode, pi, Hermes) and available in all new sessions. View renders markdown; Edit is plain text.</p>
             <LazyPanel load={loadSkills} what="the skills editor" render={(m) => <m.default />} />
           </div>
         )}

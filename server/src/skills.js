@@ -26,7 +26,17 @@ export function skillId(filename) {
   return id;
 }
 
-export function generatedSkill(filename, content) {
+// The Agent Skills spec allows descriptions up to 1024 characters; clients
+// match on the whole string, including any trailing "Use when..." triggers.
+export const SKILL_DESCRIPTION_MAX = 1024;
+
+// JSON strings are YAML double-quoted scalars. JSON leaves DEL and the C1
+// controls raw, but YAML does not allow them unescaped (and 1.1 reads U+0085
+// as a line break), so escape those too.
+const yamlQuoted = (text) => JSON.stringify(text)
+  .replace(/[\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+function renderSkill(filename, content, { max, quote }) {
   const id = skillId(filename);
   let body = content, desc = '';
   const fm = content.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
@@ -36,16 +46,39 @@ export function generatedSkill(filename, content) {
     body = fm[2];
   }
   if (!desc) desc = (body.match(/^#+\s*(.+)$/m)?.[1] || body.split('\n').find((l) => l.trim()) || id).trim();
-  desc = desc.replace(/\s+/g, ' ').slice(0, 300).replace(/"/g, '\\"');
-  return `---\nname: ${id}\ndescription: "${desc}"\n---\n\n${body.trim()}\n`;
+  return `---\nname: ${id}\ndescription: ${quote(desc.replace(/\s+/g, ' '), max)}\n---\n\n${body.trim()}\n`;
 }
+
+// Cap by code point so a surrogate pair is never split.
+export function generatedSkill(filename, content) {
+  return renderSkill(filename, content, { max: SKILL_DESCRIPTION_MAX, quote: (desc, max) => yamlQuoted([...desc].slice(0, max).join('')) });
+}
+
+// Renderings that earlier releases installed. Their bytes are still the
+// manager's own: a pending write recorded under one, or an installation that
+// lost its manifest, is recognized instead of being reported as an outside edit.
+const previousRenderings = [
+  (filename, content) => renderSkill(filename, content, { max: 300, quote: (desc, max) => `"${desc.slice(0, max).replace(/"/g, '\\"')}"` }),
+];
+const renderingHashes = (name, content) => [generatedSkill, ...previousRenderings].map((render) => hash(render(name, content)));
 
 export function skillTargetDirs(env = process.env) {
   if (!env.SPACE_ID && env.AM_DISTRIBUTE_SKILLS !== '1') return [];
   const home = env.HOME || os.homedir();
   const dirs = [path.join(home, '.agents', 'skills'), path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'skills'), path.join(home, '.hermes', 'skills')];
-  for (const home of [env.GEMINI_CLI_HOME, env.OPENCLAW_HOME]) if (home) dirs.push(path.join(home, '.agents', 'skills'));
+  if (env.OPENCLAW_HOME) dirs.push(path.join(env.OPENCLAW_HOME, '.agents', 'skills'));
   return dirs;
+}
+
+// Target roots retired when a CLI was removed, so manifests written on earlier
+// releases can drop those destinations instead of locking every skill in 409.
+export function retiredSkillTargetDirs(env = process.env) {
+  if (!env.SPACE_ID && env.AM_DISTRIBUTE_SKILLS !== '1') return [];
+  const dirs = [];
+  if (env.GEMINI_CLI_HOME) dirs.push(path.join(env.GEMINI_CLI_HOME, '.agents', 'skills'));
+  const local = env.AM_LOCAL || '/home/node/local';
+  if (local) dirs.push(path.join(local, 'agent-state', 'gemini-home', '.agents', 'skills'));
+  return [...new Set(dirs)];
 }
 
 // One instance per manager. Every caller (including reads and boot) goes through
@@ -57,7 +90,7 @@ export function skillTargetDirs(env = process.env) {
 // read-only through create/update/remove, and the newest generated content is
 // always authoritative: an interrupted earlier generation can never hold the
 // next one hostage, because nobody can reproduce the old bytes on purpose.
-export function createSkillsService({ sourceRoot, stateRoot, targetRoots = [], generated = [], io = fs, nonce = randomUUID }) {
+export function createSkillsService({ sourceRoot, stateRoot, targetRoots = [], retiredRoots = [], generated = [], io = fs, nonce = randomUUID }) {
   let queue = Promise.resolve();
   const serial = (fn) => (...args) => {
     const result = queue.then(() => fn(...args));
@@ -84,7 +117,10 @@ export function createSkillsService({ sourceRoot, stateRoot, targetRoots = [], g
       if (all.some((a, i) => all.some((b, j) => i !== j && (a === b || below(a, b))))) {
         throw new SkillError(409, 'Skills source, state and destination roots must not overlap');
       }
-      roots = { source, state, targets };
+      const retired = new Set(retiredRoots.map((p) => {
+        try { return canonical(p); } catch { return path.resolve(p); }
+      }).filter((p) => !targets.includes(p)));
+      roots = { source, state, targets, retired };
     }
     return roots;
   }
@@ -145,7 +181,14 @@ export function createSkillsService({ sourceRoot, stateRoot, targetRoots = [], g
       if (s?.isFile() && !s.isSymbolicLink() && s.ino === inode) io.unlinkSync(temp);
     }
   }
+  const PRUNED = Symbol('pruned');
   const manifestPath = () => path.join(config().state, 'skills-v1.json');
+  function isRetiredRoot(root) {
+    const { retired } = config();
+    if (!retired.size) return false;
+    if (retired.has(root)) return true;
+    try { return retired.has(canonical(root)); } catch { return retired.has(path.resolve(root)); }
+  }
   function load() {
     const { state } = config();
     const bytes = read(state, manifestPath());
@@ -155,20 +198,26 @@ export function createSkillsService({ sourceRoot, stateRoot, targetRoots = [], g
       if (m.version !== 1 || m.sourceRoot !== config().source || !m.skills || Array.isArray(m.skills) || typeof m.skills !== 'object') throw new Error();
       if (!Array.isArray(m.disabledGenerated) || m.disabledGenerated.some((name) => { try { skillId(name); return false; } catch { return true; } })) throw new Error();
       const ids = new Set();
+      let pruned = false;
       for (const [name, r] of Object.entries(m.skills)) {
         if (typeof r.instance !== 'string' || !r.instance || r.id !== skillId(name) || ids.has(r.id) || !digest(r.sourceHash) || !Array.isArray(r.targets)) throw new Error();
         ids.add(r.id);
         const seen = new Set();
+        const kept = [];
         for (const t of r.targets) {
           if (typeof t.root !== 'string' || t.path !== path.join(t.root, r.id, 'SKILL.md')
               || !path.isAbsolute(t.root) || !digest(t.hash) || typeof t.dirOwned !== 'boolean' || seen.has(t.root)) throw new Error();
           seen.add(t.root);
+          if (isRetiredRoot(t.root)) pruned = true;
+          else kept.push(t);
         }
+        if (kept.length !== r.targets.length) r.targets = kept;
         if (r.pending && (!['write', 'delete'].includes(r.pending.kind) || typeof r.pending.id !== 'string'
             || (r.pending.kind === 'write' && (!r.pending.sourceHash || !digest(r.pending.sourceHash) || !r.pending.targetHash || !digest(r.pending.targetHash))))) throw new Error();
         if (r.legacyEdit !== undefined && !Object.hasOwn(LEGACY_NOTICE, r.legacyEdit)) throw new Error();
       }
       Object.setPrototypeOf(m.skills, null);
+      if (pruned) m[PRUNED] = true;
       return m;
     } catch { throw new SkillError(503, 'Invalid ownership manifest; skills mutations are disabled until it is repaired'); }
   }
@@ -266,7 +315,7 @@ export function createSkillsService({ sourceRoot, stateRoot, targetRoots = [], g
       if (result.some((t) => t.root === root)) continue;
       const file = path.join(root, id, 'SKILL.md');
       const actual = current(root, file);
-      if (actual !== null && (!adopt || actual !== expected)) conflict(`Unowned installation at ${file}; choose another name or resolve it outside the manager`);
+      if (actual !== null && (!adopt || !expected.includes(actual))) conflict(`Unowned installation at ${file}; choose another name or resolve it outside the manager`);
       result.push({ root, path: file, hash: actual, dirOwned: !stat(path.dirname(file)) });
     }
     return result;
@@ -288,7 +337,17 @@ export function createSkillsService({ sourceRoot, stateRoot, targetRoots = [], g
       if (actual !== pending.sourceHash) atomic(source, file, content, actual);
       sourceStatus = 'persisted';
     } catch (e) { return outcome(name, 'failed', r.targets.map((t) => ({ path: t.path, status: 'not-attempted' })), 'persisted', e.message); }
-    const generated = generatedSkill(name, content);
+    const generated = generatedSkill(name, content), targetHash = hash(generated);
+    if (pending.targetHash !== targetHash) {
+      // The intent was recorded by a release that rendered SKILL.md
+      // differently. Installations already carrying its recorded bytes were
+      // written by this manager: own them, then move the intent to the current
+      // rendering before any new bytes are written, so an interruption from
+      // here on is recovered like any other.
+      for (const t of r.targets) if (current(t.root, t.path) === pending.targetHash) t.hash = pending.targetHash;
+      pending.targetHash = targetHash;
+      persist(m);
+    }
     for (const t of r.targets) {
       try {
         const actual = current(t.root, t.path);
@@ -327,7 +386,7 @@ export function createSkillsService({ sourceRoot, stateRoot, targetRoots = [], g
     }
     // Legacy adoption is checked against the CURRENT source, including for the
     // generated environment skill, before any newly generated text is written.
-    r.targets = targetPlan(r, id, hash(generatedSkill(name, existing ?? content)), boot && existing !== null);
+    r.targets = targetPlan(r, id, renderingHashes(name, existing ?? content), boot && existing !== null);
     r.generated = r.generated || generated;
     r.pending = { kind: 'write', id: nonce(), sourceHash: hash(content), targetHash: hash(generatedSkill(name, content)) };
     m.skills[name] = r;
@@ -378,6 +437,9 @@ export function createSkillsService({ sourceRoot, stateRoot, targetRoots = [], g
     const results = [];
     let m;
     try { m = load(); } catch (e) { return { ok: false, error: e.message, results }; }
+    if (m[PRUNED]) {
+      try { persist(m); } catch (e) { return { ok: false, error: e.message, results }; }
+    }
     let all;
     try { all = names(m); } catch (e) { return { ok: false, error: e.message, results }; }
     for (const name of all) {

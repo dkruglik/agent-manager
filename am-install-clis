@@ -6,7 +6,7 @@
 # are ignored.
 #
 # Leave every id commented out to install the historical default set:
-#   local script — claude, codex, gemini, opencode, openclaw
+#   local script — claude, codex, opencode, pi, openclaw
 #   Docker image — those five, plus cursor, hermes, fx, antigravity and vibe
 #
 # Uncomment a subset to install only those. Claude and Codex stay required
@@ -24,7 +24,7 @@
 # aliases.
 #
 # Example: Claude Code, Cursor and Vibe only, and nothing else (Codex,
-# Hermes, OpenClaw, fx, Antigravity, Gemini, opencode):
+# Hermes, OpenClaw, fx, Antigravity, pi, opencode):
 #
 claude
 cursor
@@ -32,7 +32,7 @@ vibe
 
 # claude
 # codex
-# gemini
+# pi
 # opencode
 # openclaw
 # cursor

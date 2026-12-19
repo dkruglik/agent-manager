@@ -103,8 +103,7 @@ having all three files is not proof that the copy is a consistent database.
 | Harness | Live state | Durable checkpoint | Adapter |
 | --- | --- | --- | --- |
 | Codex | `$AM_LOCAL/codex-home` | `/data/state/codex` | file tree; local SQLite cache excluded |
-| Claude Code | `$AM_LOCAL/agent-state/claude` | `/data/state/claude` | file tree |
-| Gemini CLI | `$AM_LOCAL/agent-state/gemini-home/.gemini` | `/data/state/gemini` | file tree |
+| Claude Code | `$AM_LOCAL/agent-state/claude` | `/data/state/claude` | file tree; `skills/synced/` (re-downloaded claude.ai skills) excluded, and pruned from the bucket at boot |
 | OpenClaw | `$AM_LOCAL/oc-home/.openclaw` | `/data/state/openclaw-backup` | file tree |
 | opencode | `$AM_LOCAL/opencode-share` | `/data/state/opencode` | file tree plus online `opencode.db` backup |
 | Hermes | `$AM_LOCAL/hermes` | `/data/state/hermes` | file tree plus online `state.db` backup |
@@ -140,8 +139,8 @@ under `$AM_LOCAL/agent-state-mirror/`, with the bucket's mtimes reapplied from
 the plan; the rsync restore described above then runs from that mirror instead
 of from `/data`, so its filters, newest-N Claude backups, SQLite validation and
 `--update` semantics are unchanged. Bulk junk (Codex `tmp/`, caches, `*.db`,
-`mcp-oauth-locks/`; fx locks and `index.pending`; all but the newest Claude
-backups) is filtered out of the download itself. The newest backups come from
+`mcp-oauth-locks/`; fx locks and `index.pending`; Claude's `skills/synced/`
+and all but the newest Claude backups) is filtered out of the download itself. The newest backups come from
 one API listing; a listing that fails, hangs or does not parse is never read as
 "no backups" — Claude then falls back to the mount. Every restore is a full
 one: it deletes any mirror an earlier, killed restore left, each attempt fills
@@ -291,17 +290,64 @@ up to one second for the held PTYs to stop and flush their local files, and
 takes a final checkpoint. The final checkpoint waits for any in-flight timer
 checkpoint's lock before reading the quiet state.
 
+### Boot lifecycle records
+
+Each boot gets an id (`20261211T092104Z-1a2b3c4d`, printed as
+`[boot] boot id …`) and leaves one small closed JSON file per phase under
+`/data/state/lifecycle/<boot id>/`:
+
+| File | Written | Phase fields |
+| --- | --- | --- |
+| `01-entrypoint-start.json` | as soon as `$DATA_DIR` is usable | `data_dir`, `durable` |
+| `02-restore-done.json` / `02-restore-failed.json` | when restore returns | `restore_exit`, `duration_ms` |
+| `03-app-start.json` | just before the server is launched | `install_exit`, `boot_s`, `dev_preview` |
+| `04-teardown.json` | when PID 1 exits; on a graceful stop, before and again after the final checkpoint | `signal` (`TERM`/`INT`/`HUP` or null), `app_started`, `app_exit`, `exit_code`, `final_checkpoint` (`running`/`ok`/`failed`/null), `final_checkpoint_exit` |
+
+Every record also has `boot_id`, `phase`, `ts`, `ts_ms`, `pid`, `commit_sha`
+and `space_id` (from `COMMIT_SHA` and `SPACE_ID`), and a cgroup v2 memory
+snapshot: `memory_current`, `memory_peak`, `memory_max`, `stat` (`anon`,
+`file`, `active_file`, `inactive_file`, `kernel`) and `events` (`max`, `oom`,
+`oom_kill`, `oom_group_kill`). A file that is missing (cgroup v1, an older
+kernel) reads as null. `memory_peak` in `02` is the container's peak before
+Node started.
+
+Reading a boot directory:
+
+- only `01`: killed during migrations or restore (as PID 1 the shell has no
+  `SIGTERM` handler until the server starts, so this is a hard kill);
+- `02-restore-failed` and `04` with `app_started: false`: restore failed and
+  the entrypoint refused to start;
+- `03` and no `04`: killed while the server ran, without a graceful stop (OOM
+  kill, `SIGKILL`, lost node);
+- `04` with `final_checkpoint: "running"`: a graceful stop killed before the
+  final checkpoint ended.
+
+The records are diagnostic only. Each is renamed into place from a closed
+temporary by a background writer that PID 1 abandons after
+`AM_LIFECYCLE_IO_TIMEOUT` seconds (default 2). A missing, read-only, full or
+hung bucket never delays a boot beyond that or changes an exit code; the
+record is printed to stdout as `[lifecycle] <why>: {…}` instead, as it is
+whenever `$DATA_DIR` fell back to ephemeral disk. A background prune at boot
+keeps the newest `AM_LIFECYCLE_KEEP` boots (default 20, at most 1000) and
+never the current one. Names that are not boot ids are left alone, and nothing
+is removed through a symlink: a linked `state/`, `lifecycle/` or boot entry is
+skipped. `AM_LIFECYCLE_IO_TIMEOUT` accepts 1–60; any other value of either
+knob falls back to its default. `AM_LIFECYCLE_CGROUP_ROOT`
+(default `/sys/fs/cgroup`) exists for tests.
+
 ## Migration and rollback
 
 - Codex's old `$CODEX_HOME/sessions -> /data/state/codex/sessions` symlink is
   unlinked only at the known local path. Its durable target is never removed.
-- Existing Gemini state under `/data/home/.gemini` is copied into the new
-  durable checkpoint and retained as a rollback copy.
 - Existing real opencode/Hermes directories are copied to the durable store and
   renamed to `*.pre-agent-state`; if that rollback name already exists, a
   timestamped name is used. They are not deleted by this proposal.
 - Existing Codex SQLite remnants stay quarantined. They are caches; rollouts,
   history, auth, and config are the restored source of truth.
+- Historical Gemini CLI state under `/data/state/gemini` and any non-Antigravity
+  Gemini CLI files under `$AM_DURABLE_HOME/.gemini` are no longer restored or
+  checkpointed after Gemini CLI's removal; they remain untouched on disk as
+  orphaned files until deleted manually.
 
 Before the first production deployment, any currently open Codex rollout must
 be copied to a new closed migration object and verified through the bucket API.
@@ -316,12 +362,6 @@ This proposal bounds ungraceful loss to the checkpoint interval. It does not
 claim synchronous per-token durability. If that is required later, JSONL
 checkpoints can be replaced by immutable complete-line segments without
 changing the live layout or SQLite adapters.
-
-Gemini state becomes durable here, but Agent Manager still needs a separate
-conversation-identity change before it can safely resume an exact Gemini
-session in a folder shared by multiple Gemini panes. Using `--resume latest`
-without pinning would risk cross-session pickup, so this branch deliberately
-does not enable that shortcut.
 
 A future harness-independent input journal should write one immutable object
 per submitted prompt before delivery. That would preserve the operator's input
