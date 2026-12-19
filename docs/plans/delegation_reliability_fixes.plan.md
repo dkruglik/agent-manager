@@ -7,28 +7,28 @@ todos:
     status: completed
   - id: it-1-vibe-pin
     content: "Store the Vibe pin on the job; a scan with no pin fails loudly; one test runs prepare, create and scan together for Claude, Cursor and Vibe"
-    status: pending
+    status: completed
   - id: it-2-deadlines
     content: "5-minute match deadline for Claude, Vibe and Codex targets; unconfirmed jobs resolve after 5 minutes; no silent 24 h expiry"
-    status: pending
+    status: completed
   - id: it-3-tick
     content: "Timeout on the state and observe ports, callback retry backoff, audit ring kept, unchanged transcripts not re-read, marker search backoff"
-    status: pending
+    status: completed
   - id: it-4-prune
     content: "Delete terminal jobs and their receipts after 30 days; a corrupt journal file is named in the boot log"
-    status: pending
+    status: completed
   - id: it-5-identity
     content: "Identity compare ignores the session name and a pane parent's conversation id; the dispatched text uses the stored sender name"
-    status: pending
+    status: completed
   - id: it-6-queue-busy
     content: "A working target queues the job as dispatch-pending; every re-dispatch pins the trace again first"
-    status: pending
+    status: completed
   - id: it-7-codex-reader
-    content: "Local Codex pane with a rollout file uses the transcript tier, gated on a recorded live fixture"
+    content: "Local Codex pane with a rollout file uses the transcript tier, gated on a recorded live fixture BLOCKED: not built; needs a recorded live Codex pane rollout (a real model call) that needs explicit operator authorization."
     status: pending
   - id: it-8-docs-verify
-    content: "Workflow doc, delegation skill, embedded skill text, release guide, full npm run verify"
-    status: pending
+    content: "Workflow doc, delegation skill, embedded skill text, release guide, full npm run verify Open: pre-push :check and code review by a review agent not completed in the unattended run."
+    status: completed
 isProject: false
 ---
 
