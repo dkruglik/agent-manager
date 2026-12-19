@@ -147,17 +147,19 @@ ready, another attempt on the target), the job becomes `dispatch-pending` and
 AM retries with backoff (up to 60 attempts, never after the 24 h expiry). A
 failure that may have typed leaves the job `dispatch-uncertain`. A job found in
 `dispatching` after a restart is **never replayed**: a state-tier job resolves
-`uncertain` (`dispatch-not-confirmed`); a transcript-tier job is only
-observed, so the turn is matched if it was typed. Typing the task twice is
-worse than reporting uncertainty.
+`uncertain` (`dispatch-not-confirmed`) at once; a transcript-tier job is only
+observed, so the turn is matched if it was typed, and an unmatched one
+resolves after 5 minutes (below). Typing the task twice is worse than
+reporting uncertainty.
 
 Match deadline: for a Claude, Vibe or shared Codex target, a delegated prompt
 not seen in the child's transcript within 5 minutes of the confirmed dispatch
 resolves `uncertain` (`turn-not-matched`) and the callback is sent. Its text
 starts with a line saying AM did not see the prompt; read the child before
-relying on it. A job left `dispatch-uncertain`, or restored in `dispatching`,
-and unmatched 5 minutes after its last dispatch attempt resolves `uncertain`
-(`dispatch-not-confirmed`); this rule covers state-tier targets too. Cursor
+relying on it. A transcript-tier job restored in `dispatching`, and any job left
+`dispatch-uncertain` (state tier included), unmatched 5 minutes after its last
+dispatch attempt, resolves `uncertain` (`dispatch-not-confirmed`). A restored
+state-tier `dispatching` job does not wait: it resolves at once, as said above. Cursor
 targets are exempt: Cursor writes nothing
 until its turn ends, so they keep the 24 h rule.
 

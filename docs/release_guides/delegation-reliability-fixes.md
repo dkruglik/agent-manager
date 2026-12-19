@@ -6,7 +6,7 @@ Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopb
 
 ## What changes for users
 
-Delegations that used to hang or get lost now finish or fail loudly. In production, 223 jobs between 2026-12-03 and 2026-12-19 gave 57% completed and delivered and 27% never matched (44 Claude jobs with a hex paste id, 17 Vibe jobs with no pin); one job made 74 callback attempts. After this release:
+Delegations that used to hang or get lost now finish or fail loudly. In production, 223 jobs between 2026-12-03 and 2026-12-19 gave 57% completed and delivered and 27% never matched (44 Claude jobs with a hex paste id, 18 Vibe jobs, 17 with the marker in a Vibe journal, with no pin); one job made 74 callback attempts. After this release:
 
 - Delegations to a Vibe target complete, because the job keeps its Vibe pin.
 - A prompt not seen in a Claude, Vibe or shared-Codex child's transcript within 5 minutes of the confirmed dispatch ends `uncertain` with reason `turn-not-matched`, and the callback is sent. Cursor targets are exempt.
@@ -15,7 +15,7 @@ Delegations that used to hang or get lost now finish or fail loudly. In producti
 - Failed callbacks retry after 5 s, 15 s, then every 60 s.
 - Terminal jobs and receipts older than 30 days are deleted (hourly prune).
 - A hung state, observe or prepare call (10 s timeout) no longer freezes all jobs; create answers `503 prepare-timeout` when the target cannot be inspected in time.
-- A queued prompt survives a transient failure of the re-pin (it retries with backoff); only a decision error ends it.
+- A queued prompt survives a transient failure of the re-pin (it retries with backoff). A re-pin that hits a decision error (stale identity, unsupported pair, no trace) or exhausts its attempts ends the job `uncertain` / `dispatch-not-confirmed` at once, with the error code as the reason, and the parent gets its callback.
 - A state-tier job (for example a local Codex pane) left `dispatch-uncertain` resolves after 5 minutes instead of 24 h.
 
 Local Codex panes are unchanged: they stay on the state tier. Plan iteration it-7 is not built (see Known limits). Nothing is switched on by a flag; this applies as soon as Agent Manager restarts.
@@ -115,13 +115,7 @@ curl -s -X POST "$AM_URL/api/delegations/$RID/cancel?from=$AM_ID"
 
 ### 4. An unmatched job ends after 5 minutes
 
-Start a notify delegation to a target whose prompt cannot appear in a transcript (for example a stopped Claude target, if the API accepts it), then wait 5 minutes after the confirmed dispatch:
-
-```bash
-curl -s "$AM_URL/api/delegations/<DELEGATION_ID>?from=$AM_ID"
-```
-
-Expected: state `uncertain`, reason `turn-not-matched`, and a callback sent to the parent. If no such target is available, the expectation stands but is not checked here (see Known limits).
+No safe way exists to create a job whose prompt never reaches the transcript, so this check is covered by the unit test `a watching Claude job unmatched after 5 minutes resolves uncertain turn-not-matched and its callback is sent; at 4 min 59 s it is still watching` (`server/test/delegations.test.mjs`) and is not run live.
 
 ### 5. The journal stays bounded
 
@@ -169,7 +163,7 @@ grep -l '"state":"dispatch-pending"' "<DATA_DIR>"/delegations/*.json
 
 ## Known limits
 
-- TODO(operator): the pre-push `:check` of the plan and a code review by a review agent were not completed in this run (the delegated review timed out). A human review is required before merge.
+- TODO(operator): a human code review is still required before merge. The delegated review by an Agent Manager peer produced no result (the deployed server still has the Vibe-pin bug this release fixes, so no callback was possible); a review by review-suite agents ran on the branch and its confirmed findings were fixed.
 - Plan iteration it-7 (local Codex reader) is not built; it is blocked on a live Codex fixture. Local Codex panes keep the state tier.
 - One timing test (`opencode-compaction-perf`) failed once under full-suite load and passed on rerun.
-- Check 4 is not verified live: it needs a target whose prompt never reaches a transcript.
+- Check 4 is not run live; the unit test named there covers it.
