@@ -459,3 +459,32 @@ test('settle rollback: a failing save on failed keeps the row sending',async t=>
  capture(t);const f=fixture(t);const id=await queued(f);f.impl=async()=>{throw Object.assign(new Error('weird'),{code:'EWEIRD'})};
  await rollbackTick(t,f,id);
 });
+test('the outbox tick skips a row whose state call never settles and attempts the next row',{timeout:3000},async t=>{
+ let hang=true;
+ const f=fixture(t,{portTimeoutMs:30,state:id=>id==='target'&&hang?new Promise(()=>{}):Promise.resolve(f.state[id])});
+ f.identities.target2='t2';f.state.target2='waiting';
+ f.impl=async()=>{throw busy()};
+ const a=randomUUID(),b=randomUUID();
+ await f.send({},a);await f.o.send('parent','target2',{requestId:b,text:'second',parentCli:'claude',targetCli:'claude'});
+ assert.equal(f.o.rows.get(a).state,'pending');assert.equal(f.o.rows.get(b).state,'pending');
+ f.impl=async()=>true;const before=f.calls.length;
+ f.time(7000);await tick(f);
+ assert.equal(f.o.rows.get(a).state,'pending');assert.equal(f.o.rows.get(b).state,'delivered');
+ assert.equal(f.calls.length,before+1);assert.equal(f.o.busy,false);
+ hang=false;f.time(20000);await tick(f);assert.equal(f.o.rows.get(a).state,'delivered');
+});
+
+test('renaming the parent or the target does not stale a queued prompt; a Claude parent\'s new conversation id does not either; a different pane still does',async t=>{
+ const ident=o=>JSON.stringify({id:'x',cli:'claude',sessionUuid:'s1',name:'n1',threadId:null,binding:null,...o});
+ const queued=async()=>{const f=fixture(t);f.impl=async()=>{throw busy()};f.identities.parent=ident({id:'p'});f.identities.target=ident({id:'t'});
+  const id=randomUUID();await f.send({},id);return {f,id};};
+ const settle=async(f,id)=>{f.time(7000);await tick(f);return f.o.get(id,'parent').state;};
+ let q=await queued();q.f.identities.parent=ident({id:'p',name:'renamed'});q.f.identities.target=ident({id:'t',name:'renamed'});
+ assert.notEqual(await settle(q.f,q.id),'stale','rename');
+ q=await queued();q.f.identities.parent=ident({id:'p',sessionUuid:'s2'});
+ assert.notEqual(await settle(q.f,q.id),'stale','claude parent /clear');
+ q=await queued();q.f.identities.target=ident({id:'other'});
+ assert.equal(await settle(q.f,q.id),'stale','different target pane');
+ q=await queued();q.f.identities.parent=ident({id:'other'});
+ assert.equal(await settle(q.f,q.id),'stale','different parent pane');
+});

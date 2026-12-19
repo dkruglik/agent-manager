@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
-import { makePrepare, makeNotify } from '../src/delegation-ports.js';
+import { makePrepare, makeNotify, dispatchText } from '../src/delegation-ports.js';
 
 const sessions = {
   vibe: { id: 'vibe', cli: 'vibe', name: 'v', sessionUuid: 'vs' }, cursor: { id: 'cursor', cli: 'cursor', name: 'u', sessionUuid: 'cs' },
@@ -98,4 +98,31 @@ test('prepare: any promptable parent with a transcript-tier target is prepared; 
   assert.equal((await ok.prepare('gemini', 'vibe', 'x')).vibe.chat, 'vs');
   assert.equal((await ok.prepare('local', 'cursor', 'x')).cursor.chat, 'cs');
   assert.equal((await ok.prepare('claude', 'shared', 'x')).cursor.file, '/rollout');
+});
+
+test('prepare returns the sender name it hashed, and the dispatch text uses the name stored on the job, not the parent\'s current name', async () => {
+  const { prepare } = prepareFixture();
+  const out = await prepare('claude', 'child', 'hello');
+  assert.equal(out.senderName, 'c');
+  assert.equal(out.expectedText, '[message from c:] hello');
+  const job = { senderName: out.senderName };
+  assert.equal(dispatchText(job, 'renamed', 'hello', false), out.expectedText);
+  const sharedOut = await prepareFixture().prepare('claude', 'shared', 'x');
+  assert.equal(sharedOut.senderName, 'claude');
+  assert.equal(dispatchText({ senderName: 'old' }, 'renamed', 'payload', true), 'payload');
+});
+test('a job without a stored name falls back to the current parent name', () => {
+  assert.equal(dispatchText({}, 'now', 'p', false), '[message from now:] p');
+});
+
+test('prepare returns busy without touching the trace when the target is working; an unsupported pair still throws delegation-unsupported', async () => {
+  const touched = [];
+  const { prepare, calls } = prepareFixture({ state: async () => 'working', refreshCursorPin: () => touched.push('cursor-pin'), refreshVibePin: () => touched.push('vibe-pin'),
+    traceCheckpoint: () => { touched.push('checkpoint'); return {}; } });
+  assert.deepEqual(await prepare('claude', 'child', 'x'), { busy: true, cli: 'claude', tier: 'transcript' });
+  assert.deepEqual(await prepare('claude', 'cursor', 'x'), { busy: true, cli: 'cursor', tier: 'transcript' });
+  assert.deepEqual(await prepare('claude', 'gemini', 'x'), { busy: true, cli: 'gemini', tier: 'state' });
+  assert.deepEqual(touched, []); assert.deepEqual(calls, []);
+  assert.equal(await code(prepare('remote', 'claude', 'x')), 'delegation-unsupported');
+  assert.equal(await code(prepare('claude', 'remote', 'x')), 'delegation-unsupported');
 });

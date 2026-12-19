@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
-import {Delegations,consumeEvidence,hash,traceCheckpoint,delegationSupported,notifyClaudeOnce} from '../src/delegations.js';
+import {Delegations,consumeEvidence,hash,traceCheckpoint,delegationSupported,notifyClaudeOnce,delegationResultText} from '../src/delegations.js';
 const input=text=>({type:'user',message:{content:text}});
 const answer=(text='Review ready',reason='end_turn')=>({type:'assistant',message:{content:[{type:'text',text}],stop_reason:reason}});
 function fixture(t,overrides={}) {
@@ -50,7 +50,10 @@ test('blocked, failed, and displaced exchanges are not completed',async t=>{
 });
 test('privacy lock, expired or remapped parent and cancellation suppress wakeups',async t=>{
  for(const mode of ['lock','expired','remap','cancel']){
-  const f=fixture(t);const id=await start(f);f.append(answer());f.state.parent='waiting';
+  const f=fixture(t);const id=await start(f);f.append(answer());
+  // A job with no outcome at expiry now resolves and notifies (REQ-5, covered below); an outcome nobody collected lapses with its own callback window.
+  if(mode==='expired')await f.d.tick();
+  f.state.parent='waiting';
   if(mode==='lock')f.lock(true);if(mode==='expired')f.time(90000000);if(mode==='remap')f.identities.parent='p2';if(mode==='cancel')f.d.cancel(id,'parent');
   await f.d.tick();assert.equal(f.counts().notifications,0,mode);
  }
@@ -327,7 +330,7 @@ test('a Claude parent callback is pasted once and a typed failure is not repeate
  const f3=fixture(t,{notify:async job=>notifyClaudeOnce(root,job.callbackId,async()=>{early++;if(early===1)throw Object.assign(Error('not yet'),{code:'input-not-ready'});return {ok:true};})});
  const id3=await start(f3);f3.append(answer());f3.state.parent='waiting';
  await f3.d.tick();assert.equal(f3.d.get(id3,'parent').state,'ready');
- await f3.d.tick();assert.equal(early,2);assert.equal(f3.d.get(id3,'parent').state,'delivered');
+ f3.time(6000); await f3.d.tick();assert.equal(early,2);assert.equal(f3.d.get(id3,'parent').state,'delivered');
 });
 test('a Cursor job still waiting for a fresh chat transcript ends when the target moves on',async t=>{
  const f=fixture(t),CHAT=randomUUID();
@@ -383,7 +386,8 @@ test('Cursor target re-pinned to another chat after the match still completes; a
  const done=c.f.d.get(id,'parent');
  assert.equal(done.outcome,'completed');assert.equal(done.state,'delivered');assert.equal(c.f.counts().notifications,1);
 
- for(const change of [ident('chat-1',{id:'other'}),ident('chat-1',{name:'renamed'})]){
+ // A rename is no longer a different target (REQ-11, asserted by the rename tests at the end of this file); another pane still is.
+ for(const change of [ident('chat-1',{id:'other'})]){
   const s=cursorHarness(t);s.f.identities.target=ident('chat-1');
   const sid=await start(s.f);s.f.identities.target=change;await s.f.d.tick();
   assert.equal(s.f.d.get(sid,'parent').state,'stale');
@@ -404,7 +408,7 @@ test('Cursor match tolerates a leading attached-skills block, but not other text
 });
 
 // it-3: notify dispatch retry (dispatch-pending), callback window, detached callback paste.
-import {classifyDispatchError,retryableBeforeTyping} from '../src/delegation-dispatch.js';
+import {classifyDispatchError,retryableBeforeTyping,backoffMs,MAX_DISPATCH_ATTEMPTS} from '../src/delegation-dispatch.js';
 const busy=(code='input-line-busy',extra={})=>Object.assign(new Error('nothing typed'),{code,...extra});
 const tui=(j,e)=>classifyDispatchError('tui',e);
 const settle=async f=>{await Promise.all([...f.d.inflight]);};
@@ -572,4 +576,448 @@ test('A2: the interval tick logs a rejected tick once per code; the store loss a
  w.length=0;const g=fixture(t);await start(g);
  g.lock(true);await g.d.tick();await g.d.tick();assert.equal(w.filter(m=>m.includes('unwritable')).length,1,JSON.stringify(w));
  g.lock(false);await g.d.tick();await g.d.tick();assert.equal(w.filter(m=>m.includes('writable again')).length,1,JSON.stringify(w));
+});
+
+// it-2: match deadline, unconfirmed deadline, expiry of any confirmed job.
+const MIN=60000,silent=async()=>{};
+test('a watching Claude job unmatched after 5 minutes resolves uncertain turn-not-matched and its callback is sent; at 4 min 59 s it is still watching',async t=>{
+ const texts=[];const f=fixture(t,{dispatch:silent,notify:async j=>{texts.push(delegationResultText(j));return {ok:true}}});const id=await start(f);
+ assert.equal(f.d.jobs.get(id).confirmedAt,1000);
+ f.state.parent='waiting';f.time(1000+5*MIN-1000);await f.d.tick();
+ assert.equal(f.d.get(id,'parent').state,'watching');assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'turn-not-matched');assert.equal(v.state,'delivered');
+ assert.equal(texts.length,1);assert.match(texts[0],/did not see the delegated prompt in the child's transcript within 5 minutes/);
+});
+test('a Cursor job is not resolved by the match deadline',async t=>{
+ const CHAT=randomUUID(),f=fixture(t,{dispatch:silent});
+ f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:{file:null,chat:CHAT}});
+ const id=await start(f);f.state.parent='waiting';f.time(1000+10*MIN);await f.d.tick();
+ assert.equal(f.d.get(id,'parent').outcome,null);assert.equal(f.d.get(id,'parent').state,'watching');
+ const g=cursorHarness(t);g.f.d.dispatch=async()=>{};const gid=await start(g.f);g.f.time(1000+10*MIN);await g.f.d.tick();assert.equal(g.f.d.get(gid,'parent').outcome,null);
+});
+test('a match found in the same tick as the deadline wins',async t=>{
+ let payload='';const f=fixture(t,{dispatch:async(j,p)=>{payload=p;j.expectedHash=hash(p);}});const id=await start(f);
+ f.time(1000+5*MIN);f.append(input(payload));await f.d.tick();
+ const j=f.d.jobs.get(id);assert.equal(j.evidence.matched,true);assert.equal(j.evidence.outcome,undefined);assert.equal(j.state,'watching');
+});
+test('a dispatch-uncertain job and a restored dispatching job, unmatched for 5 minutes, resolve dispatch-not-confirmed with a callback; a Cursor one does not',async t=>{
+ const lost=()=>flaky([Error('lost ack')]).dispatch;
+ const f=fixture(t,{dispatch:lost()});const id=await start(f);assert.equal(f.d.get(id,'parent').state,'dispatch-uncertain');
+ f.state.parent='waiting';f.time(1000+5*MIN-1000);await f.d.tick();assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ let v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'dispatch-not-confirmed');assert.equal(v.state,'delivered');assert.equal(f.counts().notifications,1);
+ const g=fixture(t,{dispatch:silent}),gid=await start(g);const j=g.d.jobs.get(gid);j.state='dispatching';g.d.save(j);
+ const r=g.create();g.state.parent='waiting';await r.tick();assert.equal(r.get(gid,'parent').outcome,null);
+ g.time(1000+5*MIN);await r.tick();await Promise.all([...r.callbackInflight]);
+ v=r.get(gid,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'dispatch-not-confirmed');assert.equal(g.counts().notifications,1);
+ const CHAT=randomUUID(),c=fixture(t,{dispatch:lost()});c.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:{file:null,chat:CHAT}});
+ const cid=await start(c);assert.equal(c.d.get(cid,'parent').state,'dispatch-uncertain');c.time(1000+10*MIN);await c.d.tick();assert.equal(c.d.get(cid,'parent').outcome,null);
+});
+test('a confirmed transcript-tier job at its 24 h expiry gets still-running-at-expiry and a callback',async t=>{
+ const f=fixture(t);const id=await start(f);await f.d.tick();assert.equal(f.d.jobs.get(id).evidence.matched,true);
+ f.state.parent='waiting';f.time(1000+DAY+1);await f.d.tick();await settle(f);
+ let v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'still-running-at-expiry');assert.equal(v.state,'delivered');assert.equal(f.counts().notifications,1);
+ const g=cursorHarness(t);const gid=await start(g.f);await g.f.d.tick();g.f.state.parent='waiting';g.f.time(1000+DAY+1);await g.f.d.tick();await settle(g.f);
+ v=g.f.d.get(gid,'parent');assert.equal(v.outcomeReason,'still-running-at-expiry');assert.equal(v.state,'delivered');assert.equal(g.f.counts().notifications,1);
+});
+test('a state port that never settles skips its job after the timeout and the other jobs in the same tick are processed; the next tick runs normally',{timeout:3000},async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'am-delegation-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const files={target:path.join(root,'t1.jsonl'),target2:path.join(root,'t2.jsonl')};
+ for(const p of Object.values(files))fs.writeFileSync(p,JSON.stringify(answer('old answer'))+'\n');
+ const state={parent:'working',parent2:'working',target:'waiting',target2:'waiting'},identities={parent:'p1',parent2:'p2',target:'t1',target2:'t2'};
+ let hang=true,dispatches=[],notified=[];
+ const f=new Delegations({dir:path.join(root,'journal'),identity:id=>identities[id],portTimeoutMs:30,assertWritable:()=>{},
+  state:id=>id==='target'&&hang?new Promise(()=>{}):Promise.resolve(state[id]),
+  prepare:async(p,tg)=>({cli:'claude',expectedText:'placeholder',cursor:traceCheckpoint(files[tg])}),
+  dispatch:async(j,payload)=>{dispatches.push(j.targetId);j.expectedHash=hash(payload);fs.appendFileSync(files[j.targetId],JSON.stringify(input(payload))+'\n');},
+  notify:async j=>{notified.push(j.id);return {ok:true,queued:true,queuedSubmissionId:'native-ack'}}});
+ const a=(await f.create('parent','target',{requestId:randomUUID(),text:'review'})).id;
+ const b=(await f.create('parent2','target2',{requestId:randomUUID(),text:'review'})).id;
+ fs.appendFileSync(files.target2,JSON.stringify(answer())+'\n');
+ state.parent2='waiting';
+ await f.tick();await Promise.all([...f.callbackInflight]);
+ assert.equal(f.get(b,'parent2').outcome,'completed');assert.deepEqual(notified,[b]);
+ const first=f.get(a,'parent');assert.equal(first.outcome,null);assert.equal(first.state==='delivered'||first.state==='failed'||first.state==='stale',false);
+ assert.deepEqual(dispatches,['target','target2']);assert.equal(f.busy,false);
+ hang=false;state.target='stopped';await f.tick();assert.equal(f.get(a,'parent').outcome,'failed');
+});
+const busyInput=()=>Object.assign(Error('input line busy'),{code:'input-not-ready'});
+async function busyParent(t,fails=Infinity){
+ let calls=0;
+ const f=fixture(t,{notify:async()=>{calls++;if(calls<=fails)throw busyInput();return {ok:true,queued:true,queuedSubmissionId:'native-ack'};}});
+ const id=await start(f);f.append(answer());f.state.parent='waiting';
+ return {f,id,calls:()=>calls};
+}
+async function tickAt(f,at){f.time(at);await f.d.tick();await settle(f);}
+test('a callback that fails before typing is retried after 5 s, 15 s, then every 60 s, and still lands when the parent frees up',async t=>{
+ const {f,id,calls}=await busyParent(t,4);
+ await tickAt(f,1000);assert.equal(calls(),1);assert.equal(f.d.jobs.get(id).callbackRetryAt,6000);
+ await tickAt(f,5999);assert.equal(calls(),1,'not due before 5 s');
+ await tickAt(f,6000);assert.equal(calls(),2);assert.equal(f.d.jobs.get(id).callbackRetryAt,6000+15000);
+ await tickAt(f,20999);assert.equal(calls(),2,'not due before 15 s');
+ await tickAt(f,21000);assert.equal(calls(),3);assert.equal(f.d.jobs.get(id).callbackRetryAt,21000+60000);
+ await tickAt(f,80999);assert.equal(calls(),3,'not due before 60 s');
+ await tickAt(f,81000);assert.equal(calls(),4);assert.equal(f.d.jobs.get(id).callbackRetryAt,81000+60000);
+ await tickAt(f,141000);assert.equal(calls(),5);
+ const j=f.d.jobs.get(id);assert.equal(j.state,'delivered');assert.equal('callbackRetryAt' in j,false);assert.equal(f.d.get(id,'parent').delivery.attempts,5);
+});
+test('20 failed callback attempts add one audit event',async t=>{
+ const {f,id,calls}=await busyParent(t);
+ await tickAt(f,1000);const afterFirst=f.d.get(id,'parent').audit.length;
+ assert.deepEqual(f.d.get(id,'parent').audit.slice(-2).map(e=>e.state),['notifying','ready']);
+ let at=1000;for(let i=0;i<19;i++){at+=60000;await tickAt(f,at);}
+ const v=f.d.get(id,'parent');assert.equal(calls(),20);assert.equal(v.audit.length,afterFirst);
+ assert.equal(v.audit.at(-1).state,'ready');assert.equal(v.audit.at(-1).attempts,20);assert.equal(v.audit.at(-1).at,at);
+ assert.equal(v.audit.filter(e=>e.state==='notifying').length,1);
+ const g=fixture(t,{notify:async()=>{throw Object.assign(Error('pasted'),{code:'delegation-notify-uncertain'});}});
+ const gid=await start(g);g.append(answer());g.state.parent='waiting';
+ await tickAt(g,1000);await tickAt(g,500000);
+ assert.equal(g.d.get(gid,'parent').state,'notification-uncertain');assert.equal(g.d.get(gid,'parent').delivery.attempts,1);
+ 
+});
+test('a parent that is busy for 10 minutes gets at most 13 attempts',async t=>{
+ const {f,calls}=await busyParent(t);
+ for(let at=1000;at<=1000+10*60000;at+=5000)await tickAt(f,at);
+ assert.ok(calls()<=13,'attempts: '+calls());
+});
+test('the marker search runs every 5 s in a job\'s first minute and every 60 s after',async t=>{
+ const c=chatHarness(t);let found=0;
+ c.f.d.findTurn=async()=>{found++;return null;};
+ const id=await start(c.f),chat=c.f.d.jobs.get(id).cursor.chat,t0=c.f.d.jobs.get(id).createdAt;
+ c.f.d.cursorChat=async()=>chat;
+ c.write([cursorUser('something else')]);
+ const tickAt=async ms=>{c.f.time(t0+ms);await c.f.d.tick();};
+ await tickAt(0);assert.equal(found,1);
+ await tickAt(5000);assert.equal(found,2,'every 5 s in the first minute');
+ await tickAt(10000);assert.equal(found,3);
+ await tickAt(59000);assert.equal(found,4,'still the first minute');
+ await tickAt(64000);assert.equal(found,4,'after the first minute: not at 5 s');
+ await tickAt(118000);assert.equal(found,4,'not before 60 s');
+ await tickAt(119000);assert.equal(found,5,'60 s after the last search');
+ await tickAt(124000);assert.equal(found,5);
+});
+
+const ident=(o)=>JSON.stringify({id:'x',cli:'claude',sessionUuid:'s1',name:'n1',threadId:null,binding:null,...o});
+test('renaming the parent or the target does not stale a watching job',async t=>{
+ const f=fixture(t);f.identities.parent=ident({id:'p'});f.identities.target=ident({id:'t'});
+ const id=await start(f);
+ f.identities.parent=ident({id:'p',name:'new parent'});f.identities.target=ident({id:'t',name:'new target'});
+ assert.equal(f.d.valid(f.d.jobs.get(id)),true);
+ await f.d.tick();assert.notEqual(f.d.get(id,'parent').state,'stale');
+});
+test('a new conversation id on a Claude parent pane does not stale its jobs and its callback is delivered',async t=>{
+ const f=fixture(t);f.identities.parent=ident({id:'p'});f.identities.target=ident({id:'t'});
+ const id=await start(f);
+ f.identities.parent=ident({id:'p',sessionUuid:'s2'}); // /clear on the parent
+ f.append(answer());f.state.parent='waiting';await f.d.tick();
+ assert.equal(f.d.get(id,'parent').state,'delivered');assert.equal(f.counts().notifications,1);
+});
+test('a different target pane, or a new conversation id on a Claude target, still stales the job',async t=>{
+ const f=fixture(t);f.identities.parent=ident({id:'p'});f.identities.target=ident({id:'t'});
+ const a=await start(f);f.identities.target=ident({id:'other'});
+ assert.equal(f.d.valid(f.d.jobs.get(a)),false);await f.d.tick();assert.equal(f.d.get(a,'parent').state,'stale');
+ const g=fixture(t);g.identities.parent=ident({id:'p'});g.identities.target=ident({id:'t'});
+ const b=await start(g);g.identities.target=ident({id:'t',sessionUuid:'s2'});
+ assert.equal(g.d.valid(g.d.jobs.get(b)),false);await g.d.tick();assert.equal(g.d.get(b,'parent').state,'stale');
+ const h=fixture(t);h.identities.parent=ident({id:'p'});h.identities.target=ident({id:'t'});
+ const c=await start(h);h.identities.parent=ident({id:'other'});
+ assert.equal(h.d.valid(h.d.jobs.get(c)),false);
+});
+test('create stores the prepared sender name on the job',async t=>{
+ const f=fixture(t,{prepare:async()=>({cli:'claude',expectedText:'placeholder',senderName:'Boss',cursor:traceCheckpoint(f.file)})});
+ const id=await start(f);assert.equal(f.d.jobs.get(id).senderName,'Boss');
+});
+
+// it-6: a busy target queues the job (REQ-13); every re-dispatch pins again (REQ-14).
+const prep=(f,over={})=>({cli:'claude',expectedText:'placeholder',cursor:traceCheckpoint(f.file),...over});
+function busyThen(f,results){let n=0;f.options.prepare=f.d.prepare=async()=>{const r=results[Math.min(n++,results.length-1)];if(r instanceof Error)throw r;return r;};return ()=>n;}
+test('a notify create for a working target is queued dispatch-pending with reason delegation-busy and types nothing',async t=>{
+ const f=fixture(t),calls=busyThen(f,[{busy:true,cli:'claude',tier:'transcript'}]);f.state.target='working';
+ const id=await start(f);const j=f.d.jobs.get(id);
+ assert.equal(j.state,'dispatch-pending');assert.equal(j.reason,'delegation-busy');assert.equal(j.dispatchAttempt,0);
+ assert.equal(j.expectedHash,null);assert.equal(j.cursor,undefined);assert.equal(j.vibe,undefined);
+ assert.equal(j.dispatchRetryAt,1000+backoffMs(1));assert.ok(j.dispatchPayload.includes(id));
+ assert.equal(f.counts().dispatches,0);assert.equal(calls(),1);assert.equal(f.d.hasActive('parent','target'),true);
+ assert.equal(f.d.get(id,'parent').state,'dispatch-pending');
+});
+test('when the target rests the job is pinned again and typed once',async t=>{
+ const f=fixture(t),second=prep(f,{expectedText:'second text',cursor:{file:'/second',size:7},senderName:'Boss'});
+ const calls=busyThen(f,[{busy:true,cli:'claude',tier:'transcript'},second]);const typed=[];f.options.dispatch=f.d.dispatch=async(j,p)=>{typed.push([p,j.expectedHash]);};
+ f.state.target='working';const id=await start(f);f.state.target='waiting';
+ f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ assert.equal(calls(),2);assert.equal(typed.length,1);const j=f.d.jobs.get(id);
+ assert.equal(typed[0][1],hash('second text'));assert.equal(j.expectedHash,hash('second text'));assert.deepEqual(j.cursor,{file:'/second',size:7});
+ assert.equal(j.senderName,'Boss');assert.equal(j.state,'watching');assert.equal(j.dispatchAttempt,1);
+});
+test('a re-dispatch after the Vibe pane was cleared watches the new session',async t=>{
+ const f=fixture(t);const calls=busyThen(f,[{busy:true,cli:'vibe',tier:'transcript'},prep(f,{cli:'vibe',vibe:{file:null,session:'new',chat:'new'}})]);
+ f.state.target='working';const id=await start(f);f.d.jobs.get(id).vibe={session:'old',chat:'old'};
+ f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ assert.equal(calls(),2);assert.equal(f.d.jobs.get(id).vibe.session,'new');assert.equal(f.d.jobs.get(id).cli,'vibe');
+});
+test('a re-dispatch whose prepare finds the target busy again types nothing and counts no attempt',async t=>{
+ const f=fixture(t);busyThen(f,[{busy:true,cli:'claude',tier:'transcript'}]);f.state.target='working';const id=await start(f);
+ f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-pending');assert.equal(j.dispatchAttempt,0);
+ assert.equal(j.dispatchRetryAt,1000+2*backoffMs(1));assert.ok(j.dispatchPayload);
+});
+test('a re-dispatch whose prepare throws ends the job dispatch-uncertain with that code and types nothing',async t=>{
+ const f=fixture(t);busyThen(f,[{busy:true,cli:'claude',tier:'transcript'},Object.assign(new Error('x'),{code:'delegation-trace'})]);f.state.target='working';const id=await start(f);
+ f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-uncertain');assert.equal(j.reason,'delegation-trace');
+ assert.equal(j.dispatchPayload,undefined);assert.equal(j.dispatchRetryAt,undefined);
+});
+test('an incompatible active job, the limits, self-delegation and an unsupported pair still answer 409 even when the target is working',async t=>{
+ const f=fixture(t);f.state.target='working';busyThen(f,[{busy:true,cli:'claude',tier:'transcript'}]);
+ await start(f);
+ await assert.rejects(()=>f.d.create('parent','target',{requestId:randomUUID(),text:'more'}),{code:'delegation-busy'});
+ await assert.rejects(()=>f.d.create('target','parent',{requestId:randomUUID(),text:'loop'}),{code:'delegation-busy'});
+ await assert.rejects(()=>f.d.create('parent','parent',{requestId:randomUUID(),text:'me'}),{code:'delegation-self'});
+ const g=fixture(t);g.state.target='working';
+ g.d.prepare=async()=>{throw Object.assign(new Error('u'),{status:409,code:'delegation-unsupported'});};
+ await assert.rejects(()=>g.d.create('parent','target',{requestId:randomUUID(),text:'x'}),{code:'delegation-unsupported'});assert.equal(g.d.jobs.size,0);
+ const h=fixture(t);h.state.target='working';busyThen(h,[{busy:true,cli:'claude',tier:'transcript'}]);
+ for(let i=0;i<100;i++){const j={version:1,id:randomUUID(),parentId:'a'+i,targetId:'b'+i,evidence:{},state:'watching'};h.d.jobs.set(j.id,j);}
+ await assert.rejects(()=>h.d.create('parent','target',{requestId:randomUUID(),text:'x'}),{code:'delegation-limit'});
+});
+test('a queued job that reaches its expiry resolves dispatch-not-confirmed and never types',async t=>{
+ const f=fixture(t);busyThen(f,[{busy:true,cli:'claude',tier:'transcript'}]);f.state.target='working';const id=await start(f);
+ f.state.target='waiting';f.time(1000+400000);await f.d.tick();assert.equal(f.d.jobs.get(id).state,'dispatch-pending');assert.equal(f.d.jobs.get(id).evidence.outcome,undefined);
+ f.time(1000+DAY+1);await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(j.state,'dispatch-uncertain');assert.equal(j.evidence.outcome,'uncertain');assert.equal(j.evidence.reason,'dispatch-not-confirmed');assert.equal(f.counts().dispatches,0);
+});
+test('a cancel that lands during the re-prepare wins and nothing is typed',async t=>{
+ const f=fixture(t);let release,n=0;const hold=new Promise(r=>release=r);
+ f.options.prepare=f.d.prepare=async()=>{if(n++===0)return {busy:true,cli:'claude',tier:'transcript'};await hold;return prep(f);};
+ f.state.target='working';const id=await start(f);f.state.target='waiting';f.time(1000+backoffMs(1));
+ const tick=f.d.tick();await new Promise(r=>setImmediate(r));
+ assert.throws(()=>f.d.cancel(id,'parent'),{code:'delegation-busy'}); // the slot is held; cancel directly
+ f.d.jobs.get(id).state='cancelled';release();await tick;await settle(f);
+ assert.equal(f.counts().dispatches,0);assert.equal(f.d.jobs.get(id).state,'cancelled');
+});
+
+// F2/F4: the unconfirmed 5-minute rule covers every non-Cursor target; the match deadline is transcript-tier only.
+test('a state-tier job left dispatch-uncertain resolves dispatch-not-confirmed 5 minutes after its last dispatch attempt, not at 24 h',async t=>{
+ const stateTierPrepare=async()=>({cli:'gemini',tier:'state',expectedText:'x',cursor:{file:null}});
+ const f=fixture(t,{dispatch:flaky([Error('lost ack')]).dispatch});f.d.prepare=stateTierPrepare;
+ const id=await start(f);assert.equal(f.d.jobs.get(id).tier,'state');assert.equal(f.d.get(id,'parent').state,'dispatch-uncertain');
+ f.state.parent='waiting';f.time(1000+5*MIN-1000);await f.d.tick();assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'dispatch-not-confirmed');assert.equal(v.state,'delivered');assert.equal(f.counts().notifications,1);
+ const CHAT=randomUUID(),c=fixture(t,{dispatch:flaky([Error('lost ack')]).dispatch});c.d.prepare=async()=>({cli:'cursor',tier:'state',expectedText:'x',cursor:{file:null,chat:CHAT}});
+ const cid=await start(c);assert.equal(c.d.get(cid,'parent').state,'dispatch-uncertain');c.time(1000+10*MIN);await c.d.tick();assert.equal(c.d.get(cid,'parent').outcome,null);
+});
+test('a state-tier watching job is not resolved by the match deadline',async t=>{
+ const f=fixture(t,{dispatch:silent});f.d.prepare=async()=>({cli:'gemini',tier:'state',expectedText:'x',cursor:{file:null}});
+ const id=await start(f);assert.equal(f.d.jobs.get(id).state,'watching');f.state.parent='waiting';f.time(1000+10*MIN);await f.d.tick();
+ assert.notEqual(f.d.get(id,'parent').outcomeReason,'turn-not-matched');assert.notEqual(f.d.jobs.get(id).evidence.reason,'turn-not-matched');
+});
+test('a watching shared-Codex-target job (cli codex, no state tier) unmatched 5 minutes resolves uncertain turn-not-matched',async t=>{
+ const f=fixture(t,{dispatch:silent});const prep=f.d.prepare;f.d.prepare=async(...a)=>({...(await prep.apply(f.d,a)),cli:'codex'});
+ const id=await start(f);assert.equal(f.d.jobs.get(id).cli,'codex');f.state.parent='waiting';
+ f.time(1000+5*MIN-1000);await f.d.tick();assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'turn-not-matched');
+});
+test('a watching Vibe-target job unmatched 5 minutes after the confirmed dispatch resolves uncertain turn-not-matched and sends the callback',async t=>{
+ const f=fixture(t,{dispatch:silent});const dir=fs.mkdtempSync(path.join(os.tmpdir(),'am-vibe-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const ID='11111111-1111-4111-8111-111111111111';fs.writeFileSync(path.join(dir,'0000000000000001.jsonl'),'');
+ f.d.prepare=async()=>({cli:'vibe',expectedText:'x',cursor:{file:null,chat:ID},vibe:{session:ID,file:path.join(dir,'0000000000000001.jsonl'),chat:ID}});
+ const id=await start(f);assert.equal(f.d.jobs.get(id).cli,'vibe');f.state.parent='waiting';
+ f.time(1000+5*MIN-1000);await f.d.tick();assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'turn-not-matched');assert.equal(v.state,'delivered');assert.equal(f.counts().notifications,1);
+});
+
+// F1/F6: a hung or failing prepare never holds a slot, never types, and a transient failure keeps the queued prompt.
+const queuedThen=(f,next)=>{let n=0;f.options.prepare=f.d.prepare=async(...a)=>{if(n++===0)return {busy:true,cli:'claude',tier:'transcript'};return next(...a);};};
+test('a prepare that does not settle in time fails create with prepare-timeout and holds no slot',{timeout:3000},async t=>{
+ let hang=true;const f=fixture(t,{portTimeoutMs:30,prepare:async()=>hang?new Promise(()=>{}):{cli:'claude',expectedText:'placeholder',cursor:{file:null}}});
+ await assert.rejects(()=>f.d.create('parent','target',{requestId:randomUUID(),text:'review'}),e=>e.statusCode===503 && e.code==='prepare-timeout');
+ assert.equal(f.d.creating.size,0);assert.equal(f.counts().dispatches,0);hang=false;
+ await f.d.create('parent','target',{requestId:randomUUID(),text:'review'}); // no leftover slot: not refused as busy
+});
+test('a re-dispatch whose prepare hangs is retried later and types nothing',{timeout:3000},async t=>{
+ const f=fixture(t,{portTimeoutMs:30});let n=0;
+ f.options.prepare=async()=>{if(n++===0)return {busy:true,cli:'claude',tier:'transcript'};return new Promise(()=>{});};
+ f.d=f.create(); // a fresh instance built from the same options: its prepare is wrapped
+ f.state.target='working';const id=await start(f);f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-pending');assert.equal(j.reason,'prepare-timeout');
+ assert.equal(j.dispatchAttempt,1);assert.ok(j.dispatchPayload);assert.equal(f.d.creating.size,0);
+});
+test('a re-dispatch whose prepare fails with a transient error keeps the prompt, counts an attempt and retries after a backoff',async t=>{
+ const f=fixture(t);queuedThen(f,()=>{throw Object.assign(new Error('socket'),{code:'ECONNRESET'});});
+ f.state.target='working';const id=await start(f);f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-pending');assert.equal(j.reason,'ECONNRESET');
+ assert.equal(j.dispatchAttempt,1);assert.ok(j.dispatchPayload);assert.equal(j.dispatchRetryAt,1000+backoffMs(1)+backoffMs(1));
+ f.options.prepare=f.d.prepare=async()=>prep(f);f.time(j.dispatchRetryAt);await f.d.tick();await settle(f);
+ assert.equal(f.counts().dispatches,1);assert.equal(f.d.jobs.get(id).state,'watching');
+});
+test('after MAX_DISPATCH_ATTEMPTS prepare failures the job ends dispatch-uncertain and nothing was typed',async t=>{
+ const f=fixture(t);queuedThen(f,()=>{throw new Error('boom');});
+ f.state.target='working';const id=await start(f);f.state.target='waiting';let at=1000;
+ for(let i=0;i<MAX_DISPATCH_ATTEMPTS+2 && f.d.jobs.get(id).state==='dispatch-pending';i++){at=Math.max(at,f.d.jobs.get(id).dispatchRetryAt);f.time(at);await f.d.tick();await settle(f);}
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-uncertain');assert.equal(j.reason,'prepare-failed');
+ assert.equal(j.dispatchAttempt,MAX_DISPATCH_ATTEMPTS);assert.equal(j.dispatchPayload,undefined);assert.equal(j.dispatchRetryAt,undefined);
+});
+test('a re-dispatch whose prepare throws delegation-stale ends the job stale',async t=>{
+ const f=fixture(t);queuedThen(f,()=>{throw Object.assign(new Error('s'),{status:409,code:'delegation-stale'});});
+ f.state.target='working';const id=await start(f);f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'stale');assert.equal(j.dispatchPayload,undefined);
+});
+
+// A: a queued job that ends dispatch-uncertain in its re-pin has no pin to scan; the parent is told it was not confirmed.
+async function pinlessEnd(t,name,failPrepare,{attempts}={}){
+ const f=fixture(t);queuedThen(f,failPrepare);const w=capture(t);
+ f.state.target='working';const id=await start(f);f.state.target='waiting';
+ let at=1000;
+ for(let i=0;i<(attempts||1) && f.d.jobs.get(id).state==='dispatch-pending';i++){at=Math.max(at,f.d.jobs.get(id).dispatchRetryAt);f.time(at);await f.d.tick();await settle(f);}
+ assert.equal(f.d.jobs.get(id).state,'dispatch-uncertain',name);
+ f.state.parent='waiting';
+ await tickAt(f,at+5000);await tickAt(f,at+10000);
+ const v=f.d.get(id,'parent'),j=f.d.jobs.get(id);
+ assert.deepEqual(w.filter(x=>x.includes('delegation-scan')),[],name+': no scan error');
+ assert.equal(v.outcome,'uncertain',name);assert.equal(v.outcomeReason,'dispatch-not-confirmed',name);
+ assert.equal(f.counts().dispatches,0,name);assert.equal(f.counts().notifications,1,name);assert.equal(v.state,'delivered',name);
+ return {f,j,id};
+}
+test('a queued job whose re-pin ends it on a decision error is resolved dispatch-not-confirmed, never scanned, and the callback is sent once',async t=>{
+ const {j}=await pinlessEnd(t,'decision',()=>{throw Object.assign(new Error('x'),{code:'delegation-trace'});});
+ assert.equal(j.reason,'delegation-trace');assert.equal(j.dispatchPayload,undefined);assert.equal(j.dispatchRetryAt,undefined);
+});
+test('a queued job whose re-pin fails until the attempt cap is resolved dispatch-not-confirmed, never scanned, and the callback is sent once',async t=>{
+ const {j}=await pinlessEnd(t,'cap',()=>{throw new Error('boom');},{attempts:MAX_DISPATCH_ATTEMPTS+2});
+ assert.equal(j.reason,'prepare-failed');assert.equal(j.dispatchAttempt,MAX_DISPATCH_ATTEMPTS);
+});
+
+import {matchDeadline} from '../src/delegation-dispatch.js';
+import {resetLogOnce} from '../src/log-once.js';
+// B: failures a background tick would otherwise swallow are logged once.
+test('a re-dispatch whose prepare fails with a non-decision error logs once per job and code, a decision error does not',async t=>{
+ const w=capture(t);resetLogOnce();
+ const f=fixture(t);queuedThen(f,()=>{throw Object.assign(new Error('socket'),{code:'ECONNRESET'});});
+ f.state.target='working';const id=await start(f);f.state.target='waiting';
+ for(let i=0;i<3;i++){f.time(Math.max(f.d.jobs.get(id).dispatchRetryAt,1000));await f.d.tick();await settle(f);}
+ assert.equal(f.d.jobs.get(id).dispatchAttempt,3);
+ assert.equal(w.filter(x=>x.includes('delegation-repin:'+id+':ECONNRESET')).length,1);
+ const g=fixture(t);queuedThen(g,()=>{throw Object.assign(new Error('x'),{code:'delegation-trace'});});
+ g.state.target='working';const gid=await start(g);g.state.target='waiting';g.time(1000+backoffMs(1));await g.d.tick();await settle(g);
+ assert.equal(w.filter(x=>x.includes('delegation-repin:'+gid)).length,0);
+});
+test('an unexpected throw inside the detached re-dispatch is logged once and the job backs off instead of re-preparing every tick',async t=>{
+ const w=capture(t);resetLogOnce();
+ const f=fixture(t);let calls=0;queuedThen(f,()=>{calls++;return undefined;}); // r.expectedText throws a TypeError
+ f.state.target='working';const id=await start(f);f.state.target='waiting';
+ f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ const j=f.d.jobs.get(id);assert.equal(j.state,'dispatch-pending');assert.equal(j.dispatchRetryAt,1000+2*backoffMs(1));assert.equal(f.d.creating.size,0);
+ assert.equal(w.filter(x=>x.includes('delegation-redispatch:'+id+':UNKNOWN')).length,1);
+ await f.d.tick();await settle(f);assert.equal(calls,1,'not prepared again before the retry time');
+ f.time(j.dispatchRetryAt);await f.d.tick();await settle(f);assert.equal(calls,2);
+ assert.equal(w.filter(x=>x.includes('delegation-redispatch:'+id)).length,1,'logged once');
+});
+
+// D: coverage of the queued-job and tick paths.
+test('a queued job whose target pane is replaced while it waits is made stale and nothing is typed',async t=>{
+ const f=fixture(t);queuedThen(f,async()=>{f.identities.target='t2';return prep(f);}); // the pane changes during the re-pin
+ f.state.target='working';const id=await start(f);f.state.target='waiting';
+ f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ assert.equal(f.counts().dispatches,0);await f.d.tick();assert.equal(f.d.jobs.get(id).state,'stale');
+ const g=fixture(t);queuedThen(g,async()=>prep(g));
+ g.state.target='working';const gid=await start(g);g.identities.target='t2';g.state.target='waiting';g.time(1000+backoffMs(1));await g.d.tick();await settle(g);
+ assert.equal(g.counts().dispatches,0);assert.equal(g.d.jobs.get(gid).state,'stale');
+});
+test('a job still being typed is not resolved by the 5-minute rule',async t=>{
+ const f=fixture(t,{dispatch:()=>new Promise(()=>{})});
+ const p=f.d.create('parent','target',{requestId:randomUUID(),text:'review'});p.catch(()=>{});
+ await new Promise(r=>setImmediate(r));
+ const j=[...f.d.jobs.values()][0];assert.equal(j.state,'dispatching');assert.equal(f.d.creating.get('target').id,j.id);
+ f.time(1000+5*MIN);await f.d.tick();assert.equal(j.evidence.outcome,undefined);
+ matchDeadline(f.d,j);assert.equal(j.evidence.outcome,undefined,'the held job is left to its dispatch');
+ f.d.creating.delete('target');matchDeadline(f.d,j);assert.equal(j.evidence.outcome,'uncertain','a job nobody holds is resolved');
+});
+test('a re-pin error that is a decision ends the job at once, with no retry, no attempt and nothing typed',async t=>{
+ const cases=[[{code:'delegation-unsupported'},'delegation-unsupported'],[{code:'codex-binding-stale'},'codex-binding-stale'],[{statusCode:409},'prepare-failed'],[{status:409},'prepare-failed']];
+ for(const [props,reason] of cases){
+  const f=fixture(t);queuedThen(f,()=>{throw Object.assign(new Error('x'),props);});
+  f.state.target='working';const id=await start(f);f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+  const j=f.d.jobs.get(id),label=JSON.stringify(props);
+  assert.equal(j.state,'dispatch-uncertain',label);assert.equal(j.reason,reason,label);assert.equal(j.dispatchAttempt,0,label);
+  assert.equal(j.evidence.outcome,'uncertain',label);assert.equal(j.evidence.reason,'dispatch-not-confirmed',label);
+  assert.equal(j.dispatchPayload,undefined,label);assert.equal(j.dispatchRetryAt,undefined,label);assert.equal(f.counts().dispatches,0,label);
+ }
+});
+test('a parent cancel of an idle queued job cancels it, drops the payload and nothing is typed when the target rests',async t=>{
+ const f=fixture(t);busyThen(f,[{busy:true,cli:'claude',tier:'transcript'}]);f.state.target='working';const id=await start(f);
+ assert.equal(f.d.creating.size,0);assert.ok(f.d.jobs.get(id).dispatchPayload);
+ assert.equal(f.d.cancel(id,'parent').state,'cancelled');
+ assert.equal(f.d.jobs.get(id).dispatchPayload,undefined);assert.equal(readJournal(f,id).dispatchPayload,undefined);
+ f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ assert.equal(f.counts().dispatches,0);assert.equal(f.d.jobs.get(id).state,'cancelled');
+});
+test('a queued job survives a restart and is typed once when the target rests',async t=>{
+ const f=fixture(t);queuedThen(f,async()=>prep(f));f.state.target='working';const id=await start(f);
+ const r=f.create();const j=r.jobs.get(id);
+ assert.equal(j.state,'dispatch-pending');assert.equal(j.expectedHash,null);assert.equal(j.dispatchRetryAt,1000+backoffMs(1));assert.ok(j.dispatchPayload.includes(id));
+ f.state.target='waiting';f.time(1000+backoffMs(1));await r.tick();await Promise.all([...r.inflight]);
+ assert.equal(f.counts().dispatches,1);assert.equal(r.jobs.get(id).state,'watching');
+ f.append(answer());f.state.parent='waiting';f.time(1000+backoffMs(1)+5000);await r.tick();await Promise.all([...r.callbackInflight]);
+ assert.equal(r.get(id,'parent').outcome,'completed');assert.equal(f.counts().dispatches,1);assert.equal(f.counts().notifications,1);
+});
+test('a parent that is busy for 10 minutes gets between 10 and 13 callback attempts',async t=>{
+ const {f,calls}=await busyParent(t);
+ for(let at=1000;at<=1000+10*60000;at+=5000)await tickAt(f,at);
+ assert.ok(calls()>=10 && calls()<=13,'attempts: '+calls());
+});
+test('a hung observe port skips its job for one tick and the other jobs still progress',{timeout:3000},async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'am-delegation-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const files={target:path.join(root,'t1.jsonl'),target2:path.join(root,'t2.jsonl')};
+ for(const p of Object.values(files))fs.writeFileSync(p,JSON.stringify(answer('old answer'))+'\n');
+ const state={parent:'working',parent2:'working',target:'waiting',target2:'waiting'},identities={parent:'p1',parent2:'p2',target:'t1',target2:'t2'};
+ const notified=[];capture(t);resetLogOnce();
+ const f=new Delegations({dir:path.join(root,'journal'),identity:id=>identities[id],portTimeoutMs:30,assertWritable:()=>{},
+  state:async id=>state[id],observe:id=>id==='target'?new Promise(()=>{}):Promise.resolve(null),
+  prepare:async(p,tg)=>({cli:'claude',tier:tg==='target'?'state':undefined,expectedText:'placeholder',cursor:traceCheckpoint(files[tg])}),
+  dispatch:async(j,payload)=>{j.expectedHash=hash(payload);fs.appendFileSync(files[j.targetId],JSON.stringify(input(payload))+'\n');},
+  notify:async j=>{notified.push(j.id);return {ok:true,queued:true,queuedSubmissionId:'native-ack'}}});
+ const a=(await f.create('parent','target',{requestId:randomUUID(),text:'review'})).id;
+ const b=(await f.create('parent2','target2',{requestId:randomUUID(),text:'review'})).id;
+ fs.appendFileSync(files.target2,JSON.stringify(answer())+'\n');state.parent2='waiting';
+ await f.tick();await Promise.all([...f.callbackInflight]);
+ assert.equal(f.get(b,'parent2').outcome,'completed');assert.deepEqual(notified,[b]);assert.equal(f.get(a,'parent').outcome,null);assert.equal(f.busy,false);
+});
+test('a re-dispatch that finds the target is now another CLI or tier copies cli and tier onto the job',async t=>{
+ const f=fixture(t);queuedThen(f,async()=>prep(f,{cli:'vibe',tier:'state',vibe:{file:null,session:'s',chat:'s'}}));
+ f.state.target='working';const id=await start(f);assert.equal(f.d.jobs.get(id).cli,'claude');assert.equal(f.d.jobs.get(id).tier,undefined);
+ f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
+ assert.equal(f.d.jobs.get(id).cli,'vibe');assert.equal(f.d.jobs.get(id).tier,'state');
+ const g=fixture(t);let n=0;g.options.prepare=g.d.prepare=async()=>n++===0?{busy:true,cli:'claude',tier:'state'}:prep(g);
+ g.state.target='working';const gid=await start(g);assert.equal(g.d.jobs.get(gid).tier,'state');
+ g.state.target='waiting';g.time(1000+backoffMs(1));await g.d.tick();await settle(g);
+ assert.equal(g.d.jobs.get(gid).tier,undefined);
+});
+test('a job with an unscanned answer at its 24 h expiry sends exactly one callback with still-running-at-expiry',async t=>{
+ const f=fixture(t);const id=await start(f);f.append(answer());f.state.parent='waiting';
+ f.time(90000000);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');
+ assert.equal(f.counts().notifications,1);assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'still-running-at-expiry');assert.equal(v.state,'delivered');
+ await f.d.tick();await settle(f);assert.equal(f.counts().notifications,1);
+});
+
+test('a hung findTurn port is bounded: the tick finishes and the job stays watching',{timeout:3000},async t=>{
+ const c=chatHarness(t);c.f.d.portTimeoutMs=30;
+ c.f.d.findTurn=()=>new Promise(()=>{});
+ const id=await start(c.f),chat=c.f.d.jobs.get(id).cursor.chat;
+ c.f.d.cursorChat=async()=>chat;
+ c.write([cursorUser('something else')]);
+ await c.f.d.tick();
+ assert.equal(c.f.d.get(id,'parent').state,'watching');assert.equal(c.f.d.get(id,'parent').outcome,null);
+});
+
+test('hung locate and cursorChat ports are bounded: a chat with no file yet keeps waiting and the tick finishes',{timeout:3000},async t=>{
+ const c=chatHarness(t);c.f.d.portTimeoutMs=30;
+ const id=await start(c.f);c.f.d.jobs.get(id).cursor.file=null;
+ c.f.d.locate=()=>new Promise(()=>{});c.f.d.cursorChat=()=>new Promise(()=>{});
+ await c.f.d.tick();
+ assert.equal(c.f.d.get(id,'parent').state,'watching');assert.equal(c.f.d.get(id,'parent').outcome,null);
 });

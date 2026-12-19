@@ -16,9 +16,10 @@ export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refr
     if(!delegationSupported(parent,target,shared))
       throw new ApiError(409,'delegation-unsupported','Follow-up requires a promptable parent pane (not a remote agent) and a promptable target pane or shared Codex.');
     if(shared(parent))codexInput.context(parentId);
-    if(!IDLE.includes(await state(targetId)))
-      throw new ApiError(409,'delegation-busy','The target is already working or needs input.');
-    const isShared=shared(target),source=codexInput.agentSource(parentId);
+    const isShared=shared(target);
+    // A working target is not a refusal: the job is queued and pinned when it rests (REQ-13, REQ-14).
+    if(!IDLE.includes(await state(targetId)))return {busy:true,cli:target.cli,tier:targetTier(target,shared)};
+    const source=codexInput.agentSource(parentId);
     // A /clear moves a Cursor pane to a new chat (and /clear a Vibe pane to a
     // new session), and the 20 s pin watcher may not have run yet.
     if(!isShared&&target.cli==='cursor')refreshCursorPin(targetId);
@@ -33,7 +34,7 @@ export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refr
     const name=String(source.name||source.id).replace(BYTES,' ');
     const expectedText=isShared ? `[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${payload}` : `[message from ${parent.name}:] ${payload}`;
     const checkpoint=file ? traceCheckpoint(file) : {file:null};
-    return {cli:target.cli,tier:targetTier(target,shared),expectedText,
+    return {cli:target.cli,senderName:isShared ? name : parent.name,tier:targetTier(target,shared),expectedText,
       cursor:chat ? {...checkpoint,chat} : (!vibe ? checkpoint : undefined),
       vibe:vibe ? {...checkpoint,session:vibe,chat:vibe} : undefined};
   };
@@ -58,3 +59,6 @@ export function makeNotify({store,shared,codexInput,deliver,dir}) {
     });
   };
 }
+
+/** The text typed into a non-shared target: the name hashed at prepare time, so a rename cannot break the transcript match. */
+export function dispatchText(job,parentName,payload,sharedTarget) {return sharedTarget?payload:`[message from ${job.senderName??parentName}:] ${payload}`;}
