@@ -680,3 +680,19 @@ test('a parent that is busy for 10 minutes gets at most 13 attempts',async t=>{
  for(let at=1000;at<=1000+10*60000;at+=5000)await tickAt(f,at);
  assert.ok(calls()<=13,'attempts: '+calls());
 });
+test('the marker search runs every 5 s in a job\'s first minute and every 60 s after',async t=>{
+ const c=chatHarness(t);let found=0;
+ c.f.d.findTurn=async()=>{found++;return null;};
+ const id=await start(c.f),chat=c.f.d.jobs.get(id).cursor.chat,t0=c.f.d.jobs.get(id).createdAt;
+ c.f.d.cursorChat=async()=>chat;
+ c.write([cursorUser('something else')]);
+ const tickAt=async ms=>{c.f.time(t0+ms);await c.f.d.tick();};
+ await tickAt(0);assert.equal(found,1);
+ await tickAt(5000);assert.equal(found,2,'every 5 s in the first minute');
+ await tickAt(10000);assert.equal(found,3);
+ await tickAt(59000);assert.equal(found,4,'still the first minute');
+ await tickAt(64000);assert.equal(found,4,'after the first minute: not at 5 s');
+ await tickAt(118000);assert.equal(found,4,'not before 60 s');
+ await tickAt(119000);assert.equal(found,5,'60 s after the last search');
+ await tickAt(124000);assert.equal(found,5);
+});

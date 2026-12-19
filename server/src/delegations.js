@@ -11,7 +11,8 @@ import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
 export {delegationSupported} from './delegation-capabilities.js';
-const FIND_MS=5000;
+// Marker search: every 5 s in a job's first minute, every 60 s after (it walks all transcripts).
+const FIND_EARLY_MS=5000,FIND_LATE_MS=60000,FIND_EARLY_WINDOW_MS=60000;
 const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
 const terminal = TERMINAL_STATES;
 const fail = (code, message) => new ApiError(409, code, message);
@@ -96,8 +97,8 @@ export class Delegations {
     if(j.state==='notifying')throw fail('delegation-notifying','Delivery is in flight; cancellation cannot retract it.');
     if(!terminal.has(j.state)){j.state='cancelled';this.save(j);}return this.view(j);
   }
-  // At most one marker search per job every FIND_MS: it walks the transcripts.
-  dueFind(id){const at=this.lastFind.get(id);if(at!==undefined && this.now()-at<FIND_MS)return false;this.lastFind.set(id,this.now());return true;}
+  // At most one marker search per job per interval, longer once the job is old.
+  dueFind(j){const now=this.now(),at=this.lastFind.get(j.id),gap=now-j.createdAt<FIND_EARLY_WINDOW_MS?FIND_EARLY_MS:FIND_LATE_MS;if(at!==undefined && now-at<gap)return false;this.lastFind.set(j.id,now);return true;}
   async tick() {
     if(this.busy)return;this.busy=true;
     try {
@@ -132,7 +133,7 @@ export class Delegations {
             if(!j.evidence.outcome)try {await this.scan(j);}catch(e){this.scanFailed(j,e);}
             // The pane may be on a chat AM cannot see (cursor-agent's fds are not
             // readable): look for the turn's own marker elsewhere until it matches.
-            if(c && !j.evidence.outcome && !j.evidence.matched && !terminal.has(j.state) && this.dueFind(j.id)){
+            if(c && !j.evidence.outcome && !j.evidence.matched && !terminal.has(j.state) && this.dueFind(j)){
               let hit=null;try{hit=await this.findTurn(j);}catch{}
               if(hit?.file && hit.file!==c.file && !terminal.has(j.state)){
                 Object.assign(c,{file:hit.file,chat:hit.chat||c.chat});
