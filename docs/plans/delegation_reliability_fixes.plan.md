@@ -9,7 +9,7 @@ todos:
     content: "Store the Vibe pin on the job; a scan with no pin fails loudly; one test runs prepare, create and scan together for Claude, Cursor and Vibe"
     status: completed
   - id: it-2-deadlines
-    content: "5-minute match deadline for Claude, Vibe and Codex targets; unconfirmed jobs resolve after 5 minutes; no silent 24 h expiry"
+    content: "5-minute match deadline for Claude, Vibe or shared Codex targets (transcript tier); unconfirmed jobs resolve after 5 minutes (every non-Cursor target); no silent 24 h expiry except for a Cursor job, which keeps the 24 h rule (a lost Cursor job still holds its target for 24 h; shortening it is an open question for a later plan)"
     status: completed
   - id: it-3-tick
     content: "Timeout on the state and observe ports, callback retry backoff, audit ring kept, unchanged transcripts not re-read, marker search backoff"
@@ -27,8 +27,8 @@ todos:
     content: "Local Codex pane with a rollout file uses the transcript tier, gated on a recorded live fixture BLOCKED: not built; needs a recorded live Codex pane rollout (a real model call) that needs explicit operator authorization."
     status: pending
   - id: it-8-docs-verify
-    content: "Workflow doc, delegation skill, embedded skill text, release guide, full npm run verify Open: pre-push :check and code review by a review agent not completed in the unattended run."
-    status: completed
+    content: "Workflow doc, delegation skill, embedded skill text, release guide, full npm run verify Open: code review by a review agent not completed in the unattended run; plan re-check after review fixes."
+    status: in_progress
 isProject: false
 ---
 
@@ -107,27 +107,34 @@ Confirmed with the operator on 2026-12-19, plus defaults chosen here.
 | Topic | Decision |
 |---|---|
 | Unmatched turn (operator) | After `MATCH_DEADLINE_MS = 300000` the job resolves `uncertain` with reason `turn-not-matched`, the callback is sent, and the target is free. No marker-only match, no second callback. |
-| Deadline scope | Claude, Vibe, shared Codex and (it-7) local Codex targets. **Not Cursor:** Cursor writes nothing until the turn ends (`docs/agent-delegation-workflow.md:53-55`, "Cursor does not write an in-progress turn"), so a long Cursor turn is indistinguishable from a lost one. |
+| Deadline scope | Claude, Vibe or shared Codex target (transcript tier). A local Codex pane is state tier until it-7 (BLOCKED, not built). **Not Cursor:** Cursor writes nothing until the turn ends (`docs/agent-delegation-workflow.md:53-55`, "Cursor does not write an in-progress turn"), so a long Cursor turn is indistinguishable from a lost one. |
 | Deadline clock | A new job field `confirmedAt`, set when a dispatch attempt succeeds, in both tiers. A job restored without it uses `createdAt`. |
-| Unconfirmed jobs | A job in `dispatch-uncertain`, or restored in `dispatching` with nobody holding it, that is still unmatched 5 minutes after its last save resolves `uncertain` / `dispatch-not-confirmed` then, not at the 24 h expiry. Cursor targets keep the 24 h rule. |
+| Unconfirmed jobs | The unconfirmed-job rule (`dispatch-uncertain`, or `dispatching` with no holder, 5 minutes after the last dispatch attempt) applies to every non-Cursor target, state tier included; the watching-unmatched rule applies to the transcript tier only (a state-tier watching job is judged by its state observation). The clock is `dispatchedAt` (set at the start of each dispatch attempt), falling back to `updatedAt` for older journals. The job resolves `uncertain` / `dispatch-not-confirmed` then, not at the 24 h expiry. Cursor is exempt from both rules and keeps the 24 h rule (a lost Cursor job still holds its target for 24 h; shortening it is an open question for a later plan). |
 | Expiry with no outcome | A confirmed transcript-tier job that reaches `expiresAt` with no outcome resolves `uncertain` / `still-running-at-expiry` and gets its callback, as the state tier already does. The silent `expired` remains only for a job whose callback window ran out. |
 | Retention (operator) | Terminal jobs and their receipt files are deleted 30 days after `updatedAt`. A `requestId` is idempotent for that long. |
-| Port timeout | `STATE_TIMEOUT_MS = 10000` on the `state` and `observe` ports of both stores. A timeout skips that job for the tick; it never sets an outcome. |
+| Port timeout | `STATE_TIMEOUT_MS = 10000` on `state`, `observe` and `prepare`, applied inside the `Delegations` and `AgentOutbox` constructors (option `portTimeoutMs`), not in `index.js`. A timeout skips that job for the tick; it never sets an outcome. A create whose `prepare` times out answers 503 `prepare-timeout`. `dispatch` and the callback `notify` are deliberately not wrapped: typing is not idempotent and a timeout would not stop the effect. |
 | Callback backoff | A callback attempt that fails before typing sets `callbackRetryAt` with the existing `backoffMs` (5 s, 15 s, 60 s cap, `delegation-dispatch.js:11,30`). The 24 h callback window is unchanged. |
-| Audit ring | A new audit event is added only when `state`, `outcome` or `reason` changes. A changed `attempts` count updates the last event in place. |
+| Audit ring | A new audit event is added only when `state`, `outcome` or `reason` changes. A changed `attempts` count updates the last event in place. A `notifying` event after `ready` is dropped, so the audit shows attempts only (the paste in flight is not shown). |
 | Extra scope (operator) | Lenient identity, queue a busy target, local Codex reader are in this plan (it-5, it-6, it-7). |
 | Lenient identity | The compare ignores `name` for everyone. It ignores `sessionUuid` for a pane parent whose CLI is `claude`, `cursor` or `vibe`, and (as today) for a `cursor` or `vibe` target. A Claude target's `sessionUuid`, and a shared Codex `threadId` and `binding`, stay strict. |
-| Queue a busy target | A target that is not resting at create time gives 202 with state `dispatch-pending`, reason `delegation-busy`. Refusals that are decisions stay 409: an incompatible active job, the limits, self-delegation, an id conflict, an unsupported pair. |
-| Re-pin | Every re-dispatch calls `prepare` again first, so the trace pin and the expected hash are taken just before the text is typed. |
-| Local Codex | A non-shared Codex pane is a transcript-tier target only when its session has a `codexRollout` file that exists at prepare time (`traces.js:1986-1987`); otherwise it stays in the state tier. Gated on a recorded live fixture (it-7). |
+| Queue a busy target | A target that is not resting at create time gives 202 with state `dispatch-pending`, reason `delegation-busy`. Refusals that are decisions stay 409: an incompatible active job, the limits, self-delegation, an id conflict, an unsupported pair. A queued job skips the pin check at create: the `delegation-trace` 409 is not raised for it; it surfaces when the target rests (see Re-pin). |
+| Re-pin | Every re-dispatch calls `prepare` again first, so the trace pin and the expected hash are taken just before the text is typed. A re-pin failure with a decision error (stale, unsupported, trace, `codex-*`) ends the job (`stale`, or `dispatch-uncertain` with that code). Any other re-pin failure keeps the prompt, counts an attempt and retries with the usual backoff up to the maximum attempts. Nothing is typed in any of these cases. |
+| Local Codex | A non-shared Codex pane is a transcript-tier target only when its session has a `codexRollout` file that exists at prepare time (`traces.js:1986-1987`); otherwise it stays in the state tier. Gated on a recorded live fixture (it-7, BLOCKED, not built). |
 | Branch | `feature/delegation-reliability-fixes`, cut from `origin/main` (which has 494450d). The current local branch is merged (PR #25) and 10 commits behind. |
 | Dependencies | None. |
 
 **Assumptions and open questions**
 
-- Assumption: Claude and Vibe write the user record of a typed prompt at
-  submit time, so 5 minutes without a match means the turn did not start.
-  it-2 checks this against the production journal before the constant is fixed.
+- Assumption: Claude and Vibe write the user record at submit time, so 5
+  minutes without a match means the turn did not start. Supported by the
+  sample below, not by a large Vibe set. Recorded evidence (it-2): Claude, 133
+  matched jobs, the prompt is in the transcript p50 0.39 s and p99 1.4 s after
+  create. Vibe: 4 jobs with a readable timestamp, 0.5, 0.5, 0.6 and 2.7 s after
+  create (the other 14 Vibe jobs cannot be timed because Vibe compacts its
+  early journal records; the 17 production Vibe jobs failed on the dropped
+  pin). The Vibe sample is small. The outcome is write-once: a prompt that
+  appears later than 5 minutes is reported `turn-not-matched` and a later match
+  is not reported again. The release guide has a post-deploy Vibe check.
 - Assumption: a callback pasted into a parent after its `/clear` is useful.
   The text is self-contained (`delegations.js:19`, "Read GET /api/delegations/"),
   but the new conversation has no memory of the delegation.
@@ -137,7 +144,19 @@ Confirmed with the operator on 2026-12-19, plus defaults chosen here.
   `createdAt` for them is acceptable.
 - Open question: should a queued job have a shorter wait limit than 24 h?
 - Open question: should a Cursor job get a longer match deadline (for example
-  2 h) instead of none?
+  2 h) instead of none? Cursor keeps the 24 h rule: a lost Cursor job still
+  holds its target for 24 h, and shortening it is left to a later plan.
+
+**Review of 2026-12-19 fixes** (`docs/plans/reviews/delegation_reliability_fixes.review.md`)
+
+- Fixed in code: F1 (the timeout also wraps `prepare`; `dispatch` and `notify`
+  stay unwrapped on purpose), F2 (the unconfirmed-job rule covers the state
+  tier), F6 (re-pin failures: decision errors end the job, others retry), and
+  the F4 tests (Vibe and shared Codex deadline tests exist).
+- Fixed in this plan: F3, F4, F5 (wording), F7, F8, F9, F10, F12, F14, F15.
+- Accepted limits: F11 (the unchanged-file skip compares `dev`, `ino`, `size`
+  and `mtimeMs`, so a same-size rewrite inside one mtime tick can be skipped),
+  F13 (a hung job still costs up to 10 s inside the serial tick).
 
 ## 3. Security principles
 
@@ -170,23 +189,27 @@ goes into the smaller modules.
 
 ```
 server/src/
-  delegations.js            # + vibe on the job, confirmedAt, callbackRetryAt gate, audit rule; tick calls the helpers below
+  delegations.js            # + vibe on the job, confirmedAt, dispatchedAt, callbackRetryAt gate, withTimeout on state/observe/prepare, audit rule; tick calls the helpers below
   delegation-dispatch.js    # + matchDeadline(), unconfirmed 5-minute resolution, expiry outcome for both tiers, queued create, re-prepare before re-dispatch
   delegation-scan.js        # scanVibe throws without a pin; unchanged-file skip
-  delegation-identity.js    # NEW: sameIdentity(), used by Delegations.valid and the outbox
+  delegation-identity.js    # NEW: sameIdentity(role, stored, now, cliHint), used by Delegations.valid and the outbox
   delegation-prune.js       # NEW: hourly prune of terminal jobs and their receipts
-  delegation-capabilities.js# codex pane with a rollout file -> transcript (it-7)
+  delegation-capabilities.js# codex pane with a rollout file -> transcript (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization)
   delegation-ports.js       # prepare: busy flag instead of a throw, senderName; codex pane trace
-  delegation-text.js        # codex pane normalizer, per the recorded fixture (it-7)
+  delegation-text.js        # codex pane normalizer, per the recorded fixture (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization)
   port-timeout.js           # NEW: withTimeout(fn, ms, code)
-  agent-outbox.js           # uses sameIdentity and the wrapped state port
-  index.js                  # wraps state/observe, dispatch uses job.senderName, boot log names the bad file
+  agent-outbox.js           # uses sameIdentity; wraps its state port (portTimeoutMs)
+  index.js                  # dispatch uses job.senderName, boot log names the bad file (no port wrapping here)
 ```
 
 - **Ports.** `withTimeout(fn, ms, code)` returns a function that rejects with
-  an error carrying `code` (`state-timeout`) when `fn` has not settled.
-  `index.js` wraps `delegationState` and the `observe` port once, for both
-  stores. The code is logged once per job through the existing `logOnce`.
+  an error carrying `code` (`state-timeout`, `observe-timeout`,
+  `prepare-timeout`) when `fn` has not settled. The `Delegations` and
+  `AgentOutbox` constructors wrap `state`, `observe` and `prepare` themselves
+  (option `portTimeoutMs`, default 10 s); `index.js` does not wrap the ports.
+  `dispatch` and the callback `notify` are not wrapped: typing is not
+  idempotent and a timeout would not stop the effect. The code is logged once
+  per job through the existing `logOnce`.
 - **Extension point.** Unchanged: the reader registry in
   `delegation-capabilities.js`. it-7 is the first reader added through it
   with a per-session condition.
@@ -199,12 +222,12 @@ JSON journals under `DATA_DIR`, no database.
 
 | Store | Change |
 |---|---|
-| `DATA_DIR/delegations/<id>.json` | New optional fields: `vibe` (`{file,dev,ino,offset,session,chat}`), `confirmedAt` (ms), `callbackRetryAt` (ms, removed when the callback lands or the job ends), `senderName` (the name typed in the attribution line). `dispatchPayload` is also present for a job queued at create. Version stays 1; every new field is optional, so existing files load unchanged. |
+| `DATA_DIR/delegations/<id>.json` | New optional fields: `vibe` (`{file,dev,ino,offset,session,chat}`), `dispatchedAt` (ms, set at the start of each dispatch attempt; the unconfirmed clock), `confirmedAt` (ms, set when a dispatch attempt succeeds; the match-deadline clock), `callbackRetryAt` (ms, removed when the callback lands or the job ends), `senderName` (the name typed in the attribution line). `dispatchPayload` is also present for a job queued at create. Version stays 1; every new field is optional, so existing files load unchanged. |
 | `DATA_DIR/delegations/notify/<callbackId>.json` | Deleted together with its job by the prune. |
 | `DATA_DIR/agent-outbox/<id>.json` | No field change; identity is compared with the shared `sameIdentity`. |
 
-New reasons: `turn-not-matched` (outcome `uncertain`), `state-timeout` (log
-only). `still-running-at-expiry` and `dispatch-not-confirmed` gain the
+New reasons: `turn-not-matched` (outcome `uncertain`), `prepare-timeout` (503
+on create), `state-timeout` (log only). `still-running-at-expiry` and `dispatch-not-confirmed` gain the
 transcript tier.
 
 ## 6. Key flows
@@ -218,7 +241,7 @@ records `uncertain` and the callback follows.
 
 **F2 - match deadline.** Each tick, after the scan: if the job is `watching`,
 has no outcome, `evidence.matched` is not true, the target CLI is not
-`cursor`, and `now - (confirmedAt ?? createdAt) >= MATCH_DEADLINE_MS`, then
+`cursor`, the target is transcript tier, and `now - (confirmedAt ?? createdAt) >= MATCH_DEADLINE_MS`, then
 `setOutcome(uncertain, turn-not-matched)` (which opens the 24 h callback
 window, `delegation-dispatch.js:33-37`). The check also runs when the
 transcript file has not been located yet, before the `continue` at
@@ -227,8 +250,8 @@ runs first. Race: a cancel during the awaited scan wins (the existing terminal
 re-check).
 
 **F3 - unconfirmed job.** A job in `dispatch-uncertain`, or in `dispatching`
-with no `creating` slot, non-Cursor target, no match, and
-`now - updatedAt >= MATCH_DEADLINE_MS` resolves through the existing
+with no `creating` slot, non-Cursor target (state tier included), no match,
+and `now - (dispatchedAt ?? updatedAt) >= MATCH_DEADLINE_MS` resolves through the existing
 `resolveUnconfirmed`. A transcript-tier job that is matched before that moves
 to `watching` as today (`delegations.js:150`).
 
@@ -237,16 +260,19 @@ to `watching` as today (`delegations.js:150`).
 path runs. A job that already has an outcome and passes its callback window
 ends `expired` / `callback-undelivered`, unchanged.
 
-**F5 - a hung port.** `state()` does not settle within 10 s: the wrapped port
-rejects with `state-timeout`, the tick's per-job `catch` skips the job, the
-loop continues with the next job, and `busy` is released at the end of the
-pass. The next tick tries again.
+**F5 - a hung port.** `state()`, `observe()` or `prepare()` does not settle
+within 10 s: the wrapped port (wrapped in the store constructor) rejects with
+`state-timeout`, `observe-timeout` or `prepare-timeout`, the tick's per-job
+`catch` skips the job, the loop continues with the next job, and `busy` is
+released at the end of the pass. The next tick tries again. A create whose
+`prepare` times out answers 503 `prepare-timeout` and holds no slot. Known
+limit (F13): a hung job still costs up to 10 s inside the serial tick.
 
 **F6 - callback backoff.** `paste` ends in `ready` (failed before typing):
 `callbackRetryAt = now + backoffMs(n)`, `n` being the attempts since the last
 success. The tick skips the callback while `now < callbackRetryAt`. A typed or
-uncertain result is terminal as today. The audit ring gets one event for the
-first failure and the last event's `attempts` is updated after that.
+uncertain result is terminal as today. Attempts are updated in place on the
+last audit entry; a `notifying` event is not added after `ready`.
 
 **F7 - cheap ticks.** `scanCursor` and `scanVibe` keep `{dev, ino, size, mtimeMs}`
 of the last read in memory and return at once when the file is unchanged. The
@@ -259,7 +285,7 @@ then the map entry. A failed delete is retried in the next pass. The outbox's
 `claimedElsewhere` probe then no longer sees the id, which is the documented
 30-day idempotency horizon.
 
-**F9 - identity.** `sameIdentity(role, cli, stored, now)` parses both strings,
+**F9 - identity.** `sameIdentity(role, stored, now, cliHint)` parses both strings,
 drops `name`, drops `sessionUuid` when the rule in section 2 says so, and
 compares the rest. An unparseable value falls back to string equality. The
 dispatch port types `[message from ${job.senderName}:]`, the name `prepare`
@@ -272,10 +298,14 @@ no attempt, and answers 202. The existing `redispatch`
 (`delegation-dispatch.js:116-124`) waits for a resting target, calls `prepare`
 again (pin, expected hash, sender name), then `attemptDispatch`. If the second
 `prepare` says busy, the job stays pending and no attempt is counted. If it
-throws anything else, the job becomes `dispatch-uncertain` with that code and
-F3 resolves it.
+throws a decision error (stale, unsupported, trace, `codex-*`), the job ends
+(`stale`, or `dispatch-uncertain` with that code) and the prompt is dropped. Any
+other failure (timeout, fs, socket) keeps the prompt, counts an attempt and
+retries with the usual backoff up to the maximum attempts. Nothing is typed in
+any of these cases. A queued job skips the pin check at create, so the
+`delegation-trace` 409 is not raised for it; it surfaces when the target rests.
 
-**F11 - local Codex pane.** `targetTier` answers `transcript` for a Codex pane
+**F11 - local Codex pane (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization).** `targetTier` answers `transcript` for a Codex pane
 whose session has an existing `codexRollout`. `prepare` checkpoints that file;
 the existing append-only scan and the Codex branch of `consumeEvidence` read
 it. A pane with no rollout yet stays in the state tier.
@@ -283,7 +313,7 @@ it. A pane with no rollout yet stays in the state tier.
 ## 7. Configuration
 
 No new environment variable. Code constants: `MATCH_DEADLINE_MS` 300000,
-`STATE_TIMEOUT_MS` 10000, `JOB_RETENTION_MS` 2592000000, `PRUNE_EVERY_MS`
+`STATE_TIMEOUT_MS` 10000 (`portTimeoutMs` option), `JOB_RETENTION_MS` 2592000000, `PRUNE_EVERY_MS`
 3600000, marker search 5000 then 60000 after the first minute.
 
 ## 8. HTTP API
@@ -314,15 +344,22 @@ Implementation: `delegations.js:85` stores `vibe`; `scanVibe` throws when the
 pin is missing. Suites: `delegation-pipeline`, `vibe-delegation`, `delegations`,
 `delegation-module-size`.
 
-**it-2-deadlines** - First, a read-only check: for the delivered Claude and
-Vibe jobs in the production journal, the time from dispatch to the matched
-user record is under 5 minutes (record the result in the release guide; if it
-is not, the constant is raised before coding). Tests first, in
+**it-2-deadlines** - First, a read-only check of the production journal,
+recorded in the release guide: Claude, 133 matched jobs, prompt in the
+transcript p50 0.39 s and p99 1.4 s after create; Vibe, 4 jobs with a readable
+timestamp, 0.5, 0.5, 0.6 and 2.7 s after create (14 other Vibe jobs cannot be
+timed, Vibe compacts its early journal records; the 17 production Vibe jobs
+failed on the dropped pin). The Vibe sample is small, the outcome is
+write-once, and the release guide has a post-deploy Vibe check. Cursor keeps
+the 24 h rule: a lost Cursor job still holds its target for 24 h (open
+question for a later plan). Tests first, in
 `delegations.test.mjs` with the fake clock:
 - "a watching Claude job unmatched after 5 minutes resolves uncertain turn-not-matched and its callback is sent; at 4 min 59 s it is still watching" (REQ-3)
 - "a Cursor job is not resolved by the deadline" (REQ-3)
 - "a match found in the same tick as the deadline wins" (REQ-3)
-- "a dispatch-uncertain job and a restored dispatching job, unmatched for 5 minutes, resolve dispatch-not-confirmed with a callback" (REQ-4)
+- "a dispatch-uncertain job and a restored dispatching job, unmatched for 5 minutes, resolve dispatch-not-confirmed with a callback; a Cursor one does not" (REQ-4)
+- "a state-tier job left dispatch-uncertain resolves dispatch-not-confirmed 5 minutes after its last dispatch attempt, not at 24 h" and "a state-tier watching job is not resolved by the match deadline" (REQ-4)
+- "a watching Vibe-target job ... resolves uncertain turn-not-matched" and "a watching shared-Codex-target job ... resolves uncertain turn-not-matched" (REQ-3)
 - "a confirmed transcript-tier job at its 24 h expiry gets still-running-at-expiry and a callback" (REQ-5)
 Implementation in `delegation-dispatch.js`; `confirmedAt` set in
 `attemptDispatch`; the callback text gains one line for `turn-not-matched`
@@ -335,12 +372,14 @@ new `port-timeout.test.mjs`):
 - "the outbox tick does the same" (REQ-6)
 - "a callback that fails before typing is retried after 5 s, 15 s, then every 60 s, and still lands when the parent frees up" (REQ-7)
 - "20 failed callback attempts add one audit event" (REQ-7)
+- "a prepare that does not settle in time fails create with prepare-timeout and holds no slot" (REQ-6)
 - "an unchanged Cursor or Vibe transcript is not read again; a changed one is" (REQ-8)
 - "the marker search runs every 5 s in a job's first minute and every 60 s after" (REQ-8)
-Implementation: `port-timeout.js`, wiring in `index.js`, `callbackRetryAt` and
-the audit rule in `delegations.js`, the skip in `delegation-scan.js`.
+Implementation: `port-timeout.js`, wiring in the `Delegations` and
+`AgentOutbox` constructors (not `index.js`), `callbackRetryAt` and the audit
+rule in `delegations.js`, the skip in `delegation-scan.js`.
 
-**it-4-prune** - Tests first (`delegations.test.mjs`, `delegation-delivery.test.mjs`):
+**it-4-prune** - Tests first (`delegation-prune.test.mjs`):
 - "a terminal job 30 days after its last update is deleted with its receipt; one a day younger and every non-terminal job stay" (REQ-9)
 - "a pruned id can be used for new work, and the 10000 cap frees up" (REQ-9)
 - "a corrupt job file is named, with its error code, in the boot log line" (REQ-10)
@@ -358,37 +397,39 @@ Implementation: `delegation-identity.js`; `Delegations.valid`,
 `senderName`; the dispatch port uses it. This closes the follow-up in the
 previous plan's section 11 (R9-4).
 
-**it-6-queue-busy** - Tests first (`delegations.test.mjs`, `delegation-ports.test.mjs`,
-`agent-outbox-http.test.mjs` for the status code):
+**it-6-queue-busy** - Tests first (`delegations.test.mjs`, `delegation-ports.test.mjs`;
+the 202 answer is tested through `Delegations.create`, there is no separate HTTP test file):
 - "a notify POST to a working target answers 202 dispatch-pending and types nothing" (REQ-13)
 - "when the target rests the job is pinned again and typed once" (REQ-13, REQ-14)
 - "a re-dispatch after a Vibe /clear watches the new session" (REQ-14)
 - "an incompatible active job, the limits, self-delegation and an unsupported pair still answer 409" (REQ-13)
 - "a queued job that reaches its expiry resolves dispatch-not-confirmed and never types" (REQ-13)
+- "a re-dispatch whose prepare throws delegation-stale ends the job stale", "... fails with a transient error keeps the prompt, counts an attempt and retries after a backoff" (REQ-14)
 Implementation: `makePrepare` busy result, queued create and re-prepare in
 `delegation-dispatch.js`. The existing assertion that a busy target is refused
 is **rewritten on purpose** to the new rule and named in the commit.
 
-**it-7-codex-reader** - Gate first: type a bracketed-paste delegation prompt
+**it-7-codex-reader** (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization) - Gate first: type a bracketed-paste delegation prompt
 into a live local Codex pane and record the rollout records it produces into
 `server/test/fixtures/codex-pane-delegation.jsonl`. If the typed text cannot
 be matched exactly, this iteration is dropped and section 11 says so. Tests
 first (`delegation-capabilities.test.mjs`, `delegation-pipeline.test.mjs`):
 - "a Codex pane with an existing rollout is a transcript-tier target; one without stays in the state tier" (REQ-15)
 - "the recorded fixture matches, completes on task_complete and fails on turn_aborted" (REQ-15)
-Implementation: `delegation-capabilities.js`, `delegation-ports.js`,
+Implementation (not built): `delegation-capabilities.js`, `delegation-ports.js`,
 `delegation-text.js`. `delegation-capabilities.test.mjs:17` and `:30` list
 `codex` among state-tier panes; those lines are **rewritten on purpose**.
 
 **it-8-docs-verify** - `docs/agent-delegation-workflow.md` (deadline and its
-Cursor exception, the queued busy target, 30-day horizon, identity rule,
-Codex pane tier), the copy of the skill text embedded in `server/src/index.js`
+Cursor exception, the queued busy target, 30-day horizon, identity rule; the
+Codex pane tier paragraph only when it-7 ships), the copy of the skill text embedded in `server/src/index.js`
 (around lines 2600-2770, the tracked source), the local skill file
 `.cursor/skills/agent-manager-delegation/SKILL.md` followed by
 `node scripts/sync-ai-rules.mjs --write` (both `.cursor` and `.claude` are
 gitignored here, `.gitignore:17,20`, so that file is not in the diff), README if a
 command changed, a release guide in `docs/release_guides/`, then
-`npm run verify` and the manual checks of section 10.
+`npm run verify` and the manual checks of section 10. No ADR is planned: the
+decisions are in section 2 and in `docs/agent-delegation-workflow.md`.
 
 ## 10. Verification summary
 
@@ -396,7 +437,7 @@ command changed, a release guide in `docs/release_guides/`, then
   `scripts/run-suites.mjs`; `delegation-pipeline` is the new test that joins
   prepare, create and scan, the gap that hid cause 1.
 - Fixtures: `server/test/fixtures/vibe-journal.jsonl` (existing),
-  `codex-pane-delegation.jsonl` (new, it-7). No live model call in the suite.
+  `codex-pane-delegation.jsonl` (new, (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization)). No live model call in the suite.
 - Manual, after deploy: a Claude parent delegates to a Vibe pane and gets a
   `completed` callback; a delegation to a working Claude pane answers 202 and
   is typed when the pane rests; the journal query used on 2026-12-19 is run
@@ -406,7 +447,13 @@ command changed, a release guide in `docs/release_guides/`, then
 ## 11. Out of scope / future
 
 - Marker-only matching and a late second callback (rejected in section 2).
-- A match deadline for Cursor targets (open question).
+- A match deadline for Cursor targets (open question). Cursor keeps the 24 h
+  rule: a lost Cursor job still holds its target for 24 h; shortening it is an
+  open question for a later plan.
+- it-7, the local Codex pane reader: BLOCKED, not built. It needs a recorded
+  live Codex pane rollout, which needs a real model call and explicit operator
+  authorization. Until then a local Codex pane stays in the state tier, the
+  Codex pane tier paragraph is not written, and REQ-15 is not met.
 - Nested delegation (a target that delegates further).
 - Promoting gemini, hermes, openclaw and opencode in the state tier.
 - Moving transcript reads off the event loop; the unchanged-file skip is the
@@ -428,7 +475,8 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
   - Scenario: *Given* a Vibe job with no `vibe.session`, *When* the tick runs,
     *Then* the outcome is `uncertain` and the reason starts with
     `trace-unavailable-or-changed`. [Reliability]
-- **REQ-3** WHEN a confirmed job for a Claude, Vibe or Codex target has not
+- **REQ-3** WHEN a confirmed job for a Claude, Vibe or shared Codex target
+  (transcript tier; a local Codex pane is state tier until it-7) has not
   matched its turn 5 minutes after `confirmedAt`, the system shall resolve it
   `uncertain` / `turn-not-matched` and deliver the callback; it shall not
   apply this rule to a Cursor target.
@@ -436,19 +484,30 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
     prompt, *When* 300 s pass, *Then* the outcome is `uncertain`, the reason
     `turn-not-matched`, and the parent receives the callback; *Given* the
     same for a Cursor target, *Then* the job is still `watching`. [Reliability]
-- **REQ-4** WHEN an unconfirmed, unmatched job for a non-Cursor target has not
-  changed for 5 minutes, the system shall resolve it `uncertain` /
-  `dispatch-not-confirmed` and deliver the callback.
+- **REQ-4** WHEN an unconfirmed job (`dispatch-uncertain`, or `dispatching`
+  with no holder) for a non-Cursor target, state tier included, is 5 minutes
+  past its last dispatch attempt (`dispatchedAt`, else `updatedAt`) and
+  unmatched, the system shall resolve it `uncertain` / `dispatch-not-confirmed`
+  and deliver the callback. The watching-unmatched rule of REQ-3 applies to the
+  transcript tier only (a state-tier watching job is judged by its state
+  observation). Cursor is exempt from both.
   - Scenario: *Given* a job left `dispatch-uncertain`, *When* 300 s pass with
     no match, *Then* its outcome is `uncertain` / `dispatch-not-confirmed`
     and nothing is typed. [Reliability]
-- **REQ-5** WHEN a confirmed job of either tier reaches `expiresAt` without an
+- **REQ-5** WHEN a confirmed job of either tier (any target, Cursor included)
+  reaches `expiresAt` without an
   outcome, the system shall set `uncertain` / `still-running-at-expiry` and
   deliver the callback.
   - Scenario: *Given* a watching Cursor job 24 h old, *When* the tick runs,
     *Then* the outcome is set and the callback is attempted. [Reliability]
-- **REQ-6** IF a `state` or `observe` call does not settle within 10 s, THEN
-  the system shall skip that job or row for the tick and process the others.
+- **REQ-6** IF a `state`, `observe` or `prepare` call does not settle within
+  10 s, THEN the system shall skip that job or row for the tick and process
+  the others; a create whose `prepare` times out answers 503
+  `prepare-timeout`. The timeout is applied inside the `Delegations` and
+  `AgentOutbox` constructors (`portTimeoutMs`); `dispatch` and the callback
+  `notify` are deliberately not wrapped, because typing is non-idempotent and a
+  timeout would not stop the effect. Known limit: a hung job still costs up to
+  10 s inside the serial tick.
   - Scenario: *Given* two jobs, the first with a state call that never
     settles, *When* one tick runs, *Then* the second job is processed and the
     next tick starts normally. [Fault tolerance]
@@ -456,8 +515,10 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
   5 s, 15 s and then 60 s, and shall add an audit event only when state,
   outcome or reason changes.
   - Scenario: *Given* a parent with a busy input line for 10 minutes, *When*
-    the callback is retried, *Then* at most 13 attempts are made, the audit
-    has one event for them, and the callback lands once the line is free.
+    the callback is retried, *Then* at most 13 attempts are made in 10 minutes
+    (5 s, 15 s, then every 60 s gives 12), attempts are updated in place on the
+    last audit entry (no `notifying` event is added after `ready`), and the
+    callback lands once the line is free.
     [Resource utilization]
 - **REQ-8** The system shall not re-read a Cursor or Vibe transcript that is
   unchanged since its last scan, and shall search for a job's marker at most
@@ -485,26 +546,34 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
     and the job is re-dispatched, *Then* the turn is matched. [Functional correctness]
 - **REQ-13** WHEN a notify job is created for a target that is not resting,
   the system shall accept it as `dispatch-pending` and type it once the
-  target rests.
+  target rests. A queued job skips the pin check at create: the
+  `delegation-trace` 409 is not raised for it; it surfaces when the target
+  rests.
   - Scenario: *Given* a working Claude target, *When* a parent POSTs a notify
     prompt, *Then* the answer is 202 with state `dispatch-pending` and no
     byte is typed; *When* the target becomes `waiting`, *Then* the prompt is
     typed once and the job is `watching`. [Operability]
 - **REQ-14** The system shall take the transcript pin and the expected hash
-  again immediately before every re-dispatch.
+  again immediately before every re-dispatch. A re-pin failure with a decision
+  error (stale, unsupported, trace, `codex-*`) ends the job (`stale`, or
+  `dispatch-uncertain` with that code); any other re-pin failure keeps the
+  prompt, counts an attempt and retries with the usual backoff up to the
+  maximum attempts. Nothing is typed in any of these cases.
   - Scenario: *Given* a queued job for a Vibe pane, *When* the pane is cleared
     before the job is typed, *Then* the job watches the new session's
     journal. [Functional correctness]
 - **REQ-15** WHERE a local Codex pane has an existing rollout file, the system
-  shall decide completion from that rollout.
+  shall decide completion from that rollout. The Codex pane tier paragraph in
+  `docs/agent-delegation-workflow.md` is written only when it-7 ships
+  (it-7, BLOCKED, not built).
   - Scenario: *Given* a Codex pane with a rollout and the recorded fixture,
     *When* `task_complete` follows the matched prompt, *Then* the outcome is
     `completed` with confidence `transcript`. [Functional correctness]
 - **REQ-16** The delegation documentation and skill shall describe the
-  deadline, the queued busy target, the 30-day horizon, the identity rule and
-  the Codex pane tier.
+  deadline, the queued busy target, the 30-day horizon and the identity rule
+  (four topics).
   - Scenario: *Given* the merged branch, *When* a reader opens
-    `docs/agent-delegation-workflow.md`, *Then* each of those five topics has
+    `docs/agent-delegation-workflow.md`, *Then* each of those four topics has
     a paragraph and `node scripts/sync-ai-rules.mjs --check` passes. [Maintainability]
 
 | REQ | Scenario | Test file | Iteration | Grounding (location, quote) |
@@ -514,14 +583,14 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
 | 3 | match deadline | `server/test/delegations.test.mjs` | it-2 | `delegations.js:150` "`if(j.evidence.matched && !j.evidence.outcome)j.state='watching';`" |
 | 4 | unconfirmed resolves | `delegations.test.mjs` | it-2 | `delegation-dispatch.js:38-42` "`setOutcome(d,j,'uncertain','dispatch-not-confirmed');`" |
 | 5 | expiry outcome | `delegations.test.mjs` | it-2 | `delegation-dispatch.js:51` "`if(!j.evidence.outcome && stateTier(j))`" |
-| 6 | hung port | `delegations.test.mjs`, `agent-outbox.test.mjs`, `port-timeout.test.mjs` | it-3 | `delegations.js:100` "`if(this.busy)return;this.busy=true;`" |
+| 6 | hung port | `delegations.test.mjs` (state port and prepare timeouts), `agent-outbox.test.mjs`, `port-timeout.test.mjs` | it-3 | `delegations.js:100` "`if(this.busy)return;this.busy=true;`" |
 | 7 | callback backoff | `delegations.test.mjs` | it-3 | `delegations.js:43` "`['state','outcome','reason','attempts'].some(`" |
-| 8 | cheap ticks | `delegations.test.mjs`, `vibe-delegation.test.mjs` | it-3 | `delegations.js:13` "`const FIND_MS=5000;`" |
-| 9 | prune | `delegations.test.mjs`, `delegation-delivery.test.mjs` | it-4 | `delegations.js:74` "`this.jobs.size>=10000`" |
-| 10 | boot log | `delegations.test.mjs` | it-4 | `index.js:579` "`journal unavailable; automatic follow-up disabled`" |
+| 8 | cheap ticks | `delegation-scan-skip.test.mjs` (unchanged Cursor and Vibe file skip), `delegations.test.mjs` (marker search 5 s then 60 s) | it-3 | `delegations.js:13` "`const FIND_MS=5000;`" |
+| 9 | prune | `server/test/delegation-prune.test.mjs` | it-4 | `delegations.js:74` "`this.jobs.size>=10000`" |
+| 10 | boot log | `delegation-prune.test.mjs` ("a corrupt job file is named, with its error code, in the load error and the boot log line") | it-4 | `index.js:579` "`journal unavailable; automatic follow-up disabled`" |
 | 11 | lenient identity | `server/test/delegation-identity.test.mjs` | it-5 | `codex-input.js:222` "`name:session.name`" |
 | 12 | stored sender name | `delegations.test.mjs` | it-5 | `index.js:573` "`[message from ${parent.name}:] ${payload}`" |
-| 13 | queued busy target | `delegations.test.mjs`, `delegation-ports.test.mjs` | it-6 | `delegation-ports.js:20` "`The target is already working or needs input.`" |
+| 13 | queued busy target | `delegations.test.mjs` (queued create, 409 refusals), `delegation-ports.test.mjs` (prepare returns busy) | it-6 | `delegation-ports.js:20` "`The target is already working or needs input.`" |
 | 14 | re-pin | `delegations.test.mjs` | it-6 | `delegation-dispatch.js:121` "`const payload=j.dispatchPayload;`" |
-| 15 | Codex pane | `delegation-capabilities.test.mjs`, `delegation-pipeline.test.mjs` | it-7 | `delegation-capabilities.js:8` "`const TRANSCRIPT_CLIS=new Set(['claude','cursor','vibe']);`" |
+| 15 | Codex pane | `delegation-capabilities.test.mjs`, `delegation-pipeline.test.mjs` (it-7, BLOCKED, not built) | it-7 | `delegation-capabilities.js:8` "`const TRANSCRIPT_CLIS=new Set(['claude','cursor','vibe']);`" |
 | 16 | docs | manual + parity `--check` | it-8 | `docs/agent-delegation-workflow.md:102` "Confidence tiers and the 120 s quiet rule" |
