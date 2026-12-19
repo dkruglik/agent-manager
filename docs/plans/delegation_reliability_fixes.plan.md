@@ -24,8 +24,8 @@ todos:
     content: "A working target queues the job as dispatch-pending; every re-dispatch pins the trace again first"
     status: completed
   - id: it-7-codex-reader
-    content: "Local Codex pane with a rollout file uses the transcript tier, gated on a recorded live fixture"
-    status: pending
+    content: "Local Codex pane with a rollout file uses the transcript tier, gated on a recorded live fixture. DROPPED 2026-12-19: no Codex account to record the fixture; a local Codex pane stays on the state tier."
+    status: cancelled
   - id: it-8-docs-verify
     content: "Workflow doc, delegation skill, embedded skill text, release guide, full npm run verify"
     status: in_progress
@@ -107,7 +107,7 @@ Confirmed with the operator on 2026-12-19, plus defaults chosen here.
 | Topic | Decision |
 |---|---|
 | Unmatched turn (operator) | After `MATCH_DEADLINE_MS = 300000` the job resolves `uncertain` with reason `turn-not-matched`, the callback is sent, and the target is free. No marker-only match, no second callback. |
-| Deadline scope | Claude, Vibe or shared Codex target (transcript tier). A local Codex pane is state tier until it-7 (BLOCKED, not built). **Not Cursor:** Cursor writes nothing until the turn ends (`docs/agent-delegation-workflow.md:53-55`, "Cursor does not write an in-progress turn"), so a long Cursor turn is indistinguishable from a lost one. |
+| Deadline scope | Claude, Vibe or shared Codex target (transcript tier). A local Codex pane is state tier until it-7 (DROPPED, not built). **Not Cursor:** Cursor writes nothing until the turn ends (`docs/agent-delegation-workflow.md:53-55`, "Cursor does not write an in-progress turn"), so a long Cursor turn is indistinguishable from a lost one. |
 | Deadline clock | A new job field `confirmedAt`, set when a dispatch attempt succeeds, in both tiers. A job restored without it uses `createdAt`. |
 | Unconfirmed jobs | The unconfirmed-job rule (`dispatch-uncertain`, or `dispatching` with no holder, 5 minutes after the last dispatch attempt) applies to every non-Cursor target, state tier included; the watching-unmatched rule applies to the transcript tier only (a state-tier watching job is judged by its state observation). The clock is `dispatchedAt` (set at the start of each dispatch attempt), falling back to `updatedAt` for older journals. The job resolves `uncertain` / `dispatch-not-confirmed` then, not at the 24 h expiry. Two cases differ for the state tier: a restored `dispatching` job (no holder after a restart) resolves at once (`resolveRestored` in `delegation-dispatch.js`), while a state-tier `dispatch-uncertain` job resolves 5 minutes after its last dispatch attempt. A transcript-tier restored `dispatching` job is observed and resolves at the 5-minute mark if unmatched. Cursor is exempt from both rules and keeps the 24 h rule (a lost Cursor job still holds its target for 24 h; shortening it is an open question for a later plan). |
 | Expiry with no outcome | A confirmed job of either tier (any target, Cursor included) that reaches `expiresAt` with no outcome resolves `uncertain` / `still-running-at-expiry` and gets its callback. The silent `expired` remains only for a job whose callback window ran out. |
@@ -119,7 +119,7 @@ Confirmed with the operator on 2026-12-19, plus defaults chosen here.
 | Lenient identity | The compare ignores `name` for everyone. It ignores `sessionUuid` for a pane parent whose CLI is `claude`, `cursor` or `vibe`, and (as today) for a `cursor` or `vibe` target. A Claude target's `sessionUuid`, and a shared Codex `threadId` and `binding`, stay strict. |
 | Queue a busy target | A target that is not resting at create time gives 202 with state `dispatch-pending`, reason `delegation-busy`. Refusals that are decisions stay 409: an incompatible active job, the limits, self-delegation, an id conflict, an unsupported pair. A queued job skips the pin check at create: the `delegation-trace` 409 is not raised for it; it surfaces when the target rests (see Re-pin). |
 | Re-pin | Every re-dispatch calls `prepare` again first, so the trace pin and the expected hash are taken just before the text is typed. A re-pin failure with a decision error (stale, unsupported, trace, `codex-*`) ends the job (`stale`, or `dispatch-uncertain` with that code). Any other re-pin failure keeps the prompt, counts an attempt and retries with the usual backoff up to the maximum attempts. Nothing is typed in any of these cases. |
-| Local Codex | A non-shared Codex pane is a transcript-tier target only when its session has a `codexRollout` file that exists at prepare time (`traces.js:1986-1987`); otherwise it stays in the state tier. Gated on a recorded live fixture (it-7, BLOCKED, not built). |
+| Local Codex | A non-shared Codex pane is a transcript-tier target only when its session has a `codexRollout` file that exists at prepare time (`traces.js:1986-1987`); otherwise it stays in the state tier. Gated on a recorded live fixture (it-7, DROPPED, not built). |
 | Branch | `feature/delegation-reliability-fixes`, cut from `origin/main` (which has 494450d). The current local branch is merged (PR #25) and 10 commits behind. |
 | Dependencies | None. |
 
@@ -154,12 +154,12 @@ Confirmed with the operator on 2026-12-19, plus defaults chosen here.
   tier), F6 (re-pin failures: decision errors end the job, others retry), and
   the F4 tests (Vibe and shared Codex deadline tests exist).
 - Fixed in this plan: F3, F4, F5 (wording), F7, F8, F9, F10, F12, F14, F15.
-- Status notes: it-7 is BLOCKED and not built (it needs a recorded live Codex pane
-  rollout, a real model call that needs explicit operator authorization). it-8 is
+- Status notes: it-7 is DROPPED and not built (it needed a recorded live Codex pane
+  rollout, a real model call; the operator has no Codex account, 2026-12-19). it-8 is
   open until the human code review and the plan re-check after the review fixes.
 - Accepted limits: F11 (the unchanged-file skip compares `dev`, `ino`, `size`
   and `mtimeMs`, so a same-size rewrite inside one mtime tick can be skipped),
-  F13 (a hung job still costs up to 10 s inside the serial tick).
+  F13 (a hung job still costs up to 10 s inside the serial tick; no per-target circuit breaker, because a hung target is rare and the breaker would add state to the tick), F21 (a shared-Codex rename between prepare and send, a window of milliseconds; fixing it needs a change inside `codex-input.js`). F18 was fixed: `locate`, `findTurn` and the chat lookups are bounded by `portTimeoutMs`.
 
 ## 3. Security principles
 
@@ -198,9 +198,9 @@ server/src/
   delegation-scan.js        # scanVibe throws without a pin; unchanged-file skip
   delegation-identity.js    # NEW: sameIdentity(role, stored, now, cliHint), used by Delegations.valid and the outbox
   delegation-prune.js       # NEW: hourly prune of terminal jobs and their receipts
-  delegation-capabilities.js# codex pane with a rollout file -> transcript (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization)
+  delegation-capabilities.js# codex pane with a rollout file -> transcript (it-7, DROPPED, not built: the operator has no Codex account to record the live fixture)
   delegation-ports.js       # prepare: busy flag instead of a throw, senderName; codex pane trace
-  delegation-text.js        # codex pane normalizer, per the recorded fixture (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization)
+  delegation-text.js        # codex pane normalizer, per the recorded fixture (it-7, DROPPED, not built: the operator has no Codex account to record the live fixture)
   port-timeout.js           # NEW: withTimeout(fn, ms, code)
   agent-outbox.js           # uses sameIdentity; wraps its state port (portTimeoutMs)
   index.js                  # dispatch uses job.senderName, boot log names the bad file (no port wrapping here)
@@ -309,7 +309,7 @@ retries with the usual backoff up to the maximum attempts. Nothing is typed in
 any of these cases. A queued job skips the pin check at create, so the
 `delegation-trace` 409 is not raised for it; it surfaces when the target rests.
 
-**F11 - local Codex pane (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization).** `targetTier` answers `transcript` for a Codex pane
+**F11 - local Codex pane (it-7, DROPPED, not built: the operator has no Codex account to record the live fixture).** `targetTier` answers `transcript` for a Codex pane
 whose session has an existing `codexRollout`. `prepare` checkpoints that file;
 the existing append-only scan and the Codex branch of `consumeEvidence` read
 it. A pane with no rollout yet stays in the state tier.
@@ -413,7 +413,7 @@ Implementation: `makePrepare` busy result, queued create and re-prepare in
 `delegation-dispatch.js`. The existing assertion that a busy target is refused
 is **rewritten on purpose** to the new rule and named in the commit.
 
-**it-7-codex-reader** (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization) - Gate first: type a bracketed-paste delegation prompt
+**it-7-codex-reader** (it-7, DROPPED, not built: the operator has no Codex account to record the live fixture) - Gate first: type a bracketed-paste delegation prompt
 into a live local Codex pane and record the rollout records it produces into
 `server/test/fixtures/codex-pane-delegation.jsonl`. If the typed text cannot
 be matched exactly, this iteration is dropped and section 11 says so. Tests
@@ -441,7 +441,7 @@ decisions are in section 2 and in `docs/agent-delegation-workflow.md`.
   `scripts/run-suites.mjs`; `delegation-pipeline` is the new test that joins
   prepare, create and scan, the gap that hid cause 1.
 - Fixtures: `server/test/fixtures/vibe-journal.jsonl` (existing),
-  `codex-pane-delegation.jsonl` (new, (it-7, BLOCKED, not built: needs a recorded live Codex pane rollout, which needs explicit operator authorization)). No live model call in the suite.
+  `codex-pane-delegation.jsonl` (new, (it-7, DROPPED, not built: the operator has no Codex account to record the live fixture)). No live model call in the suite.
 - Manual, after deploy: a Claude parent delegates to a Vibe pane and gets a
   `completed` callback; a delegation to a working Claude pane answers 202 and
   is typed when the pane rests; the journal query used on 2026-12-19 is run
@@ -454,7 +454,7 @@ decisions are in section 2 and in `docs/agent-delegation-workflow.md`.
 - A match deadline for Cursor targets (open question). Cursor keeps the 24 h
   rule: a lost Cursor job still holds its target for 24 h; shortening it is an
   open question for a later plan.
-- it-7, the local Codex pane reader: BLOCKED, not built. It needs a recorded
+- it-7, the local Codex pane reader: DROPPED, not built. It needs a recorded
   live Codex pane rollout, which needs a real model call and explicit operator
   authorization. Until then a local Codex pane stays in the state tier, the
   Codex pane tier paragraph is not written, and REQ-15 is not met.
@@ -570,7 +570,7 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
 - **REQ-15** WHERE a local Codex pane has an existing rollout file, the system
   shall decide completion from that rollout. The Codex pane tier paragraph in
   `docs/agent-delegation-workflow.md` is written only when it-7 ships
-  (it-7, BLOCKED, not built).
+  (it-7, DROPPED, not built).
   - Scenario: *Given* a Codex pane with a rollout and the recorded fixture,
     *When* `task_complete` follows the matched prompt, *Then* the outcome is
     `completed` with confidence `transcript`. [Functional correctness]
@@ -597,5 +597,5 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
 | 12 | stored sender name | `delegation-ports.test.mjs`: "prepare returns the sender name it hashed, and the dispatch text uses the name stored on the job, not the parent's current name"; `delegations.test.mjs`: "create stores the prepared sender name on the job" | it-5 | `dispatchText` in `delegation-ports.js`: "`job.senderName??parentName`" |
 | 13 | queued busy target | `delegations.test.mjs`: "a notify create for a working target is queued dispatch-pending with reason delegation-busy and types nothing"; "an incompatible active job, the limits, self-delegation and an unsupported pair still answer 409 even when the target is working"; `delegation-ports.test.mjs`: "prepare returns busy without touching the trace when the target is working; an unsupported pair still throws delegation-unsupported" | it-6 | `makePrepare` in `delegation-ports.js`: "`return {busy:true,`"; the queued job in `Delegations.create` |
 | 14 | re-pin | `delegations.test.mjs`: "when the target rests the job is pinned again and typed once"; "a re-dispatch after the Vibe pane was cleared watches the new session"; "a re-dispatch whose prepare throws delegation-stale ends the job stale"; "a re-dispatch whose prepare fails with a transient error keeps the prompt, counts an attempt and retries after a backoff" | it-6 | `redispatch` and `isDecision` in `delegation-dispatch.js` |
-| 15 | Codex pane | not built (it-7, BLOCKED). `delegation-capabilities.test.mjs`: "the tier of a target: claude, cursor, vibe and shared Codex read transcripts; other promptable panes read state" still holds | it-7 | `TRANSCRIPT_CLIS` in `delegation-capabilities.js`: "`new Set(['claude','cursor','vibe'])`" |
+| 15 | Codex pane | not built (it-7, DROPPED). `delegation-capabilities.test.mjs`: "the tier of a target: claude, cursor, vibe and shared Codex read transcripts; other promptable panes read state" still holds | it-7 | `TRANSCRIPT_CLIS` in `delegation-capabilities.js`: "`new Set(['claude','cursor','vibe'])`" |
 | 16 | docs | manual + parity `--check` | it-8 | `docs/agent-delegation-workflow.md`, section "Dispatch states and callback window" |

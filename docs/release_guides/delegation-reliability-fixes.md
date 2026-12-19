@@ -18,7 +18,7 @@ Delegations that used to hang or get lost now finish or fail loudly. In producti
 - A queued prompt survives a transient failure of the re-pin (it retries with backoff). A re-pin that hits a decision error (stale identity, unsupported pair, no trace) or exhausts its attempts ends the job `uncertain` / `dispatch-not-confirmed` at once, with the error code as the reason, and the parent gets its callback.
 - A state-tier job (for example a local Codex pane) left `dispatch-uncertain` resolves after 5 minutes instead of 24 h.
 
-Local Codex panes are unchanged: they stay on the state tier. Plan iteration it-7 is not built (see Known limits). Nothing is switched on by a flag; this applies as soon as Agent Manager restarts.
+Local Codex panes are unchanged: they stay on the state tier. Plan iteration it-7 (a Codex pane reader) was dropped (see Known limits). Nothing is switched on by a flag; this applies as soon as Agent Manager restarts.
 
 Evidence for the 5-minute deadline: for Vibe, the 4 production jobs with a readable journal timestamp show the prompt 0.5, 0.5, 0.6 and 2.7 s after create (the other 14 cannot be timed: Vibe compacts its early journal records). That is a small sample; the outcome is final, so a Vibe prompt that appears later than 5 minutes is reported `turn-not-matched` and not re-reported. Check 2 below confirms Vibe on the live system. On 133 matched Claude jobs the prompt appeared in the transcript p50 0.39 s and p99 1.4 s after create. One outlier at 352 s retried dispatch 8 times and was confirmed at 352 s. The deadline counts from the confirmed dispatch, so it does not affect that job.
 
@@ -164,6 +164,6 @@ grep -l '"state":"dispatch-pending"' "<DATA_DIR>"/delegations/*.json
 ## Known limits
 
 - TODO(operator): a human code review is still required before merge. The delegated review by an Agent Manager peer produced no result (the deployed server still has the Vibe-pin bug this release fixes, so no callback was possible); a review by review-suite agents ran on the branch and its confirmed findings were fixed.
-- Plan iteration it-7 (local Codex reader) is not built; it is blocked on a live Codex fixture. Local Codex panes keep the state tier.
+- Plan iteration it-7 (local Codex reader) was dropped: recording its fixture needs a live Codex account, which the operator does not have. Local Codex panes keep the state tier.
 - One timing test (`opencode-compaction-perf`) failed once under full-suite load and passed on rerun.
 - Check 4 is not run live; the unit test named there covers it.
