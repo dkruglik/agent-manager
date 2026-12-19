@@ -47,8 +47,10 @@ export const confidenceOf=j=>j.evidence?.confidence || (j.tier==='state' ? 'stat
 /** Stamp `evidence.confidence` on every outcome, whoever set it. */
 export const stampConfidence=j=>{if(j.evidence?.outcome && !j.evidence.confidence)j.evidence.confidence=confidenceOf(j);};
 const NEVER_STARTED='No activity seen after the dispatch: the child may have ignored it or finished instantly; verify.';
+const NOT_MATCHED="AM did not see the delegated prompt in the child's transcript within 5 minutes: the child may not have received it, or the transcript could not be read; read the child before relying on this.";
 /** The lead line of a callback whose outcome AM inferred from the terminal; empty for an exact transcript outcome. */
 export function confidenceNote(j) {
+  if(j.evidence.reason==='turn-not-matched')return NOT_MATCHED+'\n';
   if(confidenceOf(j)!=='state-observation')return '';
   if(j.evidence.outcome==='completed')return 'AM inferred completion from terminal quiet; verify before relying on it.\n';
   if(j.evidence.reason==='target-never-started')return 'AM inferred this outcome from the terminal, not from a transcript. '+NEVER_STARTED+'\n';

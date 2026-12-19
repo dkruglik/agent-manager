@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
-import {Delegations,consumeEvidence,hash,traceCheckpoint,delegationSupported,notifyClaudeOnce} from '../src/delegations.js';
+import {Delegations,consumeEvidence,hash,traceCheckpoint,delegationSupported,notifyClaudeOnce,delegationResultText} from '../src/delegations.js';
 const input=text=>({type:'user',message:{content:text}});
 const answer=(text='Review ready',reason='end_turn')=>({type:'assistant',message:{content:[{type:'text',text}],stop_reason:reason}});
 function fixture(t,overrides={}) {
@@ -50,7 +50,10 @@ test('blocked, failed, and displaced exchanges are not completed',async t=>{
 });
 test('privacy lock, expired or remapped parent and cancellation suppress wakeups',async t=>{
  for(const mode of ['lock','expired','remap','cancel']){
-  const f=fixture(t);const id=await start(f);f.append(answer());f.state.parent='waiting';
+  const f=fixture(t);const id=await start(f);f.append(answer());
+  // A job with no outcome at expiry now resolves and notifies (REQ-5, covered below); an outcome nobody collected lapses with its own callback window.
+  if(mode==='expired')await f.d.tick();
+  f.state.parent='waiting';
   if(mode==='lock')f.lock(true);if(mode==='expired')f.time(90000000);if(mode==='remap')f.identities.parent='p2';if(mode==='cancel')f.d.cancel(id,'parent');
   await f.d.tick();assert.equal(f.counts().notifications,0,mode);
  }
@@ -572,4 +575,48 @@ test('A2: the interval tick logs a rejected tick once per code; the store loss a
  w.length=0;const g=fixture(t);await start(g);
  g.lock(true);await g.d.tick();await g.d.tick();assert.equal(w.filter(m=>m.includes('unwritable')).length,1,JSON.stringify(w));
  g.lock(false);await g.d.tick();await g.d.tick();assert.equal(w.filter(m=>m.includes('writable again')).length,1,JSON.stringify(w));
+});
+
+// it-2: match deadline, unconfirmed deadline, expiry of any confirmed job.
+const MIN=60000,silent=async()=>{};
+test('a watching Claude job unmatched after 5 minutes resolves uncertain turn-not-matched and its callback is sent; at 4 min 59 s it is still watching',async t=>{
+ const texts=[];const f=fixture(t,{dispatch:silent,notify:async j=>{texts.push(delegationResultText(j));return {ok:true}}});const id=await start(f);
+ assert.equal(f.d.jobs.get(id).confirmedAt,1000);
+ f.state.parent='waiting';f.time(1000+5*MIN-1000);await f.d.tick();
+ assert.equal(f.d.get(id,'parent').state,'watching');assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'turn-not-matched');assert.equal(v.state,'delivered');
+ assert.equal(texts.length,1);assert.match(texts[0],/did not see the delegated prompt in the child's transcript within 5 minutes/);
+});
+test('a Cursor job is not resolved by the match deadline',async t=>{
+ const CHAT=randomUUID(),f=fixture(t,{dispatch:silent});
+ f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:{file:null,chat:CHAT}});
+ const id=await start(f);f.state.parent='waiting';f.time(1000+10*MIN);await f.d.tick();
+ assert.equal(f.d.get(id,'parent').outcome,null);assert.equal(f.d.get(id,'parent').state,'watching');
+ const g=cursorHarness(t);g.f.d.dispatch=async()=>{};const gid=await start(g.f);g.f.time(1000+10*MIN);await g.f.d.tick();assert.equal(g.f.d.get(gid,'parent').outcome,null);
+});
+test('a match found in the same tick as the deadline wins',async t=>{
+ let payload='';const f=fixture(t,{dispatch:async(j,p)=>{payload=p;j.expectedHash=hash(p);}});const id=await start(f);
+ f.time(1000+5*MIN);f.append(input(payload));await f.d.tick();
+ const j=f.d.jobs.get(id);assert.equal(j.evidence.matched,true);assert.equal(j.evidence.outcome,undefined);assert.equal(j.state,'watching');
+});
+test('a dispatch-uncertain job and a restored dispatching job, unmatched for 5 minutes, resolve dispatch-not-confirmed with a callback; a Cursor one does not',async t=>{
+ const lost=()=>flaky([Error('lost ack')]).dispatch;
+ const f=fixture(t,{dispatch:lost()});const id=await start(f);assert.equal(f.d.get(id,'parent').state,'dispatch-uncertain');
+ f.state.parent='waiting';f.time(1000+5*MIN-1000);await f.d.tick();assert.equal(f.d.get(id,'parent').outcome,null);
+ f.time(1000+5*MIN);await f.d.tick();await settle(f);
+ let v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'dispatch-not-confirmed');assert.equal(v.state,'delivered');assert.equal(f.counts().notifications,1);
+ const g=fixture(t,{dispatch:silent}),gid=await start(g);const j=g.d.jobs.get(gid);j.state='dispatching';g.d.save(j);
+ const r=g.create();g.state.parent='waiting';await r.tick();assert.equal(r.get(gid,'parent').outcome,null);
+ g.time(1000+5*MIN);await r.tick();await Promise.all([...r.callbackInflight]);
+ v=r.get(gid,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'dispatch-not-confirmed');assert.equal(g.counts().notifications,1);
+ const CHAT=randomUUID(),c=fixture(t,{dispatch:lost()});c.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:{file:null,chat:CHAT}});
+ const cid=await start(c);assert.equal(c.d.get(cid,'parent').state,'dispatch-uncertain');c.time(1000+10*MIN);await c.d.tick();assert.equal(c.d.get(cid,'parent').outcome,null);
+});
+test('a confirmed transcript-tier job at its 24 h expiry gets still-running-at-expiry and a callback',async t=>{
+ const f=fixture(t);const id=await start(f);await f.d.tick();assert.equal(f.d.jobs.get(id).evidence.matched,true);
+ f.state.parent='waiting';f.time(1000+DAY+1);await f.d.tick();await settle(f);
+ let v=f.d.get(id,'parent');assert.equal(v.outcome,'uncertain');assert.equal(v.outcomeReason,'still-running-at-expiry');assert.equal(v.state,'delivered');assert.equal(f.counts().notifications,1);
+ const g=cursorHarness(t);const gid=await start(g.f);await g.f.d.tick();g.f.state.parent='waiting';g.f.time(1000+DAY+1);await g.f.d.tick();await settle(g.f);
+ v=g.f.d.get(gid,'parent');assert.equal(v.outcomeReason,'still-running-at-expiry');assert.equal(v.state,'delivered');assert.equal(g.f.counts().notifications,1);
 });

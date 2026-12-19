@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {ApiError} from './api-errors.js';
 import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote,stampConfidence} from './delegation-delivery.js';
 import {hash,inputText} from './delegation-text.js';
-import {TERMINAL_STATES,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier} from './delegation-dispatch.js';
+import {TERMINAL_STATES,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline} from './delegation-dispatch.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
@@ -125,7 +125,7 @@ export class Delegations {
               let p=null;try{p=await this.locate(j.cli,c.chat);}catch{}
               if(p){c.file=p;this.save(j);}
               else if(await moved()){chatChanged();this.save(j);}
-              else continue;
+              else {matchDeadline(this,j);continue;}
             }
             if(!j.evidence.outcome)try {await this.scan(j);}catch(e){this.scanFailed(j,e);}
             // The pane may be on a chat AM cannot see (cursor-agent's fds are not
@@ -140,6 +140,7 @@ export class Delegations {
             // Scan first: a turn that ended in the old chat still counts as completed.
             if(c && !j.evidence.outcome && !terminal.has(j.state) && await moved())chatChanged();
             if(terminal.has(j.state))continue;
+            matchDeadline(this,j);
             if(!j.evidence.outcome && j.evidence.matched && j.evidence.caughtUp) {
               const state=await this.state(j.targetId);
               if(terminal.has(j.state))continue;
