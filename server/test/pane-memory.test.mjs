@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createPaneMemorySampler } from '../src/pane-memory.js';
+import { createPaneMemorySampler, createSamplingLoop, PANE_STATE, TOTAL_STATE } from '../src/pane-memory.js';
 import { readProcessTree } from '../src/proc-tree.js';
 import { isAgentCli, cliById, CLIS } from '../src/config.js';
 import { RESOURCE_GUARD_DEFAULTS, effectiveResourceGuard } from '../src/resource-guard-config.js';
@@ -195,4 +195,140 @@ test('a per-agent override reaches the sampler through the settings function', a
   await sampler.sample({ ...sess('a'), resourceGuard: { memorySoftBytes: soft } }, host(10));
   assert.equal(sampler.read('a').state, 'over-soft');
   assert.equal(notes.length, 1);
+});
+
+test('a second outage of the same pane is logged again once a good sample came between', async () => {
+  const r = rig({ trees: { 10: [rec(10, 1, 100)] } });
+  const h = host(10);
+  await r.sampler.sample(sess('a'), h);
+  r.trees[10] = new Error('EIO one');
+  await r.sampler.sample(sess('a'), h);
+  r.trees[10] = [rec(10, 1, 100)];
+  await r.sampler.sample(sess('a'), h);
+  r.trees[10] = new Error('EIO two');
+  await r.sampler.sample(sess('a'), h);
+  assert.equal(r.logs.filter((l) => /EIO/.test(l)).length, 2);
+});
+
+test('a pane whose sample failed 3 times in a row is left out of the total, logged once, and counts again when it samples', async () => {
+  const r = rig({ trees: { 10: [rec(10, 1, 100)], 20: [rec(20, 1, 50)] } });
+  const ha = host(10);
+  const hb = host(20);
+  await r.sampler.sample(sess('a'), ha);
+  await r.sampler.sample(sess('b'), hb);
+  r.trees[10] = new Error('EIO');
+  for (let i = 0; i < 2; i++) await r.sampler.sample(sess('a'), ha);
+  assert.equal(r.sampler.total().rssBytes, 150 * MIB, 'two failures: the old figure still counts');
+  await r.sampler.sample(sess('a'), ha);
+  await r.sampler.sample(sess('a'), ha);
+  assert.equal(r.sampler.total().rssBytes, 50 * MIB);
+  assert.equal(r.logs.filter((l) => /left out of the total/.test(l)).length, 1);
+  assert.equal(r.sampler.read('a').failed, true, 'read() keeps reporting failed');
+  r.trees[10] = [rec(10, 1, 100)];
+  await r.sampler.sample(sess('a'), ha);
+  assert.equal(r.sampler.total().rssBytes, 150 * MIB);
+});
+
+test('the total notification says new subagents are refused only while the guard is enabled', async () => {
+  const total = RESOURCE_GUARD_DEFAULTS.memoryTotalBytes;
+  const over = { 10: [{ ...rec(10, 1, 0), rssBytes: total }] };
+  const on = rig({ trees: over });
+  await on.sampler.sample(sess('a'), host(10));
+  const hostNote = (x) => x.notes.filter((n) => /Host memory/.test(n.title));
+  assert.match(hostNote(on)[0].body, /New subagents are refused\./);
+  const off = rig({ trees: over, settings: { enabled: false } });
+  await off.sampler.sample(sess('a'), host(10));
+  assert.equal(hostNote(off).length, 1);
+  assert.doesNotMatch(hostNote(off)[0].body, /refused/);
+});
+
+test('the state constants are frozen and hold the strings the readers use', () => {
+  assert.ok(Object.isFrozen(PANE_STATE) && Object.isFrozen(TOTAL_STATE));
+  assert.deepEqual([PANE_STATE.OK, PANE_STATE.OVER_SOFT, PANE_STATE.OVER_HARD, TOTAL_STATE.OVER], ['ok', 'over-soft', 'over-hard', 'over-total']);
+});
+
+// --- one shared timer, one snapshot per round ---
+function loopRig({ panes = ['a', 'b', 'c'], interval = () => 5000 } = {}) {
+  const out = { unrefs: 0, reads: 0, slices: [], after: [], logs: [], timers: [], trees: {}, interval };
+  const sampler = createPaneMemorySampler({
+    ports: { readProcessTree: async () => [], notifyOperator: async () => {}, clock: () => 1, log: (m) => out.logs.push(m) },
+    settings: () => RESOURCE_GUARD_DEFAULTS,
+  });
+  const targets = panes.map((id, i) => ({ session: sess(id), host: host(10 + i) }));
+  panes.forEach((id, i) => { out.trees[10 + i] = [rec(10 + i, 1, 10 * (i + 1))]; });
+  out.loop = createSamplingLoop({
+    ports: {
+      readSnapshot: async () => { out.reads++; if (out.snapshotFails) throw new Error('EMFILE'); return 'snap'; },
+      sliceTree: async (snap, pid) => { out.slices.push(pid); const t = out.trees[pid]; if (t instanceof Error) throw t; return t; },
+      targets: () => (out.noTargets ? [] : targets),
+      setTimer: (fn, ms) => { const t = { fn, ms, live: true, unref() { out.unrefs++; } }; out.timers.push(t); return t; },
+      clearTimer: (t) => { t.live = false; },
+      intervalMs: () => out.interval(),
+      log: (m) => out.logs.push(m),
+    },
+    sampler,
+    afterSample: async (session) => { out.after.push(session.id); if (out.afterThrows === session.id) throw new Error('boom'); },
+  });
+  out.sampler = sampler;
+  out.fire = async () => { const t = out.timers.filter((x) => x.live).pop(); t.live = false; await t.fn(); };
+  return out;
+}
+
+test('one round reads one snapshot, slices it per pane, and re-arms one timer with the interval read now', async () => {
+  let secs = 5;
+  const r = loopRig({ interval: () => secs * 1000 });
+  r.loop.start();
+  r.loop.start();
+  assert.equal(r.timers.filter((t) => t.live).length, 1, 'one shared timer however many panes start it');
+  await r.fire();
+  assert.equal(r.reads, 1);
+  assert.deepEqual(r.slices, [10, 11, 12]);
+  assert.deepEqual(r.after, ['a', 'b', 'c']);
+  assert.equal(r.sampler.read('c').rssBytes, 30 * MIB);
+  assert.equal(r.timers.filter((t) => t.live).at(-1).ms, 5000);
+  secs = 2;
+  await r.fire();
+  assert.equal(r.timers.filter((t) => t.live).at(-1).ms, 2000, 'the interval is read every round');
+  assert.equal(r.reads, 2);
+});
+
+test('a fault in one pane\'s sample or hook does not stop the others, and the timer is re-armed', async () => {
+  const r = loopRig();
+  r.trees[10] = new Error('EIO');
+  r.afterThrows = 'b';
+  r.loop.start();
+  await r.fire();
+  assert.deepEqual(r.after, ['a', 'b', 'c']);
+  assert.equal(r.sampler.read('c').rssBytes, 30 * MIB);
+  assert.ok(r.logs.some((l) => /boom/.test(l) && /b/.test(l)));
+  assert.equal(r.timers.filter((t) => t.live).length, 1);
+});
+
+test('a snapshot that cannot be read marks every pane failed, runs the hooks, and re-arms the timer', async () => {
+  const r = loopRig();
+  r.loop.start();
+  await r.fire();
+  r.snapshotFails = true;
+  await r.fire();
+  assert.equal(r.sampler.read('a').failed, true);
+  assert.equal(r.sampler.read('b').failed, true);
+  assert.equal(r.timers.filter((t) => t.live).length, 1);
+});
+
+test('with no pane running no snapshot is read, and the timer is still re-armed', async () => {
+  const r = loopRig();
+  r.noTargets = true;
+  r.loop.start();
+  await r.fire();
+  assert.equal(r.reads, 0);
+  assert.equal(r.timers.filter((t) => t.live).length, 1);
+});
+
+test('every timer the loop arms is unref\'d, and stop() clears it', async () => {
+  const r = loopRig();
+  r.loop.start();
+  await r.fire();
+  assert.equal(r.unrefs, 2);
+  r.loop.stop();
+  assert.ok(r.timers.every((t) => !t.live));
 });

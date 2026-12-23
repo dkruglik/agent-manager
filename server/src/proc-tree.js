@@ -2,8 +2,8 @@ import fs from 'node:fs/promises';
 
 // The real `readProcessTree(rootPid)` port: the root and every descendant as
 // `{ pid, ppid, startTime, rssBytes, comm }`, read from /proc. Linux only.
-// A process that exits during the walk is left out. An unreadable /proc
-// throws; a root that is gone gives [].
+// A process that exits during the walk (ENOENT, ESRCH) is left out. Any other
+// read error, and an unreadable /proc, throws; a root that is gone gives [].
 
 // /proc/<pid>/stat: the command name sits in parentheses and may hold spaces
 // and parens itself, so fields are parsed after the LAST ')'.
@@ -23,22 +23,36 @@ export function parseRssBytes(status) {
   return m ? Number(m[1]) * 1024 : 0; // kernel threads have no VmRSS
 }
 
-async function readOne(pid, procRoot) {
+// Only a missing file means the process is gone; EMFILE, EACCES, EIO and the
+// like are real read failures and fail the sample.
+const GONE = new Set(['ENOENT', 'ESRCH']);
+const readText = async (file) => {
   try {
-    const stat = parseStat(await fs.readFile(`${procRoot}/${pid}/stat`, 'utf8'));
-    return stat && { pid, ...stat };
-  } catch {
-    return null; // vanished
+    return await fs.readFile(file, 'utf8');
+  } catch (e) {
+    if (GONE.has(e && e.code)) return null;
+    throw e;
   }
+};
+
+async function readOne(pid, procRoot) {
+  const text = await readText(`${procRoot}/${pid}/stat`);
+  const stat = text === null ? null : parseStat(text);
+  return stat && { pid, ...stat };
 }
 
-export async function readProcessTree(rootPid, procRoot = '/proc') {
+/** Every process as `{ pid, ppid, startTime, comm }`: one readdir and one stat read each. */
+export async function readProcessSnapshot(procRoot = '/proc') {
   const names = await fs.readdir(procRoot);
   const all = await Promise.all(names.filter((n) => /^\d+$/.test(n)).map((n) => readOne(Number(n), procRoot)));
+  return all.filter(Boolean);
+}
+
+/** One pane's tree out of a snapshot; `status` is read only for its processes. */
+export async function sliceTree(snapshot, rootPid, procRoot = '/proc') {
   const children = new Map();
   let root = null;
-  for (const p of all) {
-    if (!p) continue;
+  for (const p of snapshot) {
     if (p.pid === rootPid) root = p;
     if (!children.has(p.ppid)) children.set(p.ppid, []);
     children.get(p.ppid).push(p);
@@ -47,17 +61,17 @@ export async function readProcessTree(rootPid, procRoot = '/proc') {
   const members = [root];
   for (let i = 0; i < members.length; i++) members.push(...(children.get(members[i].pid) || []).filter((c) => c.pid !== rootPid));
   const out = await Promise.all(members.map(async (p) => {
-    try {
-      const rssBytes = parseRssBytes(await fs.readFile(`${procRoot}/${p.pid}/status`, 'utf8'));
-      return { pid: p.pid, ppid: p.ppid, startTime: p.startTime, rssBytes, comm: p.comm };
-    } catch {
-      return null;
-    }
+    const text = await readText(`${procRoot}/${p.pid}/status`);
+    return text === null ? null : { pid: p.pid, ppid: p.ppid, startTime: p.startTime, rssBytes: parseRssBytes(text), comm: p.comm };
   }));
   return out.filter(Boolean);
 }
 
-/** Start time of one pid (jiffies since boot), or null when it is gone. */
+export async function readProcessTree(rootPid, procRoot = '/proc') {
+  return sliceTree(await readProcessSnapshot(procRoot), rootPid, procRoot);
+}
+
+/** Start time of one pid (jiffies since boot), or null when it is gone. Other read errors throw. */
 export async function readStartTime(pid, procRoot = '/proc') {
   const one = await readOne(pid, procRoot);
   return one ? one.startTime : null;

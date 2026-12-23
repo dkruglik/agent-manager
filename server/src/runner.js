@@ -28,8 +28,8 @@ import {
 import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
 import { withCpuHints } from './resources.js';
-import { createPaneMemorySampler } from './pane-memory.js';
-import { readProcessTree, readStartTime } from './proc-tree.js';
+import { createPaneMemorySampler, createSamplingLoop, TOTAL_STATE } from './pane-memory.js';
+import { readProcessTree, readProcessSnapshot, sliceTree, readStartTime } from './proc-tree.js';
 import { createMemoryEnforcer } from './memory-enforcer.js';
 import { createSpawnGuard } from './spawn-guard.js';
 import { createSubagentPorts } from './subagent-ports.js';
@@ -210,12 +210,16 @@ const hosts = new Map(); // session id -> host
 const stopping = new Set();
 
 // Per-pane memory sampler (resource guard). index.js supplies the instance
-// settings; until then the defaults apply. One sampler for the process; each
-// host runs a timer that samples its own pane every sampleIntervalSecs.
+// settings; until then the defaults apply. One sampler and one shared timer
+// for the process: every sampleIntervalSecs one /proc snapshot is sliced per pane.
 let instanceGuard = () => RESOURCE_GUARD_DEFAULTS;
 export function setResourceGuardSource(fn) { instanceGuard = fn; }
 const guardIgnoredLogged = new Set();
-const notifyGuard = ({ title, body }) => sendToAll({ title, body, url: '/' });
+const notifyGuard = async ({ title, body }) => {
+  const result = await sendToAll({ title, body, url: '/' });
+  if (!result || result.sent === 0) console.warn(`[resource-guard] "${title}" reached no device (${result ? `${result.failed} failed, ${result.devices} subscribed` : 'no result'})`);
+  return result;
+};
 const guardSettings = (session) => (session
   ? effectiveResourceGuard(instanceGuard(), session.resourceGuard, {
     onIgnored: () => {
@@ -226,7 +230,7 @@ const guardSettings = (session) => (session
   })
   : instanceGuard());
 const paneMemory = createPaneMemorySampler({
-  ports: { readProcessTree, notifyOperator: notifyGuard, clock: Date.now, log: (line) => console.warn(line) },
+  ports: { readProcessTree, notifyOperator: notifyGuard, clock: Date.now },
   settings: guardSettings,
 });
 // Hard and total limit: signals only descendants of a pane's PTY; stops a pane through stop().
@@ -240,7 +244,6 @@ const memoryEnforcer = createMemoryEnforcer({
     setTimer: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
     clearTimer: clearTimeout,
     stopEscalateMs: () => stopEscalateMs(),
-    log: (line) => console.warn(line),
   },
   settings: guardSettings,
   sampler: paneMemory,
@@ -251,30 +254,36 @@ const subagentPorts = createSubagentPorts();
 export const spawnGuard = createSpawnGuard({
   settings: guardSettings,
   clock: Date.now,
-  isOverTotal: () => paneMemory.total().state === 'over-total',
+  isOverTotal: () => paneMemory.total().state === TOTAL_STATE.OVER,
   readSidecar: subagentPorts.readSidecar,
   readLastWrote: subagentPorts.readLastWrote,
 });
 export const paneMemoryRead = (id) => paneMemory.read(id);
 export const paneMemoryTotal = () => paneMemory.total();
 
+const memoryLoop = createSamplingLoop({
+  ports: {
+    readSnapshot: () => readProcessSnapshot(),
+    sliceTree: (snapshot, pid) => sliceTree(snapshot, pid),
+    targets: () => {
+      const sessions = list();
+      return [...hosts.values()].filter((h) => h.guardSession)
+        .map((h) => ({ host: h, session: sessions.find((x) => x.id === h.id) || h.guardSession }));
+    },
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: clearTimeout,
+    intervalMs: () => instanceGuard().sampleIntervalSecs * 1000,
+  },
+  sampler: paneMemory,
+  afterSample: async (session, host, { startedAt }) => {
+    await memoryEnforcer.tick(session, host, { startedAt });
+    await spawnGuard.sweep(session);
+  },
+});
+
 function startPaneMemorySampling(session, host) {
-  const tick = async () => {
-    host.memTimer = null;
-    if (hosts.get(session.id) !== host) return;
-    const current = list().find((x) => x.id === session.id) || session;
-    try {
-      const startedAt = Date.now();
-      await paneMemory.sample(current, host);
-      await memoryEnforcer.tick(current, host, { startedAt });
-      await spawnGuard.sweep(current);
-    } catch (e) { console.warn(`[resource-guard] sample of ${session.id} failed: ${(e && e.message) || e}`); }
-    if (hosts.get(session.id) !== host) return;
-    host.memTimer = setTimeout(tick, instanceGuard().sampleIntervalSecs * 1000);
-    host.memTimer.unref?.();
-  };
-  host.memTimer = setTimeout(tick, 0);
-  host.memTimer.unref?.();
+  host.guardSession = session;
+  memoryLoop.start();
 }
 
 function djb2(s) {
@@ -2698,7 +2707,6 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     if (host.gridTimer) { clearTimeout(host.gridTimer); host.gridTimer = null; }
     if (host.traceHistoryTimer) { clearTimeout(host.traceHistoryTimer); host.traceHistoryTimer = null; }
     if (host.sampleTimer) { clearTimeout(host.sampleTimer); host.sampleTimer = null; }
-    if (host.memTimer) { clearTimeout(host.memTimer); host.memTimer = null; }
     paneMemory.clear(session.id);
     memoryEnforcer.clear(session.id);
     spawnGuard.clear(session.id);

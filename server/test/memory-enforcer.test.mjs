@@ -313,7 +313,7 @@ test('a shell pane over the hard limit is reported, nothing is signalled, and th
   assert.equal(r.notes.length, 1);
 });
 
-test('a stop that throws is logged, the stage is cleared and the sampler keeps running', async () => {
+test('a stop that throws is logged and the stage stays marked: stage 1 does not run again for that launch', async () => {
   const r = rig();
   const p = r.pane('a', 'claude', shape('claude-first-launch', { mb: { 1780: 3000 } }));
   r.stopThrows = new Error('refused');
@@ -325,10 +325,7 @@ test('a stop that throws is logged, the stage is cleared and the sampler keeps r
   assert.ok(r.logs.some((l) => /refused/.test(l)));
   await r.advance(1000);
   await r.run(p);
-  assert.deepEqual(r.stops, ['a'], 'stage 1 restarted; the stop waits for its grace');
-  await r.advance(6000);
-  await r.run(p);
-  assert.deepEqual(r.stops, ['a', 'a']);
+  assert.deepEqual(r.stops, ['a'], 'no second attempt before the escalation time plus the grace');
 });
 
 test('a pane whose walk failed in this sample is not a target in this sample', async () => {
