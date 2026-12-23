@@ -1,0 +1,137 @@
+# Release guide: subagent and memory guard per session
+
+Branch: `feature/subagent-memory-guard` · MR: not opened yet · Plan: `docs/plans/subagent_memory_guard.plan.md` it-2 to it-6, it-9 and it-10 (it-7 and it-8 not built) · Date: 2026-12-23
+
+Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopback, for example `http://localhost:7860`), `<AM_PORT>` is its port (exported as `AM_PORT`), `<AM_ID>` is the id of a Claude agent pane (exported as `AM_ID`), `<SHELL_ID>` is the id of a shell pane. Ids come from `GET /api/agents`.
+
+## What changes for users
+
+Each agent session now has a limit on live subagents and a memory budget. Both are on by default after deploy. Details: README section "Limit subagents and memory per session".
+
+- Subagents: a Claude pane may have 3 subagents alive at once. The next spawn is denied with a text that tells the agent to wait and retry. This works through hooks that Agent Manager installs into Claude's `settings.json` at server start. Cursor, Codex, Vibe and the other CLIs have no spawn limit.
+- Memory: each pane has a soft limit of 1.5 GiB (the pane is marked and you get one notification) and a hard limit of 2.5 GiB (the heaviest child process is stopped, then the pane if it is still over). Across all agent panes the total is 4.5 GiB; at the total, new subagents are denied. Shell panes and CLIs without a process name (Antigravity, opencode, pi, Hermes, OpenClaw, fx) are measured and marked, never stopped. Codex shows only a started total.
+- A pane that cannot be stopped is announced and left alone until it is back under its limit; see the README.
+- Where to see it: `resources` in `GET /api/agents` and `GET /api/agents/<id>`, and the header of each pane.
+- Where to change it: Settings > Resource guard, `resourceGuard` in `PUT /api/config`, and per session `PUT /api/agents/<id>/resource-guard`.
+
+## Before deploy
+
+1. Make sure `jq` and `curl` are on the `PATH` of the Agent Manager server process. Without them the spawn limit does not count Claude subagents, and Claude panes show "subagents not counted: jq or curl is missing". Check as the user that runs the server:
+
+```bash
+command -v jq curl
+```
+
+Expected: two paths, one per tool.
+
+2. Plan for the restart. A restart of Agent Manager ends every pane, as any restart does. Finish or park running work first.
+
+3. At start Agent Manager merges six hook entries into Claude's `settings.json` (`$CLAUDE_CONFIG_DIR/settings.json`). It appends to the existing hook lists and does not remove anything. The entries are listed in `docs/development.md`, section "Spawn-guard hook".
+
+### Environment variables
+
+None. No variable is new or changed, `.env.example` is unchanged, and no secrets are added. The defaults are in `server/src/resource-guard-config.js` and are changed in Settings, not in the environment.
+
+### Other requirements
+
+None. No new dependency, no Dockerfile change, no CI change.
+
+## Deploy
+
+Rebuild and restart Agent Manager the way your installation normally does (container image rebuild or stop and start of the server process, from the same working directory with the same environment). The web client changed, so it must be rebuilt with the server.
+
+### Migrations
+
+None. There is no database. The guard keeps its counts in memory, and `resourceGuard` and the per-session override are optional fields in existing stored files; old files load unchanged. A server restart starts the subagent count at 0.
+
+No manual data steps.
+
+## After deploy: check the feature
+
+Run from any shell that can reach `<AM_URL>`. Set the values once:
+
+```bash
+export AM_PORT=<AM_PORT>
+export AM_ID=<AM_ID>
+```
+
+### 1. Settings show no problem note (open blocker R4-C1)
+
+Open Settings > Resource guard and read it. Expected: no problem note, and the guard switched on with 3, 1.5 GiB, 2.5 GiB and 4.5 GiB unless you changed them.
+
+Same check over the API:
+
+```bash
+curl -sS -H 'X-AM-Request: 1' "http://localhost:$AM_PORT/api/config" | jq '{resourceGuardProblem, resourceGuardEnforcing}'
+```
+
+Expected: `resourceGuardProblem` is `null` and `resourceGuardEnforcing` is `true`. If a problem text shows, the stored `resourceGuard` in `am-config.json` is not valid: the guard only measures, and a save from the Settings page replaces it with the default values and the guard switched off (see Known limits). Fix the stored value by hand first, then check again; do not save from Settings in between.
+
+### 2. The hook is active in a Claude pane
+
+```bash
+curl -sS -H 'X-AM-Request: 1' "http://localhost:$AM_PORT/api/agents/$AM_ID" | jq .resources
+```
+
+Expected: `subagents.limit` is `3`, `subagents.alive` is a number (not `null`), `memory.state` is `ok`. If `alive` is `null` with `reason` `hook-not-installed` or `hook-tools-missing`, see the README section "API fields" and `docs/development.md` ("Spawn-guard hook"); install the tool or fix the cause in the server log, then restart.
+
+### 3. Manual run 1: a prompt for 6 parallel subagents (Claude pane)
+
+Action: in the Claude pane `<AM_ID>`, send the prompt "start 6 subagents in parallel, each one prints its number". Safe: it only spawns subagents. While it runs, poll once a second:
+
+```bash
+while true; do curl -sS -H 'X-AM-Request: 1' "http://localhost:$AM_PORT/api/agents/$AM_ID" | jq -c '.resources.subagents'; sleep 1; done
+```
+
+Stop the loop with Ctrl-C when the agent is done. Expected: `alive` never exceeds 3, all 6 tasks finish, the transcript shows the deny text ("subagents are alive; wait for one to finish, then retry.") at least once, and `alive` is 0 at the end. Not verified in the build run.
+
+### 4. Manual run 2: the soft limit
+
+Action: in the agent pane, ask the agent to start a process that holds more than 1.5 GiB. Read the figures:
+
+```bash
+curl -sS -H 'X-AM-Request: 1' "http://localhost:$AM_PORT/api/agents/$AM_ID" | jq .resources.memory
+```
+
+Expected within one sample interval (5 s): `state` is `over-soft`, the pane header is marked, and one notification arrives. Not verified in the build run.
+
+### 5. Manual run 3: the hard limit with a lowered override
+
+Action: lower the limits for this one session to 300 MiB soft and 600 MiB hard. It changes only this session's override and is undone by the last command of this check:
+
+```bash
+curl -sS -X PUT "http://localhost:$AM_PORT/api/agents/$AM_ID/resource-guard?from=$AM_ID" -H 'X-AM-Request: 1' -H 'Content-Type: application/json' -d '{"memorySoftBytes": 314572800, "memoryHardBytes": 629145600}'
+```
+
+Ask the agent to start a process that holds 800 MiB. Expected: that process is stopped, the pane keeps running, and `resources.memory.state` returns to `ok`. Then clear the override:
+
+```bash
+curl -sS -X PUT "http://localhost:$AM_PORT/api/agents/$AM_ID/resource-guard?from=$AM_ID" -H 'X-AM-Request: 1' -H 'Content-Type: application/json' -d 'null'
+```
+
+Not verified in the build run.
+
+### 6. Manual run 4: a shell pane is never stopped
+
+Action: open a shell pane, hold more than 1.5 GiB in it (or lower the override as in check 5, with `<SHELL_ID>`), then read:
+
+```bash
+curl -sS -H 'X-AM-Request: 1' "http://localhost:$AM_PORT/api/agents/<SHELL_ID>" | jq .resources.memory
+```
+
+Expected: the pane is marked (`over-soft` or `over-hard`) and nothing in it is stopped. Not verified in the build run.
+
+## Rollback
+
+Switch the guard off: set `resourceGuard.enabled` to false in Settings > Resource guard. It takes effect at the next sample, with no restart. With it off, Agent Manager sends no signal, stops no pane and denies no spawn; it still measures and shows the fields.
+
+Or deploy the previous build. The hook entries left in Claude's `settings.json` are harmless without the server route: the hook allows the spawn when Agent Manager does not answer. They are listed in `docs/development.md`, section "Spawn-guard hook". There is nothing to undo in data.
+
+## Known limits
+
+- TODO(operator): Vibe spawn hook (plan it-7) is not built. It needs a signed-in Vibe on the host to probe its hook format. Decide who signs in and when to run that iteration.
+- TODO(operator): Codex native subagent cap (plan it-8) is not built. The key belongs in Codex's managed config, which needs an image change that was not approved in this run. Approve the image change or drop the iteration.
+- TODO(operator): run the four manual checks above after deploy; none was run in the build run.
+- Open blocker R4-C1: if the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures, and any save from the Settings page then replaces it with the default values and the guard switched off. Check after deploy that Settings shows no problem note (check 1).
+- Cursor and Codex panes get the memory budget but no spawn limit. Codex shows only a started total, up to 60 seconds old.
+- Memory is the sum of `VmRSS` over the pane's process tree; shared pages count once per process, so it is a guard value, not exact accounting.
