@@ -41,7 +41,7 @@ isProject: false
 # Subagent and memory guard per session
 
 Plan written with the `feature-plan` skill (`:create`) on 2026-12-22 and
-revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 6
+revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 7
 (`docs/plans/reviews/subagent_memory_guard.review.md`). The decisions in
 section 2 are accepted, except the three points marked there as the author's
 reading (see "Assumptions and open questions"); the plan as a whole is a draft until a clean `:check`
@@ -172,7 +172,8 @@ logging hook, nothing in the repository changed):
   (`runner.js:1385-1389`).
 
 Intended outcome: while the hook can reach AM, a session cannot have more live
-subagents than its limit; an agent pane over its memory hard limit is cut back
+subagents than its limit, with the exceptions listed under "Known limits"
+below; an agent pane over its memory hard limit is cut back
 or stopped; the container's memory is protected by a total; the operator sees
 alive, total and memory per pane.
 
@@ -198,7 +199,9 @@ Known limits, stated up front:
   of spawns allowed during the wait. Unattended runs have no such prompt.
 - A Vibe child that ended a turn and gets another message from its parent
   runs again without an acquire. It is counted, but not checked against the
-  limit, so a session can then run more children than its limit.
+  limit, so a session can then run more children than its limit. If the
+  start event of that second run is lost, the child is not counted until
+  it ends.
 - When a start cannot be matched to its own acquire (Claude without a
   readable sidecar; Vibe always, and Vibe has no settled event), the oldest
   pending slot is used. A pending slot that never starts can then leave one
@@ -294,8 +297,9 @@ Ports, injected so tests need no real processes:
 - `clock()`.
 
 Protected set (`memory-enforcer.js`), independent of the launch shape. A
-process "has a CLI name" when its command name (`/proc/<pid>/comm`) is in the
-CLI's `processNames`. The command name is used because it is what the CLIs on
+process "has a CLI name" when its command name (`/proc/<pid>/comm`) equals
+an entry of the CLI's `processNames`, or starts with an entry that ends in
+`*`. The command name is used because it is what the CLIs on
 this host can be told apart by (section 1); the name of the executable file
 is not. A command name can be set by any process, which is safe here: a wrong
 match only protects one more process from stage 1, it never makes AM signal
@@ -325,7 +329,8 @@ with) can be chosen with its subtree.
 `claude` for Claude; `vibe-rs`, `vibe-app-server` and `vibe-background` for
 Vibe (the first two read on this host, the third from Vibe's installed
 `_background_worker_process.py:29`, a long-lived helper the app server
-starts); `codex` and `cursor-agent` as assumptions. it-7's live recording
+starts); `codex*` (a prefix, the same test as `runner.js:1418`, so the two cannot
+disagree) and `cursor-agent` as assumptions. it-7's live recording
 lists every process under the app server of an idle Vibe pane, and each
 long-lived helper of Vibe found there is added to the names. A nested CLI that an
 agent starts through its tool shell is not the first on its path and its
@@ -467,14 +472,16 @@ never stopped for memory that a shell pane or many small panes hold.
 4. If it is still a target, stage 2: record the pane's descendants, stop the
    pane through `stopPane`, and notify the operator. After the stop
    escalation (`stopEscalateMs`), any recorded descendant that is still alive
-   with the same start time gets `SIGKILL`.
+   with the same start time gets `SIGKILL`. A pane stop that has begun is
+   completed even if the guard is disabled meanwhile: the pane is already
+   gone, and its leftovers would otherwise stay uncounted.
 5. If stage 1 finds no unprotected descendant (the CLI itself holds the
    memory), nothing is signalled in that sample and stage 2 runs on the next
    sample if the pane is still a target.
 6. A `stopPane` that throws is logged; the stage is cleared so the next
    sample starts again.
-7. A shell pane over its hard limit reports `over-hard` and is notified once;
-   nothing in it is signalled.
+7. A shell pane over its hard limit reports `over-hard`; nothing in it is
+   signalled. It gets no notification beyond the soft-limit one of F1.
 
 **F3. Spawn acquire (Claude `PreToolUse`, Vibe `pre_tool`).**
 1. The hook checks that it runs in the pane's own CLI (F7), then posts
@@ -510,11 +517,17 @@ never stopped for memory that a shell pane or many small panes hold.
    `parentKey` `'unknown'` unless the sidecar gives it: a running subagent always counts, and `alive` can
    then pass the limit (section 1, known limits). A start for a key that is
    already live changes nothing but `lastSeenAt`, and `total` stays. A
-   start for a key in `stopped` (a Vibe child that ended a turn and got
-   another message) records the live slot again and takes the key out of
-   `stopped`; `total` is not raised, because the key is already in
-   `everLive`. That child runs again without an acquire, so without a limit
-   check (section 1, known limits).
+   start for a key in `stopped` has two cases, told apart by `everLive`:
+   - The key is in `everLive` (a Vibe child that ended a turn and got
+     another message): AM records the live slot again and takes the key out
+     of `stopped`. It binds no pending slot and does not raise `total`. That
+     child runs again without an acquire, so without a limit check
+     (section 1, known limits).
+   - The key is not in `everLive` (its stop was processed before its start,
+     the two hooks being separate processes): the subagent has already
+     ended. AM records no live slot, removes the pending slot the start
+     would have bound, adds the key to `everLive` and raises `total` once.
+     The key stays in `stopped`.
 2. Stop (Claude `SubagentStop`, Vibe child `post_agent`): the hook posts
    `{ event: 'stop', key }`. AM removes the live slot and adds the key to `stopped`. An unknown key
    is only added to `stopped`.
@@ -765,7 +778,7 @@ Vibe sign-in is needed for this iteration). Tests first, new
 - "with no unprotected descendant nothing is signalled and the pane is stopped on the next sample" (REQ-4)
 - "descendants that survive the pane stop get SIGKILL" (REQ-4)
 - "a pid whose start time changed is not signalled" (REQ-5)
-- "a shell pane over the hard limit is reported and nothing is signalled" (REQ-20)
+- "a shell pane over the hard limit is reported, nothing is signalled, and the hard limit adds no notification to the soft-limit one" (REQ-20)
 - "a stop that throws is logged, the stage is cleared and the sampler keeps running" (REQ-20)
 - "a pane whose walk failed in this sample is not a target in this sample" (REQ-18)
 - "over the total limit the heaviest agent pane is the target when it is over its soft limit; a heavier shell pane is not" (REQ-19)
@@ -794,7 +807,8 @@ and `server/test/spawn-guard-http.test.mjs`:
 - "a reconcile drops live slots that are not in the alive list and adds a listed id it does not hold, with the total raised only for an id never live before" (REQ-7)
 - "a reconcile that lists an id already stopped adds nothing and leaves the total" (REQ-7)
 - "a slot the sweep dropped is counted again by the next reconcile that lists it, and by a seen event, without raising the total" (REQ-7)
-- "a start for a stopped key records the slot again and does not raise the total" (REQ-7)
+- "a start for a stopped key that was live before records the slot again, binds no pending slot and does not raise the total" (REQ-7)
+- "a stop that arrives before its start leaves no live slot, clears its pending slot and counts the subagent once in the total" (REQ-7)
 - "a seen event for a stopped key records nothing" (REQ-7)
 - "two starts handled at the same time bind two different pending slots" (REQ-7)
 - "a slot re-created by a seen event does not raise the total a second time" (REQ-7)
@@ -845,7 +859,8 @@ presence check in `installClaudeRepinHook`, the real `readSidecar` and
 child that runs a shell command, with a logging user-level hook in a
 temporary `VIBE_HOME` that holds no copy of the sign-in files. It records
 whether the child's `pre_tool` carries the child's `session_id` and a
-`parent_session_id`, and what fires when a child is cancelled. If a child's
+`parent_session_id`, what fires when a child is cancelled, and what fires
+when a finished child gets another message. If a child's
 tool calls do not identify the child, the `seen` event is dropped from the
 plan, the Vibe sweep rule stays as written, and the known limit in section 1
 is corrected in the same commit. Tests first, new
@@ -1035,7 +1050,8 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
 - **REQ-11** The system shall read `resourceGuard` settings with the defaults
   of section 7, refuse invalid values with HTTP 400, keep the last good
   values when the stored file is unreadable, and, while `enabled` is `false`,
-  send no signal, stop no pane and deny no spawn.
+  start no stage, stop no pane and deny no spawn (a pane stop that had
+  already begun is completed).
   - Scenario: *Given* a request with `memoryHardBytes` below
     `memorySoftBytes`, *When* it is saved, *Then* the answer is HTTP 400 and
     the stored settings are unchanged; *Given* `enabled` false and 3 live
@@ -1098,8 +1114,8 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
 - **REQ-20** The system shall take no enforcing action in a pane that is not
   an agent CLI, and shall log, not throw, when stopping a pane is refused.
   - Scenario: *Given* a shell pane at 3 GiB with a hard limit of 2.5 GiB,
-    *When* samples run, *Then* its state is `over-hard`, one notification is
-    sent and no signal is sent. [Fault tolerance]
+    *When* samples run, *Then* its state is `over-hard`, the one soft-limit
+    notification of REQ-2 was sent and no other, and no signal is sent. [Fault tolerance]
 - **REQ-21** The spawn-guard endpoint shall refuse a request without the
   `X-AM-Request: 1` header, without `from`, or with a `from` that is not the
   agent of the path; the hook scripts shall send both.
@@ -1153,18 +1169,27 @@ statted at most once a minute per pane, and only for live slots past
 - Assumption: a Vibe child's own tool calls fire `pre_tool` with the child's
   `session_id` and a `parent_session_id` (not probed; it-7 probes it first
   and names the fallback).
+- Assumption: a Vibe child that gets another message fires `pre_agent`
+  again with the same `session_id` (Vibe's hook scope is per turn,
+  `vibe/app_server/_local_client_hooks.py:402`; not probed). it-7's probe
+  checks it; if it fires nothing, the stopped-key start rule has no Vibe
+  case and the known limit on messaged children is rewritten there.
 - Assumption: a Vibe child that is cancelled fires no `post_agent`. Its slot
   is then dropped by the sweep, up to `staleSlotSecs` after it was last
   seen; until then the session has one slot fewer.
 - Assumption: the command names in `processNames` for Cursor and Codex
-  (`cursor-agent`, `codex`) are right; neither CLI runs on this host. A wrong
+  (`cursor-agent`, the prefix `codex`) are right; neither CLI runs on this host. A wrong
   name falls back to protecting every direct child of the root (section 4,
-  rule 5). Two consequences of a wrong name, both before the pane's first
-  breadcrumb only: on a first launch the CLI's children are protected, so
-  stage 1 finds nothing and stage 2 stops the pane; in the resumed Codex
-  shape (bash, node launcher, native binary) the launcher is protected and
-  the native binary is not, so stage 1 could signal it. The existing code
-  already relies on the name `codex` (`runner.js:1418`). The names for
+  rule 5). Two consequences of a wrong name: on a first launch the CLI's
+  children are protected, so stage 1 can choose only processes below them
+  and otherwise stage 2 stops the pane; in the resumed Codex shape (bash,
+  node launcher, native binary) the launcher is protected and the native
+  binary is not, so stage 1 could signal it. For Claude this lasts until
+  the first breadcrumb. For Codex it lasts the whole launch, because the
+  runner trusts a Codex breadcrumb through the same name test
+  (`runner.js:1617-1618`); AM's existing Codex pinning would not work
+  either in that case. The it-4 Codex fixtures use the name `codex` and so
+  prove the rules, not the real name. The names for
   Claude and Vibe were read on this host.
 - Assumption: a Vibe pane's root is `vibe-rs` on a first launch and bash
   with `vibe-rs` as its child when resumed, as in the probe run. it-7
