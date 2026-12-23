@@ -32,6 +32,7 @@ import { createPaneMemorySampler } from './pane-memory.js';
 import { readProcessTree, readStartTime } from './proc-tree.js';
 import { createMemoryEnforcer } from './memory-enforcer.js';
 import { createSpawnGuard } from './spawn-guard.js';
+import { createSubagentPorts } from './subagent-ports.js';
 import { sendToAll } from './push.js';
 import { RESOURCE_GUARD_DEFAULTS, effectiveResourceGuard } from './resource-guard-config.js';
 
@@ -245,14 +246,14 @@ const memoryEnforcer = createMemoryEnforcer({
   sampler: paneMemory,
 });
 // Subagent slots per session (spawn-guard.js). The sidecar and transcript ports
-// are read-only file reads that arrive with the Claude hook (it-6); until then
-// a start binds the oldest pending slot and the sweep treats a transcript as unreadable.
+// are read-only file reads (subagent-ports.js).
+const subagentPorts = createSubagentPorts();
 export const spawnGuard = createSpawnGuard({
   settings: guardSettings,
   clock: Date.now,
   isOverTotal: () => paneMemory.total().state === 'over-total',
-  readSidecar: async () => null,
-  readLastWrote: async () => null,
+  readSidecar: subagentPorts.readSidecar,
+  readLastWrote: subagentPorts.readLastWrote,
 });
 export const paneMemoryRead = (id) => paneMemory.read(id);
 export const paneMemoryTotal = () => paneMemory.total();
@@ -1562,12 +1563,20 @@ export async function codexRolloutForId(id) {
 const REPIN_HOOK = 'am-repin-hook.sh';
 const INPUT_HOOK = 'am-input-required-hook.sh';
 const APPROVAL_HOOK = 'am-claude-approval-hook.sh';
+const SPAWN_GUARD_HOOK = 'am-spawn-guard-hook.sh';
+// Subagent guard events: the script decides per event; PreToolUse is limited to Agent by matcher.
+const SPAWN_GUARD_EVENTS = [
+  ['PreToolUse', 'Agent', 4], ['PostToolUse', 'Agent', 3], ['PostToolUseFailure', 'Agent', 3],
+  ['SubagentStart', null, 3], ['SubagentStop', null, 3], ['Stop', null, 3],
+];
 const CLEAR_EVENTS = ['PostToolBatch', 'Stop', 'SessionEnd', 'ElicitationResult', 'UserPromptSubmit'];
 
 // Register Agent Manager's Claude hooks in $CLAUDE_CONFIG_DIR/settings.json,
 // and only when that variable is set. It adds: the SessionStart repin hook;
 // the input-required hook (Notification, plus the PostToolBatch, Stop,
 // SessionEnd, ElicitationResult and UserPromptSubmit events that clear it);
+// the subagent guard hook (PreToolUse Agent, PostToolUse(Failure), SubagentStart,
+// SubagentStop, Stop), each added once next to whatever is already there;
 // and the blocking chat-approval hook on PermissionRequest and on PreToolUse
 // for AskUserQuestion (timeout 150 s; it does nothing without an opted-in
 // binding, so the terminal dialog stays). Merge,
@@ -1581,6 +1590,7 @@ export function installClaudeRepinHook(
   hookCmd = shq(appScript(REPIN_HOOK)),
   inputRequiredCmd = shq(appScript(INPUT_HOOK)),
   approvalCmd = shq(appScript(APPROVAL_HOOK)),
+  spawnGuardCmd = shq(appScript(SPAWN_GUARD_HOOK)),
 ) {
   const dir = process.env.CLAUDE_CONFIG_DIR;
   if (!dir) return false;
@@ -1606,7 +1616,8 @@ export function installClaudeRepinHook(
   const missingClear = CLEAR_EVENTS.filter((event) => !hasHook(event, INPUT_HOOK));
   const permissionPresent = hasHook('PermissionRequest', APPROVAL_HOOK);
   const questionPresent = hasHook('PreToolUse', APPROVAL_HOOK);
-  if (present && inputPresent && !missingClear.length && permissionPresent && questionPresent) return true;
+  const missingGuard = SPAWN_GUARD_EVENTS.filter(([event]) => !hasHook(event, SPAWN_GUARD_HOOK));
+  if (present && inputPresent && !missingClear.length && permissionPresent && questionPresent && !missingGuard.length) return true;
   // No matcher: fire for every source. `startup` replaces the "--session-id
   // not honoured" heuristic with a fact, `resume` is a proven no-op (same id),
   // and `clear` is the case this exists for. Filtering happens server-side.
@@ -1628,6 +1639,10 @@ export function installClaudeRepinHook(
   if (!permissionPresent) appendHook('PermissionRequest', { hooks: [{ type: 'command', command: approvalCmd, timeout: 150 }] });
   if (!questionPresent) {
     appendHook('PreToolUse', { matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: approvalCmd, timeout: 150 }] });
+  }
+  // Subagent guard: reports and asks AM; fails open (am-spawn-guard-hook.sh).
+  for (const [event, matcher, timeout] of missingGuard) {
+    appendHook(event, { ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: spawnGuardCmd, timeout }] });
   }
   try {
     const tmp = `${file}.am-tmp`;
