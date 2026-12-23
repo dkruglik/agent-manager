@@ -338,3 +338,21 @@ test('with the guard disabled and the total over its limit an acquire is allowed
   assert.equal(r.acq('p1').decision, 'allow');
   assert.equal(r.alive(), 1);
 });
+
+test('with the guard off, no pending key is added once pending plus live reaches 256, and the answer is still allow', () => {
+  const r = rig({ settings: { enabled: false } });
+  for (let i = 0; i < 300; i++) assert.equal(r.acq(`t${i}`).decision, 'allow');
+  assert.equal(r.pending().length, 256);
+});
+
+test('the live-slot cap line is logged again after the session drops below the cap and fills again', async () => {
+  const r = rig();
+  const full = async () => { for (let i = 0; i < 257; i++) await r.guard.seen(claude, { key: `k${i}` }); };
+  await full();
+  const lines = () => r.logs.filter((l) => /live subagent slots/.test(l)).length;
+  assert.equal(lines(), 1);
+  r.guard.stop(claude, { key: 'k0' });
+  await r.guard.seen(claude, { key: 'z1' });
+  await r.guard.seen(claude, { key: 'z2' });
+  assert.equal(lines(), 2, 'logged again after dropping below the cap');
+});

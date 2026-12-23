@@ -1,5 +1,4 @@
-// The spawn-guard hook's installation facts (review N-I5, S17): the jq/curl check made at each
-// pane launch, and the registered PreToolUse timeout against the script's own limits.
+// The spawn-guard hook's installation facts (review N-I5, S17): the jq/curl check, and the registered PreToolUse timeout against the script's own limits.
 // Run with: node test/spawn-guard-install.test.mjs  (from server/)
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +15,7 @@ fs.mkdirSync(process.env.DATA_DIR, { recursive: true });
 const runner = await import('../src/runner.js');
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'am-spawn-guard-hook.sh');
 
-test('a missing jq or curl is found at each launch, the lookup is cached for 60 s, and the tools coming back clears it', () => {
+test('the jq and curl check reports a missing tool, the lookup is cached for 60 s, and the tools coming back clears it', () => {
   const have = new Set(['jq']);
   let lookups = 0;
   const lookup = (tool) => { lookups += 1; return have.has(tool); };
@@ -43,13 +42,22 @@ test('a missing jq or curl is found at each launch, the lookup is cached for 60 
 
 test('the registered PreToolUse timeout is larger than the script\'s acquire plus unguarded limits', () => {
   const script = fs.readFileSync(SCRIPT, 'utf8');
-  const acquire = Number(/\[ "\$event" = PreToolUse \] && timeout=(\d+)/.exec(script)?.[1]);
-  const unguarded = Number(/post (\d+) "\$\(msg unguarded/.exec(script)?.[1]);
+  const find = (re, what) => {
+    const m = re.exec(script);
+    assert.ok(m, `the script no longer matches ${re} (${what}); update this test with the script`);
+    return Number(m[1]);
+  };
+  const acquire = find(/\[ "\$event" = PreToolUse \] && timeout=(\d+)/, 'the acquire timeout');
+  const unguarded = find(/post (\d+) "\$\(msg unguarded/, 'the unguarded timeout');
   assert.ok(acquire > 0 && unguarded > 0, `limits read from the script: ${acquire}, ${unguarded}`);
   assert.equal(runner.installClaudeRepinHook(), true);
   const hooks = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'settings.json'), 'utf8')).hooks;
   const entry = hooks.PreToolUse.find((m) => m.hooks.some((h) => h.command.includes('am-spawn-guard-hook.sh')));
   assert.ok(entry.hooks[0].timeout > acquire + unguarded, `${entry.hooks[0].timeout} vs ${acquire} + ${unguarded}`);
+});
+
+test('a pane that is not running has no spawn-guard status', async () => {
+  assert.equal(runner.spawnGuardStatus('nothing-running'), null);
 });
 
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));

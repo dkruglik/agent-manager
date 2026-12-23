@@ -57,11 +57,13 @@ export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TO
 export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal, spawnInstalled = () => null }) {
   const cfg = settingsOf(session);
   let subagents = { alive: null, total: null, limit: null, unguardedAllows: null };
-  const hookMissing = session.cli === 'claude' && spawnInstalled(session.id) === false;
+  // spawnInstalled gives true, null, or the reason (false reads as 'hook-not-installed').
+  const status = session.cli === 'claude' ? spawnInstalled(session.id) : null;
+  const hookMissing = status === false || typeof status === 'string';
   const m = isAgentCli(session.cli) || session.cli === 'shell' ? readMemory(session.id) : null;
   if (hookMissing) {
     // The same nulls as an uncounted CLI, plus the reason, so the client can say why.
-    subagents.reason = 'hook-not-installed';
+    subagents.reason = status === 'hook-tools-missing' ? status : 'hook-not-installed';
   } else if (session.cli === 'claude') {
     const s = readSpawn(session);
     subagents = { alive: s.alive, total: s.total, limit: s.limit, unguardedAllows: s.unguardedAllows };

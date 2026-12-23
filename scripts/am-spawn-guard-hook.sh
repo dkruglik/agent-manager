@@ -68,6 +68,7 @@ case "$event:$tool" in
     [ -n "$key" ] || { warn "PreToolUse has no tool_use_id; the spawn is not counted"; exit 0; }
     body=$(msg acquire "$key" "$(field '.agent_id // empty')") ;;
   PostToolUse:Agent | PostToolUseFailure:Agent) key=$(field '.tool_use_id // empty')
+    [ -n "$key" ] || { warn "$event has no tool_use_id; nothing is settled"; exit 0; }
     body=$(msg settled "$key") ;;
   SubagentStart:* | SubagentStop:*) key=$(field '.agent_id // empty')
     [ -n "$key" ] || { warn "$event has no agent_id; it is not counted"; exit 0; }

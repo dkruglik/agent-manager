@@ -314,11 +314,15 @@ export function launchedThisBoot(id) {
   return launched.has(id);
 }
 
-/** Whether this pane launched with the spawn-guard hook installed: null when nothing is running. */
-export function spawnGuardInstalled(id) {
+/**
+ * How this pane's spawn guard stands: true (entries in place, jq and curl found at launch),
+ * 'hook-not-installed', 'hook-tools-missing', or null when nothing is running.
+ */
+export function spawnGuardStatus(id) {
   const host = hosts.get(id);
   return host && !stopping.has(id) ? host.spawnGuardHook : null;
 }
+export const spawnGuardInstalled = spawnGuardStatus;
 
 /** This pane's launch identity (AM_RUN_ID), or null when nothing is running. */
 export function runIdOf(id) {
@@ -1621,8 +1625,7 @@ export function installClaudeRepinHook(...args) {
 }
 
 // The spawn-guard script needs jq and curl; without them it allows every spawn. A pane
-// launched while one is missing counts as "hook not installed" (the same flag a failed
-// install sets). The PATH lookup is cached for 60 s, and a changed result is logged once.
+// launched while one is missing is reported as 'hook-tools-missing'. The PATH lookup is cached for 60 s, and a changed result is logged once.
 const TOOLS_CACHE_MS = 60_000;
 const onPath = (tool) => String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
   .some((d) => { try { fs.accessSync(path.join(d, tool), fs.constants.X_OK); return true; } catch { return false; } });
@@ -1640,6 +1643,11 @@ export function warnIfToolsMissing({ lookup = onPath, now = Date.now, warn = con
 
 // True when the last install found or wrote the hook entries (the spawn-guard ones included).
 let spawnGuardHookInstalled = false;
+// The PATH checked is the server's; the pane's login shell may change it.
+function spawnGuardLaunchStatus() {
+  if (!spawnGuardHookInstalled) return 'hook-not-installed';
+  return warnIfToolsMissing() ? true : 'hook-tools-missing';
+}
 const hooksSkipped = (why) => console.warn(`[claude] hooks not installed (repin, input-required, approval and spawn-guard): ${why}; subagents are not limited in Claude panes`);
 
 function installClaudeHooks(
@@ -1701,7 +1709,7 @@ function installClaudeHooks(
     appendHook(event, { ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: spawnGuardCmd, timeout }] });
   }
   try {
-    fs.mkdirSync(dir, { recursive: true }); // a fresh host has no config directory yet
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); // a fresh host has no config directory yet; only a new one gets 0700
     const tmp = `${file}.am-tmp`;
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n');
     fs.renameSync(tmp, file);
@@ -2646,7 +2654,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
-    spawnGuardHook: spawnGuardHookInstalled && warnIfToolsMissing(), // entries in place and jq, curl found when this pane launched
+    spawnGuardHook: spawnGuardLaunchStatus(), // true, or the reason the pane is not limited
     pty: term,
     vt,
     cols,

@@ -52,9 +52,9 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
       return null;
     }
   };
-  // False, with one log line per session, once the session's live slots reach MAX_LIVE.
+  // False, with one log line per fill (re-armed below the cap), once the session's live slots reach MAX_LIVE.
   const hasRoom = (session, st) => {
-    if (st.live.size < MAX_LIVE) return true;
+    if (st.live.size < MAX_LIVE) { st.fullLogged = false; return true; } // below the cap again: the next fill logs again
     if (!st.fullLogged) log(`[spawn-guard] ${session.id} holds ${MAX_LIVE} live subagent slots: no more are recorded`);
     st.fullLogged = true;
     return false;
@@ -73,6 +73,7 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     const enabled = settings(session).enabled;
     if (enabled && isOverTotal()) return answer('deny', { reason: TOTAL_DENY_TEXT, counted: false });
     if (enabled && alive >= limit) return answer('deny', { reason: denyText(alive), counted: false });
+    if (!enabled && alive >= MAX_LIVE) return answer('allow', { counted: false }); // off: allowed, but no new key past the cap
     record();
     return answer('allow', { counted: true });
   }

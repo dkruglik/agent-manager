@@ -110,6 +110,10 @@ check('hook missing: subagents all null, with the reason', JSON.stringify(unguar
 check('hook missing: its own marker', unguarded.subagents.reason, 'hook-not-installed');
 check('hook installed: no reason field', 'reason' in claude.subagents, false);
 check('hook missing: memory still reported', unguarded.memory !== null, true);
+const toolsMissing = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => 'hook-tools-missing' }));
+check('tools missing: its own reason', toolsMissing.subagents.reason, 'hook-tools-missing');
+const hookOk = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => true }));
+check('hook installed and tools found: the counter values', hookOk.subagents.alive, 2);
 const notRunning = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => null }));
 check('no running pane: the counter values', notRunning.subagents.alive, 2);
 console.log('  scenario: a Cursor pane reports alive and total as null and still reports memory');

@@ -426,6 +426,7 @@ console.log('\na config directory that does not exist yet gets a settings file w
     const h = JSON.parse(fs.readFileSync(path.join(fresh, 'settings.json'), 'utf8')).hooks;
     check('the settings file holds the repin entry', h.SessionStart.length, 1);
     check('the settings file holds the spawn-guard entries', h.SubagentStop.length, 1);
+    check('a config directory the install creates is private (0700)', (fs.statSync(fresh).mode & 0o777).toString(8), '700');
   } finally { process.env.CLAUDE_CONFIG_DIR = saved; }
 }
 

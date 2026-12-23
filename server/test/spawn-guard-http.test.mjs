@@ -21,7 +21,22 @@ function fakeClaudeDir(root, home) {
   return bin;
 }
 
-async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = false } = {}) {
+// A directory of symlinks to every executable of the server's PATH except `jq`.
+function pathWithoutJq(root) {
+  const dir = path.join(root, 'nojq');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const d of String(BASE_ENV.PATH || '').split(path.delimiter).filter(Boolean)) {
+    let names = [];
+    try { names = fs.readdirSync(d); } catch { continue; }
+    for (const n of names) {
+      if (n === 'jq') continue;
+      try { fs.symlinkSync(path.join(d, n), path.join(dir, n)); } catch { /* the first directory wins */ }
+    }
+  }
+  return dir;
+}
+
+async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = false, noJq = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-sg-http-'));
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
@@ -33,8 +48,9 @@ async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = f
   const claudeConfigDir = blockConfigDir ? path.join(root, 'blocker', '.claude') : path.join(home, '.claude');
   const port = await freePort();
   const bin = withClaude ? fakeClaudeDir(root, home) : null;
-  const server = spawn('node', ['src/index.js'], {
-    env: { ...BASE_ENV, ...(bin ? { PATH: `${bin}:${BASE_ENV.PATH || ''}` } : {}), PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent' },
+  const basePath = noJq ? pathWithoutJq(root) : BASE_ENV.PATH || '';
+  const server = spawn(process.execPath, ['src/index.js'], {
+    env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});
@@ -133,7 +149,7 @@ test('the exact bodies the hook sends are accepted: three acquires are allowed a
   assert.deepEqual(await step({ event: 'unguarded', key: 'toolu_9' }), { alive: 3, total: 3, limit: 3, unguardedAllows: 1 });
 });
 
-test('a stored maxLiveSubagents reaches the runner decision after a restart: limit 1, the second acquire is denied', async (t) => {
+test('a stored maxLiveSubagents reaches the runner decision at boot: limit 1, the second acquire is denied', async (t) => {
   const env = await boot(t, { withClaude: true, amConfig: { resourceGuard: { maxLiveSubagents: 1 } } });
   const route = `/api/agents/${env.id}/spawn-guard?from=${env.id}`;
   const send = (key) => env.call(route, { body: { runId: env.runId, event: 'acquire', key, parentKey: null }, headers: env.marker });
@@ -147,6 +163,14 @@ test('a hook that could not be installed shows as hook-not-installed in the agen
   const env = await boot(t, { withClaude: true, blockConfigDir: true });
   const row = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
   assert.deepEqual(row.body.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' });
+  const r = await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { runId: env.runId, event: 'acquire', key: 'toolu_1' }, headers: env.marker });
+  assert.equal(r.body.decision, 'allow');
+});
+
+test('a pane launched while jq is missing from the server PATH shows hook-tools-missing with null figures, and the spawn is still allowed', async (t) => {
+  const env = await boot(t, { withClaude: true, noJq: true });
+  const row = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.deepEqual(row.body.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-tools-missing' });
   const r = await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { runId: env.runId, event: 'acquire', key: 'toolu_1' }, headers: env.marker });
   assert.equal(r.body.decision, 'allow');
 });

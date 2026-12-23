@@ -1,5 +1,6 @@
 import { ApiError, invalid } from './api-errors.js';
 import { validateSchedule } from './crons.js';
+import { UNKNOWN_PARENT } from './spawn-guard-sync.js';
 
 const object = (value, field) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid(field, 'must be an object');
@@ -147,7 +148,7 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
       // the subagent's sidecar). It is validated so the hook's body stays accepted, and the reserved id stays out.
       if (b.parentKey !== undefined && b.parentKey !== null) {
         text(b.parentKey, 'parentKey', { max: 200 });
-        if (b.parentKey === 'unknown') throw invalid('parentKey', 'is reserved');
+        if (b.parentKey === UNKNOWN_PARENT) throw invalid('parentKey', 'is reserved');
       }
     } else if (route === '/api/secrets') {
       optional(b, 'notes', object);
