@@ -204,3 +204,39 @@ test('the real readSidecar returns the ids of a whole sidecar and null for a mis
     assert.equal(await none.readSidecar(s, 'whole'), null);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('an empty agent_id on SubagentStart or SubagentStop posts nothing and writes one stderr line (review S5)', async (t) => {
+  const am = await fixture(t);
+  for (const event of ['SubagentStart', 'SubagentStop']) {
+    const r = await runHook({ hook_event_name: event, agent_type: 'x' }, am);
+    assert.equal(r.code, 0);
+    assert.equal(r.stdout, '');
+    assert.equal(r.stderr.trim().split('\n').length, 1, r.stderr);
+    assert.match(r.stderr, /agent_id/);
+  }
+  assert.equal(am.seen.length, 0);
+});
+
+test('a jq that cannot build the body writes one stderr line and allows (review S5)', async (t) => {
+  const am = await fixture(t);
+  const shim = fs.mkdtempSync(path.join(os.tmpdir(), 'jq-shim-'));
+  t.after(() => fs.rmSync(shim, { recursive: true, force: true }));
+  const real = (await import('node:child_process')).execFileSync('sh', ['-c', 'command -v jq']).toString().trim();
+  fs.writeFileSync(path.join(shim, 'jq'), `#!/bin/sh\n[ "$1" = "-nc" ] && exit 5\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const r = await runHook(pre(), { ...am, env: { PATH: `${shim}:${process.env.PATH}` } });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(r.stderr.trim().split('\n').length, 1, r.stderr);
+  assert.match(r.stderr, /body/);
+  assert.equal(am.seen.length, 0);
+});
+
+test('a 200 answer with an unreadable body on an acquire allows with one stderr line and one unguarded report (review S5)', async (t) => {
+  const am = await fixture(t, () => [200, 'not an answer']);
+  const r = await runHook(pre(), am);
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(r.stderr.trim().split('\n').length, 1, r.stderr);
+  assert.deepEqual(am.seen.map((q) => q.body.event), ['acquire', 'unguarded']);
+  assert.equal(am.seen[1].body.key, 'toolu_01A');
+});

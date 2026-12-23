@@ -148,14 +148,15 @@ process or its direct child. The last two keep a nested `claude` started by a
 tool from taking slots. `AM_HOST` defaults to `127.0.0.1`. The script writes
 one stderr line, and still exits 0, when `jq` or `curl` is missing, when
 `/proc/$CLAUDE_PID/stat` cannot be read, and when a `PreToolUse` for `Agent` has
-no `tool_use_id`.
+no `tool_use_id`. It also writes one line when a subagent start or stop has
+no `agent_id`, and when `jq` cannot build the request body.
 
 **Fail open.** No answer within the timeout (3 s for an acquire, 2 s for other
 events) or a non-200 status on an acquire allows the spawn. The script writes
 one stderr line with the curl exit code and the HTTP status, and sends one
 `unguarded` event. AM counts it only if that event reaches AM; with AM down
 nothing is counted. A 200 answer with an unreadable body allows the spawn with
-one stderr line and no `unguarded` event.
+one stderr line and one `unguarded` event.
 
 **Limits.** A `Stop` reports the running subagents (`aliveKeys`), at most 64.
 With more, AM answers HTTP 400 and the reconcile is dropped.

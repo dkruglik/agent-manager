@@ -21,16 +21,20 @@ function fakeClaudeDir(root, home) {
   return bin;
 }
 
-async function boot(t, { withClaude = false } = {}) {
+async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-sg-http-'));
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
   fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
   fs.mkdirSync(home, { recursive: true });
+  if (amConfig) fs.writeFileSync(path.join(dataDir, 'am-config.json'), JSON.stringify(amConfig));
+  // A config directory under a regular file cannot be created: the hook install fails.
+  if (blockConfigDir) fs.writeFileSync(path.join(root, 'blocker'), 'x');
+  const claudeConfigDir = blockConfigDir ? path.join(root, 'blocker', '.claude') : path.join(home, '.claude');
   const port = await freePort();
   const bin = withClaude ? fakeClaudeDir(root, home) : null;
   const server = spawn('node', ['src/index.js'], {
-    env: { ...BASE_ENV, ...(bin ? { PATH: `${bin}:${BASE_ENV.PATH || ''}` } : {}), PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent' },
+    env: { ...BASE_ENV, ...(bin ? { PATH: `${bin}:${BASE_ENV.PATH || ''}` } : {}), PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});
@@ -112,16 +116,37 @@ test('the exact bodies the hook sends are accepted: three acquires are allowed a
   assert.equal(fourth.status, 200, JSON.stringify(fourth.body));
   assert.deepEqual([fourth.body.decision, fourth.body.counted, fourth.body.alive, fourth.body.limit], ['deny', false, 3, 3]);
   assert.match(fourth.body.reason, /3 subagents are alive/);
-  for (const body of [
-    { event: 'acquire', key: 'toolu_5', parentKey: 'a1b2' },
-    { event: 'settled', key: 'toolu_1' },
-    { event: 'start', key: 'a1' },
-    { event: 'stop', key: 'a1' },
-    { event: 'reconcile', aliveKeys: [] },
-    { event: 'reconcile', aliveKeys: ['a1', 'a2'] },
-    { event: 'unguarded', key: 'toolu_9' },
-  ]) {
+  const seenBy = async () => (await env.call(`/api/agents/${env.id}`, { method: 'GET' })).body.resources.subagents;
+  const step = async (body) => {
     const r = await send(body);
     assert.equal(r.status, 200, `${body.event}: ${JSON.stringify(r.body)}`);
-  }
+    return seenBy();
+  };
+  assert.deepEqual(await seenBy(), { alive: 3, total: 0, limit: 3, unguardedAllows: 0 });
+  assert.deepEqual(await step({ event: 'settled', key: 'toolu_1' }), { alive: 2, total: 0, limit: 3, unguardedAllows: 0 });
+  assert.deepEqual(await step({ event: 'acquire', key: 'toolu_5', parentKey: 'a1b2' }), { alive: 3, total: 0, limit: 3, unguardedAllows: 0 });
+  assert.deepEqual(await step({ event: 'settled', key: 'toolu_5' }), { alive: 2, total: 0, limit: 3, unguardedAllows: 0 });
+  assert.deepEqual(await step({ event: 'start', key: 'a1' }), { alive: 2, total: 1, limit: 3, unguardedAllows: 0 });
+  assert.deepEqual(await step({ event: 'stop', key: 'a1' }), { alive: 1, total: 1, limit: 3, unguardedAllows: 0 });
+  assert.deepEqual(await step({ event: 'reconcile', aliveKeys: [] }), { alive: 1, total: 1, limit: 3, unguardedAllows: 0 });
+  assert.deepEqual(await step({ event: 'reconcile', aliveKeys: ['a2', 'a3'] }), { alive: 3, total: 3, limit: 3, unguardedAllows: 0 });
+  assert.deepEqual(await step({ event: 'unguarded', key: 'toolu_9' }), { alive: 3, total: 3, limit: 3, unguardedAllows: 1 });
+});
+
+test('a stored maxLiveSubagents reaches the runner decision after a restart: limit 1, the second acquire is denied', async (t) => {
+  const env = await boot(t, { withClaude: true, amConfig: { resourceGuard: { maxLiveSubagents: 1 } } });
+  const route = `/api/agents/${env.id}/spawn-guard?from=${env.id}`;
+  const send = (key) => env.call(route, { body: { runId: env.runId, event: 'acquire', key, parentKey: null }, headers: env.marker });
+  const first = await send('toolu_1');
+  assert.deepEqual([first.body.decision, first.body.limit], ['allow', 1], JSON.stringify(first.body));
+  const second = await send('toolu_2');
+  assert.deepEqual([second.body.decision, second.body.limit], ['deny', 1], JSON.stringify(second.body));
+});
+
+test('a hook that could not be installed shows as hook-not-installed in the agent DTO, and the spawn is still allowed', async (t) => {
+  const env = await boot(t, { withClaude: true, blockConfigDir: true });
+  const row = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.deepEqual(row.body.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' });
+  const r = await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { runId: env.runId, event: 'acquire', key: 'toolu_1' }, headers: env.marker });
+  assert.equal(r.body.decision, 'allow');
 });

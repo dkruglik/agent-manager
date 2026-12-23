@@ -416,6 +416,19 @@ console.log('\nspawn-guard hook entries (it-6)');
   check('the PreToolUse array holds both', after.PreToolUse.length, 2);
 }
 
+console.log('\na config directory that does not exist yet gets a settings file with the hook entries');
+{
+  const fresh = path.join(TMP, 'fresh', 'nested', 'claude');
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = fresh;
+  try {
+    check('install on a missing directory returns true', runner.installClaudeRepinHook('/x/am-repin-hook.sh', '/x/am-input-required-hook.sh', '/x/am-claude-approval-hook.sh', '/x/am-spawn-guard-hook.sh'), true);
+    const h = JSON.parse(fs.readFileSync(path.join(fresh, 'settings.json'), 'utf8')).hooks;
+    check('the settings file holds the repin entry', h.SessionStart.length, 1);
+    check('the settings file holds the spawn-guard entries', h.SubagentStop.length, 1);
+  } finally { process.env.CLAUDE_CONFIG_DIR = saved; }
+}
+
 console.log('\ninstaller refuses to clobber a corrupt settings file');
 fs.writeFileSync(settings, '{ not json');
 check('corrupt file left alone', runner.installClaudeRepinHook('/x.sh'), false);

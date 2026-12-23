@@ -8,8 +8,9 @@
 //
 // Ports: settings(session) effective values; clock(); isOverTotal();
 // readSidecar(session, agentId) -> { toolUseId, parentAgentId } | null;
-// readLastWrote(session, agentId) -> ms | null; log(line).
-import { KEY_STATE, applyReconcile, applySweep, reconcileMissing, remember, staleKeys } from './spawn-guard-sync.js';
+// readLastWrote(session, agentId) -> ms | null; log(line). Both reads take the folder from the optional
+// subagentDir(session) -> path | null as a third argument, so a round resolves it once.
+import { KEY_STATE, MAX_LIVE, UNKNOWN_PARENT, applyReconcile, applySweep, reconcileMissing, remember, staleKeys } from './spawn-guard-sync.js';
 
 export const PENDING_SLOT_MS = 60_000;
 export const SWEEP_PERIOD_MS = 60_000;
@@ -18,13 +19,11 @@ export const denyText = (alive) => `${alive} subagents are alive; wait for one t
 
 const fresh = () => ({
   pending: new Map(), live: new Map(), total: 0, unguardedAllows: 0,
-  known: new Map(), lastSweepAt: null, // known: subagent id -> KEY_STATE, capped (spawn-guard-sync.js)
+  known: new Map(), lastSweepAt: null, fullLogged: false, // known: subagent id -> KEY_STATE, capped (spawn-guard-sync.js)
 });
 const isKey = (v) => typeof v === 'string' && v.length > 0;
-// "Parent not known". The hook's validator refuses the same string as a real parent id.
-const UNKNOWN_PARENT = 'unknown';
 
-export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, readLastWrote, log = (line) => console.warn(line) }) {
+export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, readLastWrote, subagentDir, log = (line) => console.warn(line) }) {
   const states = new Map();
   const stateOf = (session) => {
     let st = states.get(session.id);
@@ -38,14 +37,28 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
   };
   const aliveOf = (st) => { prune(st); return st.pending.size + st.live.size; };
   // A port that throws reads as "unknown" (null) and is logged with its session and key.
-  const guarded = (what, fn) => async (session, key) => {
-    try { return await fn(session, key); } catch (e) { log(`[spawn-guard] ${what} of ${key} in ${session.id} failed: ${(e && e.message) || e}`); return null; }
+  const guarded = (what, fn) => async (session, key, dir) => {
+    try { return await fn(session, key, dir); } catch (e) { log(`[spawn-guard] ${what} of ${key} in ${session.id} failed: ${(e && e.message) || e}`); return null; }
   };
-  const sidecarOf = guarded('sidecar', async (session, key) => {
-    const sc = await readSidecar(session, key);
+  const sidecarOf = guarded('sidecar', async (session, key, dir) => {
+    const sc = await readSidecar(session, key, dir);
     return sc && typeof sc === 'object' ? sc : null;
   });
   const lastWroteOf = guarded('transcript time', readLastWrote);
+  // The sidecar folder once per round: undefined when there is no port (each read finds it itself).
+  const dirOf = async (session) => {
+    try { return subagentDir ? await subagentDir(session) : undefined; } catch (e) {
+      log(`[spawn-guard] subagent folder of ${session.id} failed: ${(e && e.message) || e}`);
+      return null;
+    }
+  };
+  // False, with one log line per session, once the session's live slots reach MAX_LIVE.
+  const hasRoom = (session, st) => {
+    if (st.live.size < MAX_LIVE) return true;
+    if (!st.fullLogged) log(`[spawn-guard] ${session.id} holds ${MAX_LIVE} live subagent slots: no more are recorded`);
+    st.fullLogged = true;
+    return false;
+  };
   // Parent of a live slot made from a sidecar: its parentAgentId, null for the
   // main agent, or UNKNOWN_PARENT when the sidecar could not be read.
   const parentFrom = (sc) => (!sc ? UNKNOWN_PARENT : isKey(sc.parentAgentId) ? sc.parentAgentId : null);
@@ -74,6 +87,7 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     const state = st.known.get(key);
     const slot = () => ({ startedAt: now, lastSeenAt: now, parentKey: parentFrom(sc) });
     if (state === KEY_STATE.ENDED) return; // a repeated start of a subagent that already ended
+    if (state !== KEY_STATE.EARLY_STOP && !hasRoom(session, st)) return;
     if (state === KEY_STATE.EARLY_STOP) { // its stop came first: only its pending slot goes
       bindPending(st, sc);
       remember(st, key, KEY_STATE.ENDED); st.total += 1;
@@ -111,7 +125,7 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     const live = st.live.get(key);
     if (live) { live.lastSeenAt = now; return; }
     const state = st.known.get(key);
-    if (state && state !== KEY_STATE.LIVE) return;
+    if ((state && state !== KEY_STATE.LIVE) || !hasRoom(session, st)) return;
     st.live.set(key, { startedAt: now, lastSeenAt: now, parentKey: UNKNOWN_PARENT });
     if (!state) st.total += 1;
     remember(st, key, KEY_STATE.LIVE);
@@ -128,8 +142,9 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
   async function reconcile(session, { aliveKeys }) {
     const st = stateOf(session);
     const missing = reconcileMissing(st, aliveKeys);
-    const sidecars = new Map(await Promise.all(missing.map(async (key) => [key, await sidecarOf(session, key)])));
-    applyReconcile(st, aliveKeys, (key) => parentFrom(sidecars.get(key)), clock());
+    const dir = missing.length ? await dirOf(session) : undefined;
+    const sidecars = new Map(await Promise.all(missing.map(async (key) => [key, await sidecarOf(session, key, dir)])));
+    applyReconcile(st, aliveKeys, (key) => parentFrom(sidecars.get(key)), clock(), () => hasRoom(session, st));
     prune(st);
   }
 
@@ -145,7 +160,8 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     const keys = staleKeys(st, now, staleMs);
     const transcripts = session.cli === 'claude';
     const wrote = new Map();
-    if (transcripts) await Promise.all(keys.map(async (key) => wrote.set(key, await lastWroteOf(session, key))));
+    const dir = transcripts && keys.length ? await dirOf(session) : undefined;
+    if (transcripts) await Promise.all(keys.map(async (key) => wrote.set(key, await lastWroteOf(session, key, dir))));
     applySweep(st, keys, wrote, clock(), staleMs, transcripts);
   }
 

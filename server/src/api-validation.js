@@ -143,6 +143,8 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
         if (b.aliveKeys.length > 64) throw invalid('aliveKeys', 'at most 64 ids');
         b.aliveKeys.forEach((k) => text(k, 'aliveKeys', { max: 200 }));
       } else text(b.key, 'key', { max: 200 });
+      // The hook sends `parentKey` with an acquire; the guard does not read it (the parent comes from
+      // the subagent's sidecar). It is validated so the hook's body stays accepted, and the reserved id stays out.
       if (b.parentKey !== undefined && b.parentKey !== null) {
         text(b.parentKey, 'parentKey', { max: 200 });
         if (b.parentKey === 'unknown') throw invalid('parentKey', 'is reserved');

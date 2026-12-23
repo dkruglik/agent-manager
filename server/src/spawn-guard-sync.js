@@ -4,6 +4,9 @@
 
 const YOUNG_SLOT_MS = 10_000;
 const MAX_KNOWN = 1024;
+export const MAX_LIVE = 256; // live slots per session: a pane can post any key
+// Parent not known. The hook's validator refuses the same string as a real parent id.
+export const UNKNOWN_PARENT = 'unknown';
 
 // What a session remembers about a subagent id (st.known).
 //   LIVE       it has run; its slot may or may not be held now (a reconcile or the sweep drops slots)
@@ -12,11 +15,21 @@ const MAX_KNOWN = 1024;
 //   ENDED      EARLY_STOP after that first start: nothing more is recorded for it
 export const KEY_STATE = Object.freeze({ LIVE: 'live', STOPPED: 'stopped', EARLY_STOP: 'early-stop', ENDED: 'ended' });
 
-/** Sets a key's state; the map keeps the newest MAX_KNOWN keys (a pane can post any key). */
+/**
+ * Sets a key's state. Past MAX_KNOWN keys one goes: never one with a live slot,
+ * an EARLY_STOP entry first, else the oldest of the rest.
+ */
 export function remember(st, key, state) {
   st.known.delete(key);
   st.known.set(key, state);
-  if (st.known.size > MAX_KNOWN) st.known.delete(st.known.keys().next().value);
+  if (st.known.size <= MAX_KNOWN) return;
+  let oldest;
+  for (const [k, v] of st.known) {
+    if (k === key || st.live.has(k)) continue;
+    if (v === KEY_STATE.EARLY_STOP) { oldest = k; break; }
+    if (oldest === undefined) oldest = k;
+  }
+  if (oldest !== undefined) st.known.delete(oldest);
 }
 
 const held = (st, key) => st.live.has(key) || (st.known.has(key) && st.known.get(key) !== KEY_STATE.LIVE);
@@ -24,7 +37,7 @@ const held = (st, key) => st.live.has(key) || (st.known.has(key) && st.known.get
 // A live slot survives a reconcile when it is listed, descends from a listed
 // slot, is younger than 10 s, or has an unknown parent (the sweep bounds those).
 function kept(st, key, slot, listed, now) {
-  if (listed.has(key) || slot.parentKey === 'unknown' || now - slot.startedAt < YOUNG_SLOT_MS) return true;
+  if (listed.has(key) || slot.parentKey === UNKNOWN_PARENT || now - slot.startedAt < YOUNG_SLOT_MS) return true;
   const seen = new Set([key]);
   for (let up = slot.parentKey; typeof up === 'string' && !seen.has(up); up = st.live.get(up)?.parentKey) {
     if (listed.has(up)) return true;
@@ -36,10 +49,11 @@ function kept(st, key, slot, listed, now) {
 /** Ids a reconcile may have to add: listed, not held, not stopped or ended. */
 export const reconcileMissing = (st, aliveKeys) => aliveKeys.filter((k) => !held(st, k));
 
-export function applyReconcile(st, aliveKeys, parentOf, now) {
+export function applyReconcile(st, aliveKeys, parentOf, now, onFull = () => {}) {
   const listed = new Set(aliveKeys);
   for (const [key, slot] of [...st.live]) if (!kept(st, key, slot, listed, now)) st.live.delete(key);
   for (const key of reconcileMissing(st, aliveKeys)) {
+    if (st.live.size >= MAX_LIVE) { onFull(); break; }
     st.live.set(key, { startedAt: now, lastSeenAt: now, parentKey: parentOf(key) });
     if (!st.known.has(key)) st.total += 1;
     remember(st, key, KEY_STATE.LIVE);

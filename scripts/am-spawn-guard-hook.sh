@@ -4,13 +4,14 @@
 # when the session is at its limit. SubagentStart/SubagentStop, PostToolUse and
 # PostToolUseFailure(Agent) and Stop only report, so AM can count live subagents.
 #
-# Fail open: no answer within the timeout, a non-200 status or an unparseable
-# body allows the spawn (stdout stays empty, exit 0), one line goes to stderr,
-# and a PreToolUse failure tries one `unguarded` post (1 s) so AM can count it.
-# `unguardedAllows` therefore rises only when that follow-up report reaches AM:
-# with AM down, or an answer whose body is unreadable, nothing is counted.
-# The same holds when the hook switches itself off (no jq or curl, no tool_use_id,
-# no readable /proc entry): one stderr line, exit 0, allow, nothing counted.
+# Fail open: no answer within the timeout, a non-200 status, or a 200 answer
+# with an unreadable body allows the spawn (stdout stays empty, exit 0), one line
+# goes to stderr, and a PreToolUse failure tries one `unguarded` post (1 s) so AM
+# can count it. `unguardedAllows` therefore rises only when that follow-up report
+# reaches AM: with AM down, nothing is counted.
+# When the hook switches itself off (no jq or curl, no tool_use_id, no readable
+# /proc entry, a jq that cannot build the body, an empty agent_id on
+# SubagentStart or SubagentStop): one stderr line, exit 0, allow, nothing counted.
 # Rules: docs/plans/subagent_memory_guard.plan.md.
 
 warn() { echo "am-spawn-guard-hook: $*" >&2; }
@@ -69,6 +70,7 @@ case "$event:$tool" in
   PostToolUse:Agent | PostToolUseFailure:Agent) key=$(field '.tool_use_id // empty')
     body=$(msg settled "$key") ;;
   SubagentStart:* | SubagentStop:*) key=$(field '.agent_id // empty')
+    [ -n "$key" ] || { warn "$event has no agent_id; it is not counted"; exit 0; }
     kind=start; [ "$event" = SubagentStop ] && kind=stop
     body=$(msg "$kind" "$key") ;;
   Stop:*)
@@ -78,12 +80,12 @@ case "$event:$tool" in
       '{event:"reconcile",runId:$runId,aliveKeys:[.background_tasks[] | select(.type == "subagent" and .status == "running") | .id | strings]}') ;;
   *) exit 0 ;;
 esac
-[ -n "$body" ] || exit 0
+[ -n "$body" ] || { warn "cannot build the $event body (jq failed); the call is allowed"; exit 0; }
 [ "$event" = Stop ] || [ -n "$key" ] || exit 0
 
 timeout=2; [ "$event" = PreToolUse ] && timeout=3
 if ! answer=$(post "$timeout" "$body"); then
-  warn "AM did not answer ($event: $answer); the call is allowed"
+  warn "AM gave no usable answer ($event: $answer); the call is allowed"
   [ "$event" = PreToolUse ] && post 1 "$(msg unguarded "$key")" >/dev/null 2>&1
   exit 0
 fi
@@ -91,8 +93,10 @@ fi
 [ "$event" = PreToolUse ] || exit 0
 reason=$(printf '%s' "$answer" | jq -r 'if .decision == "deny" then (.reason // "denied") else empty end' 2>/dev/null)
 if [ -z "$reason" ]; then
-  printf '%s' "$answer" | jq -e '.decision == "allow"' >/dev/null 2>&1 \
-    || echo "am-spawn-guard-hook: unreadable answer; the call is allowed" >&2
+  if ! printf '%s' "$answer" | jq -e '.decision == "allow"' >/dev/null 2>&1; then
+    warn "unreadable answer; the call is allowed"
+    post 1 "$(msg unguarded "$key")" >/dev/null 2>&1
+  fi
   exit 0
 fi
 jq -nc --arg reason "$reason" \

@@ -258,6 +258,7 @@ export const spawnGuard = createSpawnGuard({
   isOverTotal: () => paneMemory.total().state === TOTAL_STATE.OVER,
   readSidecar: subagentPorts.readSidecar,
   readLastWrote: subagentPorts.readLastWrote,
+  subagentDir: subagentPorts.subagentDir,
 });
 export const paneMemoryRead = (id) => paneMemory.read(id);
 export const paneMemoryTotal = () => paneMemory.total();
@@ -312,13 +313,13 @@ export function launchedThisBoot(id) {
   return launched.has(id);
 }
 
-/** This pane's launch identity (AM_RUN_ID), or null when nothing is running. */
 /** Whether this pane launched with the spawn-guard hook installed: null when nothing is running. */
 export function spawnGuardInstalled(id) {
   const host = hosts.get(id);
   return host && !stopping.has(id) ? host.spawnGuardHook : null;
 }
 
+/** This pane's launch identity (AM_RUN_ID), or null when nothing is running. */
 export function runIdOf(id) {
   const host = hosts.get(id);
   return host && !stopping.has(id) ? host.runId : null;
@@ -1589,8 +1590,8 @@ const SPAWN_GUARD_HOOK = 'am-spawn-guard-hook.sh';
 // Subagent guard events as [event, matcher, timeout in seconds]. PreToolUse, PostToolUse and
 // PostToolUseFailure are limited to the Agent tool by matcher; the script decides the rest per event.
 // The PreToolUse timeout covers the script's worst case: 3 s for the acquire post, 1 s for the
-// `unguarded` post, and under 1 s for the jq and curl process starts, so 6 s. The others spend at
-// most 2 s on one post.
+// `unguarded` post, and under 1 s for the jq and curl process starts: under 5 s in all, so the
+// registered 6 s is never the limit. The others spend at most 2 s on one post.
 const SPAWN_GUARD_EVENTS = [
   ['PreToolUse', 'Agent', 6], ['PostToolUse', 'Agent', 3], ['PostToolUseFailure', 'Agent', 3],
   ['SubagentStart', null, 3], ['SubagentStop', null, 3], ['Stop', null, 3],
@@ -1618,17 +1619,22 @@ export function installClaudeRepinHook(...args) {
   return spawnGuardHookInstalled;
 }
 
-// The spawn-guard script needs jq and curl; without them it allows every spawn. Logged once.
-let toolsChecked = false;
-function warnIfToolsMissing() {
-  if (toolsChecked) return;
-  toolsChecked = true;
-  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  for (const tool of ['jq', 'curl']) {
-    if (!dirs.some((d) => { try { fs.accessSync(path.join(d, tool), fs.constants.X_OK); return true; } catch { return false; } })) {
-      console.warn(`[claude] ${tool} not found on PATH: the spawn-guard hook cannot limit subagents without it`);
-    }
+// The spawn-guard script needs jq and curl; without them it allows every spawn. A pane
+// launched while one is missing counts as "hook not installed" (the same flag a failed
+// install sets). The PATH lookup is cached for 60 s, and a changed result is logged once.
+const TOOLS_CACHE_MS = 60_000;
+const onPath = (tool) => String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  .some((d) => { try { fs.accessSync(path.join(d, tool), fs.constants.X_OK); return true; } catch { return false; } });
+const toolsCache = { at: -Infinity, ok: true, logged: '' };
+export function warnIfToolsMissing({ lookup = onPath, now = Date.now, warn = console.warn } = {}) {
+  if (now() - toolsCache.at < TOOLS_CACHE_MS) return toolsCache.ok;
+  const missing = ['jq', 'curl'].filter((tool) => !lookup(tool));
+  Object.assign(toolsCache, { at: now(), ok: missing.length === 0 });
+  if (missing.join() !== toolsCache.logged) {
+    for (const tool of missing) warn(`[claude] ${tool} not found on PATH: the spawn-guard hook cannot limit subagents without it`);
+    toolsCache.logged = missing.join();
   }
+  return toolsCache.ok;
 }
 
 // True when the last install found or wrote the hook entries (the spawn-guard ones included).
@@ -1694,6 +1700,7 @@ function installClaudeHooks(
     appendHook(event, { ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: spawnGuardCmd, timeout }] });
   }
   try {
+    fs.mkdirSync(dir, { recursive: true }); // a fresh host has no config directory yet
     const tmp = `${file}.am-tmp`;
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n');
     fs.renameSync(tmp, file);
@@ -2638,7 +2645,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
-    spawnGuardHook: spawnGuardHookInstalled, // were the guard hook entries in place when this pane launched
+    spawnGuardHook: spawnGuardHookInstalled && warnIfToolsMissing(), // entries in place and jq, curl found when this pane launched
     pty: term,
     vt,
     cols,

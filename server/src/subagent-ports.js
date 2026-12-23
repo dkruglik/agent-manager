@@ -13,14 +13,15 @@ const AGENT_ID = /^[A-Za-z0-9_-]+$/;
 const missing = (e) => e && (e.code === 'ENOENT' || e instanceof SyntaxError);
 
 export function createSubagentPorts({ locate = traceLocation } = {}) {
-  async function dirOf(session) {
+  /** The folder of a session's subagent files, or null. A caller reading many ids resolves it once. */
+  async function subagentDir(session) {
     const loc = await locate(session);
     if (!loc?.path) return null;
     return path.join(String(loc.path).replace(/\.jsonl$/, ''), 'subagents');
   }
-  async function readSidecar(session, agentId) {
+  async function readSidecar(session, agentId, folder) {
     if (!AGENT_ID.test(agentId || '')) return null;
-    const dir = await dirOf(session);
+    const dir = folder === undefined ? await subagentDir(session) : folder;
     if (!dir) return null;
     try {
       const meta = JSON.parse(await fsp.readFile(path.join(dir, `agent-${agentId}.meta.json`), 'utf8'));
@@ -29,11 +30,11 @@ export function createSubagentPorts({ locate = traceLocation } = {}) {
       return { toolUseId: id(meta.toolUseId), parentAgentId: id(meta.parentAgentId) };
     } catch (e) { if (missing(e)) return null; throw e; }
   }
-  async function readLastWrote(session, agentId) {
+  async function readLastWrote(session, agentId, folder) {
     if (!AGENT_ID.test(agentId || '')) return null;
-    const dir = await dirOf(session);
+    const dir = folder === undefined ? await subagentDir(session) : folder;
     if (!dir) return null;
     try { return Math.round((await fsp.stat(path.join(dir, `agent-${agentId}.jsonl`))).mtimeMs); } catch (e) { if (missing(e)) return null; throw e; }
   }
-  return { readSidecar, readLastWrote };
+  return { readSidecar, readLastWrote, subagentDir };
 }
