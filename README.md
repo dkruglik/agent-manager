@@ -148,7 +148,7 @@ memory a pane uses. It is on by default.
 
 ### Settings
 
-Set them under **Settings → Resource guard**, or as `resourceGuard` in
+Set them under **Settings → General → Resource guard**, or as `resourceGuard` in
 `am-config.json`.
 
 | Setting | Default | Valid values |
@@ -163,8 +163,9 @@ Set them under **Settings → Resource guard**, or as `resourceGuard` in
 
 `PUT /api/config` answers HTTP 400 for an invalid value. A request without the
 `resourceGuard` key keeps the stored value. With `enabled: false` AM sends no
-signal, stops no pane and denies no spawn. It still measures and counts, and
-the API fields stay.
+signal, stops no pane and denies no spawn. It still measures, counts and
+notifies, and the API fields stay. A pane stop already under way is completed.
+A change applies to running panes at the next sample.
 
 ### Memory limits
 
@@ -182,10 +183,13 @@ number is a guard value, not exact accounting.
   one agent pane: the heaviest one that is at or above its own soft limit. That
   pane goes through both stages, so it can be stopped while under its own hard
   limit. An agent pane under its soft limit is never stopped for the total.
+  While over the total, new spawns are refused.
 
-Shell panes count toward the total and are marked and notified. AM never
-signals or stops anything in a shell pane. Remote agents have no local process
-and are not guarded.
+Memory limits are enforced only for Claude, Codex, Cursor and Vibe, the CLIs
+with process names. Antigravity, opencode, pi, Hermes, OpenClaw, fx and shell
+panes are sampled, marked, notified and counted in the total. AM never
+signals or stops anything in them. Remote agents have no local process and
+are not guarded.
 
 ### Subagent limit
 
@@ -196,6 +200,9 @@ included. When the limit is reached, the next spawn is denied with:
 <n> subagents are alive; wait for one to finish, then retry.
 ```
 
+Only Claude's subagents are counted and denied. Vibe, Codex, Cursor and the
+other CLIs report the subagent values as not counted.
+
 While the total memory limit is reached, a spawn is denied with:
 
 ```
@@ -203,8 +210,9 @@ Host memory is over its limit; wait, then retry.
 ```
 
 The hook fails open. If AM does not answer within 3 seconds, or answers with
-an error, the spawn is allowed and AM counts it as unguarded
-(`unguardedAllows` below). AM keeps the count in memory. A server restart ends
+an error, the spawn is allowed. The hook then tries to report it, and
+`unguardedAllows` (below) rises only when that report reaches AM. With AM
+down nothing is counted. AM keeps the count in memory. A server restart ends
 every local pane, so the count starts at 0 again. A slot with no end event is
 dropped after `staleSlotSecs`.
 
@@ -239,7 +247,10 @@ curl -X PUT "http://127.0.0.1:$AM_PORT/api/agents/$ID/resource-guard?from=$ID" \
 has no local process or has not been sampled yet. `alive` is `null` for CLIs
 whose subagents AM does not count. `GET /api/agents` also returns a top-level
 `resourceGuard` with `totalRssBytes`, `totalBytes` and `state` (`ok` or
-`over-total`). The pane header and the Settings group show the same values.
+`over-total`). The Settings group shows the editable settings. The pane header
+shows that pane's values. The total across panes is in `GET /api/agents` only.
+`memory.stale` is `true` when the last memory sample of the pane failed, so
+the figures are old; the header then shows "not updated".
 
 ### What each CLI gets
 
@@ -247,8 +258,9 @@ whose subagents AM does not count. `GET /api/agents` also returns a top-level
 | --- | --- | --- |
 | Claude | yes | counted and limited, through a hook |
 | Vibe | yes | not yet: the hook is not built, so its subagents are not counted or limited |
-| Codex | yes | not yet: the native cap is not applied; only the total is shown |
+| Codex | yes | not yet: the native cap is not applied; the started total is shown |
 | Cursor | yes | no, by design |
+| Antigravity, opencode, pi, Hermes, OpenClaw, fx | sampled, marked, notified; never stopped | no |
 | Shell | sampled, marked, notified; never stopped | no |
 
 ### Known limits

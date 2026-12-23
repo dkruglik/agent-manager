@@ -20,7 +20,7 @@ create a cgroup per pane.
    stops the pane if that is not enough. A per-pane cgroup is the extension
    point if the container ever allows it.
 2. **Hooks fail open.** When AM cannot be reached, the hook allows the spawn
-   and reports it as unguarded. A broken guard must not stop agents from
+   and tries to report it as unguarded. A broken guard must not stop agents from
    working.
 3. **AM is the single counter, kept in memory.** Hooks report events and AM
    decides. A server restart ends every local pane, so the count restarts at 0
@@ -28,14 +28,16 @@ create a cgroup per pane.
    timeout.
 4. **Protection by process name.** The agent CLI and its ancestors are never
    signalled. They are found by the process names of the CLI catalog entry.
-   Shell panes are never signalled or stopped.
+   Only Claude, Codex, Cursor and Vibe have process names. Other agent CLIs
+   and shell panes are sampled and marked, never signalled or stopped.
 
 ## Consequences
 
 - A process can pass a limit between two samples.
 - `VmRSS` counts shared pages once per process, so the sum can be too high.
-- An unreachable AM lets a spawn through; the `unguardedAllows` count shows it.
+- An unreachable AM lets a spawn through. `unguardedAllows` rises only when
+  the hook's follow-up report reaches AM; with AM down nothing is counted.
 - A CLI that changes its process name can lose its protection.
-- A restart loses the count; panes are restarted at the same time.
+- A restart loses the count; panes end at the same time.
 - Not built yet: the Vibe hook and the Codex native cap. Vibe and Codex panes
   have memory limits only. Cursor has memory limits only, by design.

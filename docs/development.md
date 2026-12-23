@@ -148,8 +148,9 @@ tool from taking slots. `AM_HOST` defaults to `127.0.0.1`.
 
 **Fail open.** No answer within the timeout (3 s for an acquire, 2 s for other
 events), a non-200 status or an unreadable body allows the spawn. The script
-writes one line to stderr and, for an acquire, sends one `unguarded` event so
-AM counts it.
+writes one line to stderr and, for an acquire, tries to send one `unguarded`
+event. AM counts it only if that event reaches AM; with AM down nothing is
+counted.
 
 **Test.**
 
