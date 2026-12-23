@@ -164,22 +164,27 @@ Set them under **Settings → General → Resource guard**, or as `resourceGuard
 `PUT /api/config` answers HTTP 400 for an invalid value, for a `resourceGuard`
 key it does not know and for `null`. A request without the `resourceGuard` key
 keeps the stored value. A partial `resourceGuard` body is completed from the
-stored values and then checked. With `enabled: false` AM sends no
+stored values and then checked. When the stored values are not valid, it is
+completed from the last good values, or from the defaults with the guard on. With `enabled: false` AM sends no
 signal, stops no pane and denies no spawn. It still measures, counts and
 notifies, and the API fields stay. A pane stop already under way is completed.
 A change saved through Settings or `PUT /api/config` applies to running panes
 at the next sample. A hand edit of `am-config.json` applies when Agent Manager
 next reads the file: at start, when Settings is opened, when another setting
-is saved, or by the retry every 30 seconds while the file was unreadable.
+is saved, or by the retry every 30 seconds while the file is unreadable or its
+stored `resourceGuard` is not valid.
 
-**Measure-only state.** If the settings file cannot be read at start, or its
-stored `resourceGuard` is not valid, the guard only measures: no cut-back, no
-stop and no spawn limit. `GET /api/config` then returns the text in
-`resourceGuardProblem` (otherwise `null`), and the Settings group shows it with
-the sentence "The guard only measures until this is fixed." The state ends when
-a valid `resourceGuard` is saved or the file reads well again. Agent Manager
-retries the read every 30 seconds. A save of other settings does not write a
-guard that is switched off.
+**Settings problem.** If the settings file cannot be read, or its stored
+`resourceGuard` is not valid, `GET /api/config` and the `PUT /api/config`
+answer return the text in `resourceGuardProblem` (otherwise `null`) and
+`resourceGuardEnforcing`. At start the guard has no good settings and only
+measures: no cut-back, no stop and no spawn limit. On a running instance that
+had good settings, it keeps enforcing them. The Settings group shows the
+problem with "The guard only measures until this is fixed." or, when it
+enforces, "The guard keeps its last good settings until this is fixed." The
+state ends when valid settings are read or saved. Agent Manager retries the
+read every 30 seconds, in both cases. A request that leaves `resourceGuard`
+out does not store a guard that is switched off.
 
 ### Memory limits
 
@@ -192,9 +197,12 @@ number is a guard value, not exact accounting.
   pane that is not the agent CLI, with its children, and `SIGKILL` after 5
   seconds. If the pane is still over the limit afterwards, stage 2 stops the
   pane. AM tries the stop twice, then gives up on that pane with one
-  notification. It guards the pane again only after the pane has dropped below
-  the limit it crossed. While given up, the pane is not chosen for the total
-  limit.
+  notification per pane launch. If the stops were sent but the pane stayed, a
+  "stopped" notification can come before the "could not stop" one. A pane over
+  its own hard limit is guarded again once it is below that limit. A pane
+  chosen through the total limit is guarded again once it is below its own soft
+  limit, or once the total is no longer over and the pane is below its hard
+  limit. While given up, the pane is not chosen for the total limit.
 - **Failed samples.** A pane whose memory sample failed 3 times in a row leaves
   the total until it samples again, and is never the target for the total
   limit while its figures are stale.
@@ -236,7 +244,9 @@ every local pane, so the count starts at 0 again. A live slot not seen for
 `staleSlotSecs` is dropped, unless it is a Claude subagent whose transcript was
 written since (the slot is renewed) or whose transcript cannot be read (the
 slot is kept until twice `staleSlotSecs`). A session holds at most 256 live
-slots; at that cap every spawn is denied with the normal deny text.
+slots. With the guard enabled, every spawn at that cap is denied with the
+normal deny text. With the guard off spawns are allowed and nothing is
+recorded.
 
 ### Per-agent override
 
@@ -267,16 +277,19 @@ curl -X PUT "http://127.0.0.1:$AM_PORT/api/agents/$ID/resource-guard?from=$ID" \
 ```
 
 `state` is `ok`, `over-soft` or `over-hard`. `memory` is `null` when the pane
-has no local process or has not been sampled yet. `alive` is `null` for CLIs
+is not running or was never sampled. After a first sample that failed it is an
+object with `rssBytes`, `peakBytes`, `state` and `sampledAt` set to `null` and
+`stale: true`. `alive` is `null` for CLIs
 whose subagents AM does not count, and for a Claude pane whose hook is not
 active: `reason` is `hook-not-installed` (the install failed at start) or
 `hook-tools-missing` (`jq` or `curl` is not on the server's `PATH`). The header
 then reads "subagents not counted: the spawn hook is not installed" or
 "subagents not counted: jq or curl is missing". `GET /api/agents` also returns
 a top-level `resourceGuard` with `totalRssBytes`, `totalBytes`, `state` (`ok` or
-`over-total`) and `stale`. `stale` is `true` when a pane has left the sum or no
-pane has a fresh sample. The web shows no total, so it shows no mark for it. The Settings group shows the editable settings. The pane header
-shows that pane's values. The total across panes is in `GET /api/agents` only.
+`over-total`) and `stale`. `stale` is `true` as soon as any pane's last
+sample failed, or when panes run and none has a sample. The web shows no
+total, so it shows no mark for it. The Settings group shows the editable
+settings. The pane header shows that pane's values. The total across panes is in `GET /api/agents` only.
 `memory.stale` is always present. It is `true` when the last memory sample of
 the pane failed, so the figures are old; the header then shows "not updated".
 The Codex started total can be up to 60 seconds old.
@@ -308,6 +321,13 @@ The Codex started total can be up to 60 seconds old.
   a process can grow past a limit between two samples.
 - AM protects the agent CLI and its ancestors by process name. A CLI that
   changes its process name may lose that protection.
+- In the measure-only state, a save from the Settings page stores the guard
+  switched off, because the page sends the whole configuration. After fixing
+  the stored values, check "Guard enabled". A request that leaves
+  `resourceGuard` out does not do this.
+- On a host that hides `/proc` entries from the server's user, the memory of a
+  hidden process inside a pane (for example one started with `sudo`) is not
+  counted, and nothing marks the pane.
 - Vibe subagents and the Codex cap are not covered yet (see the table).
 
 See also [ADR 0001](docs/adr/0001-resource-guard.md) and the

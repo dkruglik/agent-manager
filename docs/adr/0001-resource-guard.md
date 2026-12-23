@@ -41,7 +41,9 @@ create a cgroup per pane.
 - A CLI that changes its process name can lose its protection.
 - A restart loses the count; panes end at the same time.
 - If the settings file cannot be read at start, or its stored guard is not valid,
-  the guard only measures until a valid guard is saved or the file reads well
-  again. It never completes a save from the placeholder values.
+  the guard only measures until valid settings are read or saved. A save from
+  the Settings page in that state stores the guard switched off, because the
+  page sends the whole configuration. This is a known open defect. A request
+  that leaves `resourceGuard` out does not do this.
 - Not built yet: the Vibe hook and the Codex native cap. Vibe and Codex panes
   have memory limits only. Cursor has memory limits only, by design.
