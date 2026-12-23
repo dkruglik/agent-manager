@@ -41,9 +41,10 @@ isProject: false
 # Subagent and memory guard per session
 
 Plan written with the `feature-plan` skill (`:create`) on 2026-12-22 and
-revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 5
+revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 6
 (`docs/plans/reviews/subagent_memory_guard.review.md`). The decisions in
-section 2 are accepted; the plan as a whole is a draft until a clean `:check`
+section 2 are accepted, except the three points marked there as the author's
+reading (see "Assumptions and open questions"); the plan as a whole is a draft until a clean `:check`
 and a human approval of that review.
 
 This repository is the Agent Manager itself: a plain Node.js ESM server in
@@ -195,6 +196,9 @@ Known limits, stated up front:
   open permission prompt) loses its pending slot. When it starts it is
   counted without a limit check, so `alive` can pass the limit by the number
   of spawns allowed during the wait. Unattended runs have no such prompt.
+- A Vibe child that ended a turn and gets another message from its parent
+  runs again without an acquire. It is counted, but not checked against the
+  limit, so a session can then run more children than its limit.
 - When a start cannot be matched to its own acquire (Claude without a
   readable sidecar; Vibe always, and Vibe has no settled event), the oldest
   pending slot is used. A pending slot that never starts can then leave one
@@ -308,12 +312,9 @@ one.
 4. A process that has a CLI name and whose parent is protected by rule 2, 3
    or 4 (`vibe-rs` and its `vibe-app-server`).
 5. Only when no process of the tree, the root included, has a CLI name and
-   `exactAgentPid` is unknown: every direct child of the root, and the
-   children of a direct child that is the node launcher the runner already
-   recognises (`runner.js:1396-1411`), so a resumed Codex with an unmatched
-   name keeps its native binary. This covers a
+   `exactAgentPid` is unknown: every direct child of the root. This covers a
    CLI that node starts under a thread name, and any shape not recorded
-   yet. It does not apply to a pane whose root is the CLI.
+   yet. It does not apply to a pane whose root has a CLI name.
 
 The result is the same in both launch shapes: the CLI, and bash above it
 when resumed, are protected; every direct child of the CLI (its tool shell,
@@ -376,7 +377,7 @@ No database. State and files:
 | memory, per session | `rssBytes`, `peakBytes`, `state`, `sampledAt`, `softNotifiedAt`, `hardStage`, `signalled` | until the pane exits; all reset on a new launch |
 | memory, per session | pending slots: key to `{ acquiredAt, parentKey }` | until bound, settled, expired or cleared |
 | memory, per session | live slots: key to `{ startedAt, lastSeenAt, parentKey }` | until stopped, reconciled, swept or cleared |
-| memory, per session | `total` (subagents started), `unguardedAllows`, `everLive` (the set of live keys seen in this launch) | until the pane exits |
+| memory, per session | `total` (subagents started), `unguardedAllows`, `everLive` (every key that was live in this launch), `stopped` (the keys whose stop event AM processed) | until the pane exits |
 | memory, instance | `totalNotifiedAt` (time of the last total notification) | until the server stops |
 | `$CLAUDE_CONFIG_DIR/settings.json` | AM hook entries, appended | durable, idempotent |
 | `~/.vibe/hooks.toml` | `[[hooks]]` tables whose name starts with `am-spawn-guard` | durable, idempotent |
@@ -454,7 +455,8 @@ never stopped for memory that a shell pane or many small panes hold.
    name and bytes. Notify the operator once per launch for stage 1.
 2. Each listed process that is still alive `killGraceSecs` (5 s) later with
    the same start time gets `SIGKILL`. This step runs on its own timer, 5 s
-   after the signal, not on a sample tick. Samples that fall inside the
+   after the signal, not on a sample tick. When it fires it reads `enabled`
+   again and sends nothing if the guard was disabled meanwhile. Samples that fall inside the
    grace update the numbers and do not evaluate the stage.
 3. The stage is checked on the first sample that starts after step 2 has
    run for this pane (the enforcer runs step 2 before it reads that sample,
@@ -507,10 +509,15 @@ never stopped for memory that a shell pane or many small panes hold.
    acquire was unguarded) AM records the live slot all the same, with
    `parentKey` `'unknown'` unless the sidecar gives it: a running subagent always counts, and `alive` can
    then pass the limit (section 1, known limits). A start for a key that is
-   already live changes nothing but `lastSeenAt`, and `total` stays.
+   already live changes nothing but `lastSeenAt`, and `total` stays. A
+   start for a key in `stopped` (a Vibe child that ended a turn and got
+   another message) records the live slot again and takes the key out of
+   `stopped`; `total` is not raised, because the key is already in
+   `everLive`. That child runs again without an acquire, so without a limit
+   check (section 1, known limits).
 2. Stop (Claude `SubagentStop`, Vibe child `post_agent`): the hook posts
-   `{ event: 'stop', key }`. AM removes the live slot. An unknown key is a
-   no-op.
+   `{ event: 'stop', key }`. AM removes the live slot and adds the key to `stopped`. An unknown key
+   is only added to `stopped`.
 3. Settled, Claude: `PostToolUse` and `PostToolUseFailure` for the `Agent`
    tool post `{ event: 'settled', key }` with the `tool_use_id`. AM removes
    a pending slot that still has that key. A foreground spawn settles when
@@ -526,12 +533,13 @@ never stopped for memory that a shell pane or many small panes hold.
    foreground child of a listed background subagent is not listed itself),
    or when it started less than 10 s ago, or when its `parentKey` is
    `'unknown'` (the sweep bounds those). It drops the others. It adds a live
-   slot only for a listed id that was never live in this launch (a lost
-   start event): that slot is counted in `total` once and gets its
-   `parentKey` from the sidecar, else `'unknown'`. A listed id that was live
-   before and has been stopped is not added again: the `Stop` payload is a
-   snapshot, and its post can arrive after the `stop` of a subagent it
-   still lists. The hook posts no reconcile at all when the payload
+   slot for every listed id it does not hold, unless the id is in `stopped`.
+   That covers a lost start event and a slot that the sweep or an earlier
+   reconcile dropped while its subagent still ran. The added slot gets its
+   `parentKey` from the sidecar, else `'unknown'`, and raises `total` only
+   when the id is new to `everLive`. An id in `stopped` is not added: the
+   `Stop` payload is a snapshot, and its post can arrive after the `stop`
+   of a subagent it still lists. The hook posts no reconcile at all when the payload
    has no `background_tasks` field, so a renamed field cannot empty the
    slots. This covers a subagent that was killed or
    interrupted without a stop event.
@@ -539,10 +547,10 @@ never stopped for memory that a shell pane or many small panes hold.
    payload has a `parent_session_id` it posts `{ event: 'seen', key }` with
    the child's `session_id`, at most once per 5 minutes per child (a marker
    file under `$TMPDIR` named by the run id and the child). AM renews
-   `lastSeenAt`. It records the live slot if it has none and the key was
-   never stopped in this launch; `total` rises only when the key is new to
-   `everLive`. A child that
-   gets another message fires `pre_agent` again, with the same effect. On
+   `lastSeenAt`. It records the live slot if it has none and the key is
+   not in `stopped`; `total` rises only when the key is new to `everLive`.
+   A child that gets another message fires `pre_agent` again, which is a
+   start (step 1), not a seen event. On
    the root's `post_agent` nothing is dropped, because a child may still run.
 7. Sweep, both CLIs, once a minute per session with live slots, started by
    the sampler's timer and not run per sample: for each live slot whose
@@ -742,7 +750,6 @@ Vibe sign-in is needed for this iteration). Tests first, new
 - "over the hard limit the heaviest unprotected descendant and its descendants get SIGTERM, children first" (REQ-3)
 - "a Claude pane is protected by its command name before any breadcrumb, and by exactAgentPid after" (REQ-5)
 - "the Vibe app server under vibe-rs and its vibe-background helper are never chosen" (REQ-5)
-- "a resumed Codex shape with an unmatched name: launcher and native binary are protected" (REQ-5)
 - "in every recorded shape the CLI's own processes and the processes between them and the root are never chosen" (REQ-3, REQ-5)
 - "a Codex native binary under a node launcher, with or without bash above it, is never chosen" (REQ-5)
 - "a nested CLI under a tool shell is not protected and can be chosen" (REQ-5)
@@ -752,6 +759,7 @@ Vibe sign-in is needed for this iteration). Tests first, new
 - "a CLI without processNames is never a target" (REQ-20)
 - "a process still alive after the grace gets SIGKILL" (REQ-3)
 - "with a 2 s interval the samples inside the grace neither clear the stage nor stop the pane" (REQ-4)
+- "the guard disabled inside the grace: no SIGKILL is sent" (REQ-11)
 - "still a target on the next sample stops the pane and notifies the operator" (REQ-4)
 - "back under the limit clears the stage and stops nothing" (REQ-4)
 - "with no unprotected descendant nothing is signalled and the pane is stopped on the next sample" (REQ-4)
@@ -783,12 +791,15 @@ and `server/test/spawn-guard-http.test.mjs`:
 - "a start for a key that is already live changes neither alive nor total" (REQ-7)
 - "a stop releases the slot and the next spawn is allowed" (REQ-7)
 - "a pending slot with no start is dropped after 60 s and was never counted in the total" (REQ-7)
-- "a reconcile drops live slots that are not in the alive list and adds a listed id that was never live, with the total raised once" (REQ-7)
+- "a reconcile drops live slots that are not in the alive list and adds a listed id it does not hold, with the total raised only for an id never live before" (REQ-7)
 - "a reconcile that lists an id already stopped adds nothing and leaves the total" (REQ-7)
+- "a slot the sweep dropped is counted again by the next reconcile that lists it, and by a seen event, without raising the total" (REQ-7)
+- "a start for a stopped key records the slot again and does not raise the total" (REQ-7)
+- "a seen event for a stopped key records nothing" (REQ-7)
 - "two starts handled at the same time bind two different pending slots" (REQ-7)
 - "a slot re-created by a seen event does not raise the total a second time" (REQ-7)
 - "a reconcile keeps the child of a listed subagent, a slot younger than 10 s and a slot with an unknown parent" (REQ-7)
-- "a seen event renews a live slot and re-creates a dropped one" (REQ-7)
+- "a seen event renews a live slot and re-creates one that was dropped, not stopped" (REQ-7)
 - "the sweep drops a Vibe slot not seen for staleSlotSecs and keeps one seen 601 s ago" (REQ-7)
 - "the sweep keeps a Claude slot whose transcript was written since, and one whose transcript cannot be read, but not past twice staleSlotSecs" (REQ-7)
 - "a slot bound first-in-first-out has the parent 'unknown' unless the sidecar names it, and a reconcile keeps it" (REQ-7)
@@ -988,7 +999,9 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
   F4: a start turns a pending slot into a live slot; a stop releases a live
   slot; a settled event or 60 seconds without a start removes a pending
   slot; a reconcile drops the live slots it neither lists nor reaches
-  through a parent; the sweep drops a live slot not seen for
+  through a parent (except those younger than 10 s or with an unknown
+  parent) and adds the listed ids it does not hold unless they were
+  stopped; the sweep drops a live slot not seen for
   `staleSlotSecs`, except a Claude slot whose transcript was written since
   or cannot be read.
   - Scenario: *Given* 3 live slots, *When* one subagent's stop event arrives,
@@ -1146,7 +1159,13 @@ statted at most once a minute per pane, and only for live slots past
 - Assumption: the command names in `processNames` for Cursor and Codex
   (`cursor-agent`, `codex`) are right; neither CLI runs on this host. A wrong
   name falls back to protecting every direct child of the root (section 4,
-  rule 5). The names for Claude and Vibe were read on this host.
+  rule 5). Two consequences of a wrong name, both before the pane's first
+  breadcrumb only: on a first launch the CLI's children are protected, so
+  stage 1 finds nothing and stage 2 stops the pane; in the resumed Codex
+  shape (bash, node launcher, native binary) the launcher is protected and
+  the native binary is not, so stage 1 could signal it. The existing code
+  already relies on the name `codex` (`runner.js:1418`). The names for
+  Claude and Vibe were read on this host.
 - Assumption: a Vibe pane's root is `vibe-rs` on a first launch and bash
   with `vibe-rs` as its child when resumed, as in the probe run. it-7
   records it from a live pane.
@@ -1156,6 +1175,11 @@ statted at most once a minute per pane, and only for live slots past
 - Accepted limit, not an open question: a process that leaves the pane's
   tree is not counted (section 1). Matching by `AM_RUN_ID` in the process
   environment is left for later.
+- For the owner to confirm at the review (section 2, "Total limit"): (a)
+  with a per-agent override the heaviest pane over its own soft limit is
+  taken, not the heaviest pane of all; (b) a pane taken for the total can be
+  stopped while under its own hard limit; (c) while the total stays over its
+  limit, agent panes over their soft limit are taken one after another.
 - Open question (does not block): should a pane that is `over-soft` also have
   new spawns denied? Not planned.
 - Not done: roadmap link and work items; this repository has no roadmap file
