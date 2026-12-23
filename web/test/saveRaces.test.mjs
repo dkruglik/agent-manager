@@ -87,7 +87,7 @@ export const getConfig = () => (state.holdReads ? new Promise(() => {}) : Promis
 }));
 export const getDerivedStatus = () => Promise.resolve(state.derived);
 export const saveConfig = (c, base) => park(net.configs, { body: structuredClone(c), base }).then((r) => {
-  if (r && r.conflict) throw new SettingsConflict('these settings were changed somewhere else', 'stale', r.rev, r.value);
+  if (r && r.conflict) throw new SettingsConflict('these settings were changed somewhere else', 'stale', r.rev, r.value, r.guard);
   state.config = structuredClone(c);
   state.configRev = (r && r.rev) || ('rev-' + (++revN));
   if (r && r.derived) state.derived = r.derived;
@@ -120,9 +120,10 @@ await build({
       import FilesPane, { FileView } from './src/components/FilesPane.tsx';
       import SettingsView from './src/components/SettingsView.tsx';
       import SettingsSaveAlert from './src/components/SettingsSaveAlert.tsx';
-      import { configSaver, secretsSaver } from './src/lib/settingsSaves.ts';
+      import { configSaver, secretsSaver, settingsSlot } from './src/lib/settingsSaves.ts';
       import { recall, remember } from './src/components/filesMemory.ts';
       window.__savers = { config: configSaver, secrets: secretsSaver };
+      window.__slot = settingsSlot;
 
       function Harness() {
         const [showSettings, setShowSettings] = useState(true);
@@ -617,6 +618,7 @@ try {
   await waitFor((n) => window.__net.configs.length === n + 1, c2, 600);
   await settle('configs', c2, {
     conflict: true, rev: 'rev-theirs',
+    guard: { problem: 'the stored resourceGuard is not valid', enforcing: true },
     value: { artifacts: { enabled: true, space: 'them/theirs', visibility: 'private' }, jobs: { askAboveUsd: 3 }, archive: { after: 'month' }, revive: { enabled: true, days: 3, continue: true } },
   });
   await page.waitForTimeout(150);
@@ -630,6 +632,9 @@ try {
   check('taking theirs shows what is stored', () => assert.equal(taken.shown, '3'));
   check('and does not turn round and save it back', () => assert.equal(taken.count, c2 + 1));
   check('with the conflict cleared', () => assert.ok(!/changed elsewhere/.test(taken.flag), taken.flag));
+  const takenGuard = await page.evaluate(() => window.__slot('config').guard);
+  check('and the guard note of the refusal is adopted with it',
+    () => assert.deepEqual(takenGuard, { problem: 'the stored resourceGuard is not valid', enforcing: true }));
 
   // ---- an answer that never comes ----
   console.log('\nan answer that never comes');

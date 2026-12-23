@@ -22,8 +22,10 @@ function fakeClaudeDir(root, home) {
   return bin;
 }
 
-// `existingRoot` boots a second server on a data folder an earlier boot left (the earlier boot owns the cleanup).
-async function boot(t, existingRoot, { withClaude = false } = {}) {
+// `existingRoot` boots on a data folder made by the test or left by an earlier boot. The boot removes the folder when
+// its server has exited, so a test creates the folder and registers no removal of its own; `shared: true` is the
+// second boot on one folder (the first boot owns the removal).
+async function boot(t, existingRoot, { withClaude = false, shared = false } = {}) {
   const root = existingRoot || fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
@@ -41,10 +43,14 @@ async function boot(t, existingRoot, { withClaude = false } = {}) {
     if (server.exitCode !== null || server.signalCode) return;
     server.kill('SIGTERM');
     await Promise.race([new Promise((r) => server.once('exit', r)), sleep(3000)]);
+    if (server.exitCode === null && !server.signalCode) { server.kill('SIGKILL'); await new Promise((r) => server.once('exit', r)); }
   };
+  const panes = [];
   t.after(async () => {
+    // A pane's own `sleep 600` outlives the server unless the pane is stopped through the API first.
+    for (const id of panes) await call(`/api/sessions/${id}/stop`, 'POST').catch(() => {});
     await stop();
-    if (existingRoot) return;
+    if (shared) return;
     for (let i = 0; i < 5; i++) { try { fs.rmSync(root, { recursive: true, force: true }); break; } catch { await sleep(100); } }
   });
   const api = `http://127.0.0.1:${port}`;
@@ -69,6 +75,7 @@ async function boot(t, existingRoot, { withClaude = false } = {}) {
   const newClaude = async () => {
     const id = (await call('/api/sessions', 'POST', { cli: 'claude', name: 'guard', prompt: 'hello' })).body.id;
     const file = path.join(root, `run-${id}`);
+    panes.push(id);
     for (let i = 0; i < 100 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i++) await sleep(100);
     return id;
   };
@@ -133,6 +140,8 @@ test('two settings saves on the same base revision: the second is refused and re
   assert.equal(first.status, 200);
   const second = await env.save({ resourceGuard: { maxLiveSubagents: 9 } }, base);
   assert.equal(second.status, 409);
+  assert.equal(second.body.resourceGuardProblem, null, 'the refusal carries the guard note');
+  assert.equal(second.body.resourceGuardEnforcing, true, 'and whether the guard enforces');
   assert.equal((await env.config()).body.resourceGuard.maxLiveSubagents, 6);
 });
 
@@ -263,7 +272,7 @@ test('a restarted server runs with the stored guard values on its first request'
   assert.equal((await first.save({ resourceGuard: { maxLiveSubagents: 5 } })).status, 200);
   const id = await first.newAgent();
   await first.stop(); // the first server must not run beside the second on one data folder
-  const second = await boot(t, first.root);
+  const second = await boot(t, first.root, { shared: true });
   const r = await second.call(`/api/agents/${id}/resource-guard?from=operator`, 'PUT', null);
   assert.equal(r.body.effective.maxLiveSubagents, 5);
 });
@@ -324,7 +333,6 @@ async function bootInvalidGuard(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
   fs.writeFileSync(path.join(root, 'data', 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return boot(t, root);
 }
 
@@ -367,7 +375,6 @@ test('S13: a file that is not JSON at start measures only and reports readError'
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
   fs.writeFileSync(path.join(root, 'data', 'am-config.json'), '{ not json');
   const env = await boot(t, root);
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const got = await env.config();
   assert.ok(got.body.readError);
   assert.equal(got.body.resourceGuard.enabled, false);
@@ -389,6 +396,9 @@ test('W-1: GET and PUT answers say whether the guard enforces, beside the proble
   const later = (await ok.config()).body;
   assert.ok(later.resourceGuardProblem);
   assert.equal(later.resourceGuardEnforcing, true, 'the last good settings stay in force');
+  const put2 = await ok.save({ archive: { after: 'month' } });
+  assert.equal(put2.status, 200, JSON.stringify(put2.body));
+  assert.equal(put2.body.resourceGuardEnforcing, true, 'the PUT answer says it enforces, not just that there is no problem');
 });
 
 test('S10: a partial save is completed from the stored value, not the defaults', async (t) => {
@@ -397,14 +407,24 @@ test('S10: a partial save is completed from the stored value, not the defaults',
   const r = await env.save({ resourceGuard: { sampleIntervalSecs: 7 } });
   assert.equal(r.body.resourceGuard.maxLiveSubagents, 4);
   assert.equal(r.body.resourceGuardProblem, null, 'the key is present in the PUT answer');
+  assert.equal(r.body.resourceGuardEnforcing, true, 'no problem: the guard enforces');
   assert.ok('resourceGuardProblem' in r.body);
+});
+
+test('R5-S10: a partial resourceGuard beside an invalid stored one is completed from the last good values', async (t) => {
+  const env = await boot(t);
+  assert.equal((await env.save({ resourceGuard: { maxLiveSubagents: 5 } })).status, 200);
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
+  const r = await env.save({ resourceGuard: { sampleIntervalSecs: 7 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.resourceGuard.maxLiveSubagents, 5, 'the base is the last good value, not the defaults');
+  assert.equal(r.body.resourceGuard.sampleIntervalSecs, 7);
 });
 
 test('S12: with the guard in measure-only state a Claude pane starts and its subagent acquires are allowed', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
   fs.writeFileSync(path.join(root, 'data', 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = await boot(t, root, { withClaude: true });
   const id = await env.newClaude();
   assert.ok(id);

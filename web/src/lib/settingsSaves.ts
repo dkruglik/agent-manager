@@ -23,7 +23,7 @@ export type SettingsSlot = {
   /** The revision we believe is committed — the base the next save replaces. */
   rev: string | null;
   /** What the server said it is holding, when it refused ours. */
-  conflict: { rev: string | null; value: unknown } | null;
+  conflict: { rev: string | null; value: unknown; guard: { problem: string | null; enforcing: boolean } | null } | null;
   /** The generated environment skill, which is a separate outcome from saving. */
   derived: api.DerivedStatus | null;
   /** Why the saved file could not be read at all. */
@@ -145,7 +145,7 @@ function followDerived() {
 }
 function noteFailure(kind: Kind, err: Error) {
   if (err instanceof api.SettingsConflict) {
-    slots[kind].conflict = { rev: err.rev, value: err.value };
+    slots[kind].conflict = { rev: err.rev, value: err.value, guard: err.guard };
     // 'unreadable' is not a race, it is a damaged file: there is no revision to
     // move to, and nothing may be written over it until a human looks.
     if (err.code === 'unreadable') slots[kind].readError = err.message;
@@ -213,7 +213,7 @@ export function adoptServerSettings(kind: Kind) {
   const slot = slots[kind];
   const taken = slot.conflict;
   saverFor(kind).reset();
-  if (taken) { slot.rev = taken.rev; slot.conflict = null; }
+  if (taken) { slot.rev = taken.rev; slot.conflict = null; if (taken.guard) slot.guard = taken.guard; }
   announce();
   return taken ? taken.value : null;
 }

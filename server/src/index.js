@@ -2525,7 +2525,8 @@ api.put('/api/config', async (req, res) => {
     // A refusal answers with what is actually stored, so the client can show the
     // difference instead of guessing.
     if (body.value) body.value = { ...normalizeAmConfig(body.value, guardOfStored(body.value)), defaultArtifactsSpace: defaultArtifactsSpace() };
-    return res.status(commit.refused.status).json(body);
+    // The guard note rides along, so a client that takes the stored copy shows the right note.
+    return res.status(commit.refused.status).json({ ...body, resourceGuardProblem: resourceGuardKeeper.problem(), resourceGuardEnforcing: resourceGuardKeeper.enforcing() });
   }
   // The regeneration is coalesced and reported through `derived` (#123); the
   // distribution outcome itself is answered too (#121), so a refused or partial

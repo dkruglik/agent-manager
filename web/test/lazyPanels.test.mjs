@@ -482,6 +482,7 @@ try {
     await page.goto(server.origin + '/');
     await page.locator(FIGURE).first().waitFor({ timeout: 30_000 });
     assert.ok(urls.length >= 2, `the chunk was asked for again: ${urls.join(' ')}`);
+    assert.match(urls[1], /am-retry=2/, `the second request carries the retry marker: ${urls[1]}`);
     assert.match(await page.locator(FIGURE).first().innerText(), /\d+ (MiB|GiB) now/);
     await ctx.close();
   });

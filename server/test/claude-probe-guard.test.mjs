@@ -23,4 +23,6 @@ test('the test runner forces the probe off, whatever the shell or the task has',
   assert.equal(suiteEnv({ AM_CLAUDE_MODEL_PROBE: '1' }, {}).AM_CLAUDE_MODEL_PROBE, '0');
   assert.equal(suiteEnv({ AM_TEST_DIST: '/d' }, { HOME: '/h' }).HOME, '/h');
   assert.equal(suiteEnv({ AM_TEST_DIST: '/d' }, {}).AM_TEST_DIST, '/d');
+  assert.equal(suiteEnv({}, { BIND_HOST: '0.0.0.0' }).BIND_HOST, '127.0.0.1', 'no suite server listens on a wildcard address');
+  assert.equal(suiteEnv({}, {}).BIND_HOST, '127.0.0.1');
 });

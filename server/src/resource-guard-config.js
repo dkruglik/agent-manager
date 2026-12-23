@@ -86,7 +86,8 @@ export function normalizeResourceGuard(raw) {
  * has been good (a file that is absent counts: it holds no settings), the
  * guard only measures: `current()` is the defaults with `enabled: false`, a
  * placeholder for the runner that nothing which writes settings may use as a
- * base (`hasGood()` tells). `problem()` is null or the text of the last bad
+ * base (`hasGood()` tells). Known gap: `GET /api/config` returns this placeholder
+ * and a client that sends it back stores it (the Settings page does). `problem()` is null or the text of the last bad
  * read, whether the file could not be read or holds an invalid `resourceGuard`.
  * A problem does not mean the guard only measures: after a good value the
  * keeper keeps it, and `enforcing()` (a good value in force and enabled) stays

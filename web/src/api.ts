@@ -367,12 +367,15 @@ export class SettingsConflict extends Error {
   code: 'stale' | 'base-required' | 'unreadable';
   rev: string | null;
   value: unknown;
-  constructor(message: string, code: SettingsConflict['code'], rev: string | null, value: unknown) {
+  /** Config only: the resource guard note the refusal carries. */
+  guard: { problem: string | null; enforcing: boolean } | null;
+  constructor(message: string, code: SettingsConflict['code'], rev: string | null, value: unknown, guard: SettingsConflict['guard'] = null) {
     super(message);
     this.name = 'SettingsConflict';
     this.code = code;
     this.rev = rev;
     this.value = value;
+    this.guard = guard;
   }
 }
 
@@ -381,6 +384,7 @@ export class SettingsConflict extends Error {
 // its content tag. A 409 is a conflict to show, not a failure to retry blindly.
 type SettingsWriteReply = {
   error?: string; code?: 'stale' | 'base-required' | 'unreadable'; rev?: string | null; value?: unknown;
+  resourceGuardProblem?: string | null; resourceGuardEnforcing?: boolean;
   details?: Array<{ field?: string; message?: unknown } | null>;
 };
 const settingsWrite = async <R extends object>(route: string, body: unknown, base: string | null): Promise<R> => {
@@ -390,7 +394,8 @@ const settingsWrite = async <R extends object>(route: string, body: unknown, bas
   const payload: SettingsWriteReply & Partial<R> = await r.json().catch(() => ({}));
   if (r.status === 409) {
     throw new SettingsConflict(payload.error || 'these settings changed elsewhere',
-      payload.code || 'stale', payload.rev ?? null, payload.value ?? null);
+      payload.code || 'stale', payload.rev ?? null, payload.value ?? null,
+      'resourceGuardEnforcing' in payload ? { problem: payload.resourceGuardProblem ?? null, enforcing: payload.resourceGuardEnforcing === true } : null);
   }
   if (!r.ok) {
     const failedPath = Array.isArray(payload.details)
