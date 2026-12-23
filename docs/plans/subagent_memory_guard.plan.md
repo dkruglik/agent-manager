@@ -1,6 +1,6 @@
 ---
 name: Subagent and memory guard per session
-overview: "Agent Manager (AM) guards every pane, whatever its prompts say. It samples the memory of each pane's process tree; a soft limit marks the pane and notifies; a hard limit, on agent panes only, stops the heaviest child and then the pane; a total limit across panes protects the container. A hook in Claude Code and Vibe asks AM before each subagent spawn, and AM denies it above 3 live subagents per session while the hook can reach AM. Codex gets its native thread cap at the default value. The API and the UI show subagents alive, total started, and memory now and at peak. Reason: an unattended run started 12 subagents with 4 writing at once, and prompt rules cannot stop that."
+overview: "Agent Manager (AM) guards every pane, whatever its prompts say. It samples the memory of each pane's process tree; a soft limit marks the pane and notifies; a hard limit, on agent panes only, stops the heaviest child and then the pane; a total limit across panes denies new subagents and acts on a heavy agent pane. A hook in Claude Code and Vibe asks AM before each subagent spawn, and AM denies it above 3 live subagents per session while the hook can reach AM. Codex gets its native thread cap at the default value. The API and the UI show subagents alive, total started, and memory now and at peak. Reason: an unattended run started 12 subagents with 4 writing at once, and prompt rules cannot stop that."
 todos:
   - id: it-0-approvals
     content: "Approvals: decisions in section 2 accepted on 2026-12-22, 2026-12-23 and 2026-12-24; no new npm dependency"
@@ -18,7 +18,7 @@ todos:
     content: "Hard limit on agent panes and the total limit: SIGTERM then SIGKILL for the heaviest unprotected descendant, then stop the pane"
     status: pending
   - id: it-5-spawn-counter
-    content: "Per-session spawn slots (pending, live) and the spawn-guard endpoint: acquire, start, stop, reconcile, clear on pane exit"
+    content: "Per-session spawn slots (pending, live) and the spawn-guard endpoint: acquire, start, stop, settled, seen, reconcile, sweep, clear on pane exit"
     status: pending
   - id: it-6-claude-hook
     content: "Claude hook script on PreToolUse, PostToolUse and PostToolUseFailure (Agent|Task), SubagentStart, SubagentStop and Stop, limited to the pane's own CLI, installed append-only"
@@ -41,7 +41,7 @@ isProject: false
 # Subagent and memory guard per session
 
 Plan written with the `feature-plan` skill (`:create`) on 2026-12-22 and
-revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 and 2
+revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 3
 (`docs/plans/reviews/subagent_memory_guard.review.md`). The decisions in
 section 2 are accepted; the plan as a whole is a draft until a clean `:check`
 and a human approval of that review.
@@ -157,9 +157,16 @@ logging hook, nothing in the repository changed):
   (`server/src/operations.js:246-252`); each such call is written to the
   operation log. The existing hook sends `?from=$AM_ID`
   (`scripts/am-claude-approval-hook.sh:46`).
-- **Process names.** A node process's command name in `/proc` is not
-  reliable (`runner.js:1391`), so the existing code identifies a launcher by
-  its executable. A Codex pane's root can be a `node` launcher with the
+- **Process names.** Read on this host on 2026-12-24: a Claude process has
+  the command name (`/proc/<pid>/comm`) `claude` and the executable
+  `claude.exe`; `vibe-rs` is a binary with that command name;
+  `vibe-app-server` is a Python script, so its executable is the Python
+  interpreter and only its command name is `vibe-app-server`. A node
+  process's command name is not reliable (`runner.js:1391`); the existing
+  code identifies the node launcher by comparing the real path of its
+  executable with the server's own node binary (`runner.js:1396-1411`).
+  `host.exactAgentPid` is set only after a hook breadcrumb was validated
+  (`runner.js:1664`), not at launch. A Codex pane's root can be a `node` launcher with the
   native binary as its child, or bash, launcher, native binary
   (`runner.js:1385-1389`).
 
@@ -280,26 +287,40 @@ Ports, injected so tests need no real processes:
   subscribed device the message is only logged.
 - `clock()`.
 
-Protected set (`memory-enforcer.js`), independent of the launch shape:
+Protected set (`memory-enforcer.js`), independent of the launch shape. A
+process "has a CLI name" when its command name (`/proc/<pid>/comm`) is in the
+CLI's `processNames`. The command name is used because it is what the CLIs on
+this host can be told apart by (section 1); the name of the executable file
+is not. A command name can be set by any process, which is safe here: a wrong
+match only protects one more process from stage 1, it never makes AM signal
+one.
 
 1. The PTY root.
-2. `host.exactAgentPid` when the runner knows it (Claude and Codex,
-   `runner.js:1664`), and every process between it and the root.
-3. On each path down from the root, the first process whose executable name
-   (`/proc/<pid>/exe`, as `runner.js:1391` does, not the command name) is in
-   the CLI's `processNames`, and every process between it and the root.
-4. A process with such a name whose parent is protected by rule 2 or 3
-   (`vibe-rs` and its `vibe-app-server`).
+2. `host.exactAgentPid` once the runner knows it, and every process between
+   it and the root. It is not known before the pane's first hook breadcrumb;
+   rules 3 to 5 do not depend on it.
+3. On each path down from the root, the first process that has a CLI name,
+   and every process between it and the root.
+4. A process that has a CLI name and whose parent is protected by rule 2, 3
+   or 4 (`vibe-rs` and its `vibe-app-server`).
+5. If rules 2 to 4 protect nothing beyond the root, every direct child of
+   the root. This covers a CLI that node starts under a thread name, and any
+   shape not recorded yet.
 
-`processNames` is a new optional field per CLI in `server/src/config.js`
-(`claude`, `codex`, `vibe-rs` and `vibe-app-server`, `cursor-agent`, and so
-on). A nested CLI that an agent starts through its tool shell is not the
-first on its path and its parent is a shell, so it is not protected. If no
-process matches rules 2 to 4, every direct child of the root is protected as
-well, so an unknown shape can never lose its CLI in stage 1. it-4 records
-the real process tree of a Claude pane and a Vibe pane, in the first-launch
-and the resumed shape, as test fixtures; the Codex shapes come from
-`runner.js:1385-1389`.
+`processNames` is a new optional field per CLI in `server/src/config.js`:
+`claude` for Claude, `vibe-rs` and `vibe-app-server` for Vibe (both read on
+this host), `codex` and `cursor-agent` as assumptions. A nested CLI that an
+agent starts through its tool shell is not the first on its path and its
+parent is a shell, so it is not protected.
+
+Fixtures for it-4 (`server/test/fixtures/pane-process-trees.json`):
+- Claude, first launch and resumed: recorded read-only from live panes on
+  this host (pid, parent, command name).
+- Vibe, first launch and resumed: written from the chain the probe recorded
+  (section 1: `sh` under `vibe-app-server` under `vibe-rs`, with `vibe-rs` as
+  the root or under bash). it-7 records a live Vibe pane after the sign-in
+  and replaces the written fixture; a difference is fixed there.
+- Codex, both shapes: written from `runner.js:1385-1389`.
 
 The panes the enforcer acts on are those for which the existing `isAgentCli`
 (`server/src/index.js:1272`, moved to `config.js` for reuse) is true and the
@@ -317,8 +338,8 @@ remote agent have none and are skipped.
 `createSpawnGuard({ settings, clock, isOverTotal, readSidecar, readLastWrote })`
 with `acquire`, `start`, `stop`, `settled`, `seen`, `reconcile`, `sweep`,
 `clear` and `read` (section 6). `isOverTotal` is the sampler's total state.
-`readSidecar(session, agentId)` returns the `toolUseId` of a Claude
-subagent's `meta.json` or `null`; `readLastWrote(session, agentId)` returns
+`readSidecar(session, agentId)` returns `{ toolUseId, parentAgentId }` from a
+Claude subagent's `meta.json`, or `null`; `readLastWrote(session, agentId)` returns
 its transcript's last write time or `null`. Both are thin reads of the files
 `subagentRoster` already uses (`server/src/traces.js:3846-3868`).
 
@@ -347,8 +368,9 @@ Slot keys, from the probes:
 | Claude | `tool_use_id` of the `Agent` call | `agent_id` |
 | Vibe | `tool_call_id` of the `agents.spawn` call | the child's `session_id` |
 
-`parentKey` is the live key of the subagent that made the spawn, or `null`
-for the main agent (Claude: `agent_id` of the `PreToolUse`; Vibe: the
+`parentKey` is one of three: the live key of the subagent that made the
+spawn; `null` for the main agent; or the marker `'unknown'`. A pending slot
+gets it from the acquire (Claude: `agent_id` of the `PreToolUse`; Vibe: the
 `session_id` of the `pre_tool` when it has a `parent_session_id`).
 
 The pending key and the live key are different ids and no hook event carries
@@ -358,7 +380,11 @@ both at the start. A start binds a pending slot in this order:
    subagent's `meta.json`, when that file is readable at the start.
 2. Otherwise the oldest pending slot of the session.
 
-The live slot takes the pending slot's `parentKey`. With rule 2 a pending
+The live slot's `parentKey` is, in this order: for Claude the
+`parentAgentId` of the subagent's `meta.json` when readable
+(`server/src/traces.js:3865`); the pending slot's `parentKey` when rule 1
+bound it; otherwise `'unknown'`, because a slot bound by rule 2 may belong to
+another spawn. With rule 2 a pending
 slot that never starts can be bound in place of the real one; the real one
 then stays pending until it is settled or expires (section 1, known limits).
 
@@ -391,15 +417,20 @@ shared Codex task) and `enabled` is true. It is a target when either:
 - the total state is `over-total`, it is the agent pane with the largest
   tree, and its own sample is at or above its soft limit.
 
-At most one pane is a target for the total at a time. When no agent pane is
+At most one pane is a target for the total at a time. A pane that is a
+target for the total goes through the same stages, so stage 2 can stop it
+while it is under its own hard limit, when stage 1 did not bring the sum
+under the total and the pane is still at or above its soft limit. When no agent pane is
 at or above its soft limit, the total stops nothing: AM only denies spawns
 (F3) and has notified (F1). This bounds the total: an idle agent pane is
 never stopped for memory that a shell pane or many small panes hold.
 1. Stage 1: pick the unprotected descendant with the largest subtree memory.
-   Re-read its start time; if it matches, send `SIGTERM`. Log pid, command
+   List it and its descendants from the sample. For each, re-read its start
+   time and, if it matches, send `SIGTERM`, children before parents, so a
+   worker is not left behind when its launcher exits. Log pid, command
    name and bytes. Notify the operator once per launch for stage 1.
-2. If that process is still alive `killGraceSecs` (5 s) later with the same
-   start time, send `SIGKILL`.
+2. Each listed process that is still alive `killGraceSecs` (5 s) later with
+   the same start time gets `SIGKILL`.
 3. First sample at least `killGraceSecs` after the signal: if the pane is no
    longer a target, clear the stage. Nothing more is stopped. With the
    largest allowed `sampleIntervalSecs` (30) a pane is over its hard limit
@@ -420,7 +451,9 @@ never stopped for memory that a shell pane or many small panes hold.
 1. The hook checks that it runs in the pane's own CLI (F7), then posts
    `{ event: 'acquire', key, parentKey, runId }`.
 2. AM checks the run id. It first drops pending slots older than
-   `pendingSlotSecs` (60 s, fixed).
+   `pendingSlotSecs` (60 s, fixed). The same drop runs before every read of
+   the count and in the sweep, so a quiet session does not show a dead
+   pending slot.
 3. With `enabled` false: AM records the pending slot and answers `allow`.
    This comes before every deny, the total one included.
 4. With the total state `over-total`: AM answers `deny` with the total-limit
@@ -444,7 +477,7 @@ never stopped for memory that a shell pane or many small panes hold.
    section 5, records a live slot under `key`, and raises `total`. With no
    pending slot (it expired while a permission prompt was open, or the
    acquire was unguarded) AM records the live slot all the same, with
-   `parentKey` unknown: a running subagent always counts, and `alive` can
+   `parentKey` `'unknown'` unless the sidecar gives it: a running subagent always counts, and `alive` can
    then pass the limit (section 1, known limits). A start for a key that is
    already live changes nothing but `lastSeenAt`, and `total` stays.
 2. Stop (Claude `SubagentStop`, Vibe child `post_agent`): the hook posts
@@ -464,7 +497,7 @@ never stopped for memory that a shell pane or many small panes hold.
    or when following `parentKey` upward reaches a key in the list (a
    foreground child of a listed background subagent is not listed itself),
    or when it started less than 10 s ago, or when its `parentKey` is
-   unknown. It drops the others. This covers a subagent that was killed or
+   `'unknown'` (the sweep bounds those). It drops the others. This covers a subagent that was killed or
    interrupted without a stop event.
 6. Seen, Vibe: the Vibe hook also runs on every `pre_tool`. For a call whose
    payload has a `parent_session_id` it posts `{ event: 'seen', key }` with
@@ -478,7 +511,10 @@ never stopped for memory that a shell pane or many small panes hold.
    `lastSeenAt` is older than `staleSlotSecs` (default 1800):
    - Claude: AM reads the subagent transcript's last write time. If it is
      newer than `lastSeenAt`, AM renews `lastSeenAt` and keeps the slot. If
-     the file cannot be read, the slot is kept. Otherwise it is dropped.
+     the file cannot be read, the slot is kept until `lastSeenAt` is older
+     than twice `staleSlotSecs`, then dropped. Otherwise it is dropped. No
+     live slot therefore outlasts twice `staleSlotSecs` without a sign of
+     life.
    - Vibe: the slot is dropped. A Vibe child that makes no tool call and
      gets no message for `staleSlotSecs` therefore loses its slot while it
      may still run; the lower bound of the setting is 900 s.
@@ -504,13 +540,18 @@ names its own CLI, and the hook belongs to the pane's own CLI.
   (`CLAUDE_CODE_ENTRYPOINT` is `cli`; `CLAUDE_PID` is `AM_PANE_PID` or a
   direct child of it).
 - Vibe: there is no pid variable and the hook's parent is not the CLI
-  (section 1). The script walks up from its own process through `/proc`,
-  over `sh`, `vibe-app-server` and `vibe-rs` only, to the topmost process of
-  that run. That process must be `AM_PANE_PID` or a direct child of it. A
-  walk that meets another name first, or more than 6 steps, ends with no
-  request. A `vibe -p` that an agent starts through its tool shell has that
-  shell between its `vibe-rs` and the pane root, so it fails the test. A
-  child agent runs in the pane's own `vibe-app-server`, so its hooks pass.
+  (section 1). The script reads command names through `/proc`, as section 4
+  does, and accepts one fixed shape only: its parent may be one `sh` (the
+  wrapper Vibe starts a hook with); the next process up must be
+  `vibe-app-server`; that one's parent must be `vibe-rs`; and that `vibe-rs`
+  must be `AM_PANE_PID` or a direct child of it. Anything else ends with no
+  request. A `vibe -p` that an agent starts through its tool shell has its
+  own `vibe-rs`, whose parent is that tool shell and not the pane root, so it
+  fails the test, also when the tool shell is called `sh`: the walk stops at
+  the first `vibe-rs` and never climbs past it. A child agent runs in the
+  pane's own `vibe-app-server`, so its hooks pass. If a Vibe update changes
+  the shape, every hook goes silent; manual run 1 and the it-7 live
+  recording catch that (`alive` stays 0).
 
 A `claude -p` or `vibe -p` started through a shell tool, and a CLI run
 outside AM, therefore take no slot.
@@ -520,9 +561,13 @@ separate from the early return for the existing hooks. Vibe: AM first parses
 `$VIBE_HOME/hooks.toml` (or `~/.vibe/hooks.toml`) with `smol-toml`, already a
 dependency, only to check it and to look for its own table names. When they
 are absent it appends its tables as text at the end of the file and writes
-nothing else, so every existing byte is kept; a missing file is created. A
+nothing else, so every existing byte is kept; when the file does not end
+with a newline it writes one first; a missing file is created. A
 file that does not parse is left unchanged and logged. Both run at server
-start. A user-level Vibe hooks file needs no trust step (section 1).
+start. A user-level Vibe hooks file needs no trust step (section 1). Every
+AM hook entry has a timeout of 5 s, like the existing ones
+(`server/src/runner.js:1540`). The Vibe `seen` marker files live in one
+folder per run under `$TMPDIR`; AM removes that folder when the pane exits.
 
 **F9. Operation log.** Every hook call is a write and is recorded in the
 operation log like other writes (section 1). That is about four short
@@ -575,7 +620,7 @@ instance `memoryTotalBytes`:
 
 | Route | Purpose | Notes |
 |---|---|---|
-| `POST /api/agents/:id/spawn-guard?from=<id>` | slot events from the hooks | body `{ event: 'acquire' | 'start' | 'stop' | 'settled' | 'seen' | 'reconcile' | 'unguarded', key?, parentKey?, aliveKeys?, runId }`; answer `{ decision: 'allow' | 'deny', reason?, alive, limit, counted }`; needs `X-AM-Request: 1` (403 `request-not-allowed` without it) and `from` (400 `origin-required` without it, from the existing middleware); `from` must equal `:id`, else 403; unknown session or stale run id answers `allow` with `counted: false` |
+| `POST /api/agents/:id/spawn-guard?from=<id>` | slot events from the hooks | body `{ event: 'acquire' | 'start' | 'stop' | 'settled' | 'seen' | 'reconcile' | 'unguarded', key?, parentKey?, aliveKeys?, runId }`; answer `{ decision: 'allow' | 'deny', reason?, alive, limit, counted }`; needs `X-AM-Request: 1` (403 `request-not-allowed` without it) and `from` (400 `origin-required` without it, from the existing middleware); `from` must equal `:id`, else 403; unknown session or stale run id answers `allow` with `counted: false`. Only `acquire` is a decision. For every other event `decision` is always `allow` and the hook ignores the answer: it sends with a 2 s limit and exits 0 whatever happens |
 | `PUT /api/agents/:id/resource-guard?from=<id>` | set or clear the per-agent override | body `{ maxLiveSubagents?, memorySoftBytes?, memoryHardBytes? }` or `null` to clear; 400 for an invalid value, 404 for an unknown agent; `from` is attribution for the operation log, as on other agent writes |
 | `GET /api/agents/:id` and `GET /api/agents` | new field `resources` per agent | see below |
 | `GET /api/agents` | new top-level field `resourceGuard` | `{ totalRssBytes, totalBytes, state: 'ok' | 'over-total' }` |
@@ -643,15 +688,20 @@ with a fake `readProcessTree`:
 - "the total is the sum over all panes, shell panes included, and turns over-total at the total limit" (REQ-19)
 - "crossing the total notifies once until the total is ok again" (REQ-19)
 One test with the real `/proc` reader on a child the test starts itself.
-Implementation: `pane-memory.js`, start and stop with the host in `runner.js`.
+- "isAgentCli is false for shell, files and trace and true for the agent CLIs, as before the move" (REQ-20)
+- "claude and vibe carry processNames; fx carries none" (REQ-20)
+Implementation: `pane-memory.js`, start and stop with the host in
+`runner.js`; in `server/src/config.js` the new `processNames` field and
+`isAgentCli`, moved from `server/src/index.js:1272` with no behaviour change
+and imported back there.
 
-**it-4-hard-limit** - First record, read-only, the process tree of a live
-Claude pane and a live Vibe pane in the first-launch and the resumed shape
-(pid, parent, executable name, command name) into
-`server/test/fixtures/pane-process-trees.json`; the two Codex shapes are
-written from `runner.js:1385-1389`. Tests first, new
+**it-4-hard-limit** - First the fixtures of section 4: the Claude trees are
+recorded read-only from live panes; the Vibe and Codex trees are written (no
+Vibe sign-in is needed for this iteration). Tests first, new
 `server/test/memory-enforcer.test.mjs`, over those fixtures:
-- "over the hard limit the heaviest unprotected descendant gets SIGTERM" (REQ-3)
+- "over the hard limit the heaviest unprotected descendant and its descendants get SIGTERM, children first" (REQ-3)
+- "a Claude pane is protected by its command name before any breadcrumb, and by exactAgentPid after" (REQ-5)
+- "the Vibe app server under vibe-rs is never chosen" (REQ-5)
 - "in every recorded shape the CLI's own processes and the processes between them and the root are never chosen" (REQ-3, REQ-5)
 - "a Codex native binary under a node launcher, with or without bash above it, is never chosen" (REQ-5)
 - "a nested CLI under a tool shell is not protected and can be chosen" (REQ-5)
@@ -669,6 +719,7 @@ written from `runner.js:1385-1389`. Tests first, new
 - "over the total limit the heaviest agent pane is the target when it is over its soft limit; a heavier shell pane is not" (REQ-19)
 - "over the total limit with every agent pane under its soft limit nothing is signalled or stopped, sample after sample" (REQ-19)
 - "over the total limit only one pane is a target at a time" (REQ-19)
+- "a total target still over its soft limit after stage 1, with the sum still over the total, is stopped below its own hard limit" (REQ-19)
 - "with the guard disabled nothing is signalled or stopped" (REQ-11)
 Implementation: `memory-enforcer.js`.
 
@@ -691,7 +742,9 @@ and `server/test/spawn-guard-http.test.mjs`:
 - "a reconcile keeps the child of a listed subagent, a slot younger than 10 s and a slot with an unknown parent" (REQ-7)
 - "a seen event renews a live slot and re-creates a dropped one" (REQ-7)
 - "the sweep drops a Vibe slot not seen for staleSlotSecs and keeps one seen 601 s ago" (REQ-7)
-- "the sweep keeps a Claude slot whose transcript was written since, and one whose transcript cannot be read" (REQ-7)
+- "the sweep keeps a Claude slot whose transcript was written since, and one whose transcript cannot be read, but not past twice staleSlotSecs" (REQ-7)
+- "a slot bound first-in-first-out has the parent 'unknown' unless the sidecar names it, and a reconcile keeps it" (REQ-7)
+- "a quiet session reports no pending slot older than 60 s" (REQ-7)
 - "the sweep reads transcripts at most once a minute per session" (REQ-7)
 - "pane exit clears every slot, the total and unguardedAllows" (REQ-8)
 - "a stale run id is allowed, logged, not counted, and does not raise unguardedAllows" (REQ-9)
@@ -720,6 +773,9 @@ additions to `server/test/repin.test.mjs`, which already covers
 - "installing twice adds each entry once and keeps existing hooks" (REQ-10)
 - "the new entries are added when the older AM hooks are already present" (REQ-10)
 - "a settings.json that does not parse is left unchanged" (REQ-10)
+After the implementation, one denied spawn is made in a Claude pane and its
+transcript lines are saved as
+`server/test/fixtures/claude-denied-spawn.jsonl` for it-10.
 Implementation: `scripts/am-spawn-guard-hook.sh`, entries and their own
 presence check in `installClaudeRepinHook`, the real `readSidecar` and
 `readLastWrote` ports.
@@ -742,7 +798,11 @@ fixtures:
 - "the root's own pre_agent and post_agent post nothing" (REQ-7)
 - "an unreachable AM allows the spawn" (REQ-9)
 - "a hook whose ancestry is sh, vibe-app-server, vibe-rs under the pane root posts; the same chain under a tool shell posts nothing" (REQ-22), run with real processes: the test starts the script under stand-in processes with those names
-- "in a real Vibe pane the hook posts" is checked in manual run 1, which fails when `alive` stays 0 (REQ-22)
+- "a nested vibe-rs whose parent is a tool shell named sh posts nothing" (REQ-22)
+Also in the probe step: the live process tree of a Vibe pane, first launch
+and resumed, replaces the written fixture of it-4, and a `vibe -p` started
+from the pane's tool shell is checked to post nothing. That a real Vibe pane
+posts at all is part of manual run 1 (section 10), not of this test list.
 - "the AM hook tables are added once and other tables are kept byte for byte" (REQ-10)
 - "a hooks.toml that does not parse is left unchanged" (REQ-10)
 Implementation: `scripts/am-vibe-spawn-guard-hook.sh`, the installer. The
@@ -777,8 +837,8 @@ web change follows the `modern-web-guidance` skill.
 `server/test/delegation-pipeline.test.mjs`: "a denied spawn in the child's
 transcript leaves the delegation completed, not uncertain" (REQ-16). It
 passes on today's code (`server/src/delegation-scan.js:29-40`) and is there
-to keep it so; it has no failing run first. Its fixture is the transcript of
-a real denied spawn from manual run 1. Then:
+to keep it so; it has no failing run first. Its fixture is
+`server/test/fixtures/claude-denied-spawn.jsonl`, saved in it-6. Then:
 - `README.md`: settings and defaults, what each limit does, the fail-open
   rule, the known limits of section 1, relaunch to guard a running pane.
 - `docs/adr/0001-resource-guard.md`: `/proc` sampling in place of a cgroup,
@@ -839,11 +899,12 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
     read 1.6 GiB, *Then* the state is `over-soft` and exactly one
     notification was sent. [Resource utilization]
 - **REQ-3** WHEN an agent pane is a hard-limit target, the system shall send
-  `SIGTERM` to the unprotected descendant with the largest subtree memory,
-  and `SIGKILL` if that process is still alive 5 seconds later.
+  `SIGTERM` to the unprotected descendant with the largest subtree memory
+  and to its descendants, and `SIGKILL` to each of them still alive 5
+  seconds later.
   - Scenario: *Given* an agent pane over the hard limit with children of
     1.8 GiB and 0.4 GiB under the CLI, *When* the sample runs, *Then* only
-    the 1.8 GiB child gets `SIGTERM`; *Given* it is alive 5 s later, *Then*
+    the 1.8 GiB child and its own descendants get `SIGTERM`; *Given* it is alive 5 s later, *Then*
     it gets `SIGKILL`. [Fault tolerance]
 - **REQ-4** IF an agent pane is still a hard-limit target on the sample after
   the stage 1 grace, or stage 1 found no unprotected descendant, THEN the
@@ -986,7 +1047,8 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
   pane's own CLI process.
   - Scenario: *Given* a `claude -p` started by a shell tool inside a pane,
     *When* it spawns a subagent, *Then* the hook posts nothing and the pane's
-    count is unchanged. [Integrity]
+    count is unchanged; *Given* a `vibe -p` started by a tool shell inside a
+    Vibe pane, *When* it spawns a subagent, *Then* its hook posts nothing. [Integrity]
 
 Non-functional: the sampler reads `/proc` for every pane each interval; with
 20 panes of 30 processes that is about 1200 small reads per 5 s, done
@@ -997,7 +1059,7 @@ once a minute per pane with live slots, not per sample. [Time behaviour]
 |---|---|---|---|
 | REQ-1 | "the current value is 600 MiB" | `server/test/pane-memory.test.mjs` | it-3 |
 | REQ-2 | "exactly one notification was sent" | `server/test/pane-memory.test.mjs` | it-3 |
-| REQ-3 | "only the 1.8 GiB child gets `SIGTERM`" | `server/test/memory-enforcer.test.mjs` | it-4 |
+| REQ-3 | "only the 1.8 GiB child and its own descendants get `SIGTERM`" | `server/test/memory-enforcer.test.mjs` | it-4 |
 | REQ-4 | "the pane is stopped and the operator is notified" | `server/test/memory-enforcer.test.mjs` | it-4 |
 | REQ-5 | "no signal is sent" | `server/test/memory-enforcer.test.mjs` | it-4 |
 | REQ-6 | "the answer is `deny` with the reason" | `server/test/spawn-guard.test.mjs`, `spawn-guard-http.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-6, it-7 |
@@ -1029,9 +1091,13 @@ once a minute per pane with live slots, not per sample. [Time behaviour]
 - Assumption: a Vibe child that is cancelled fires no `post_agent`. Its slot
   is then dropped by the sweep, up to `staleSlotSecs` after it was last
   seen; until then the session has one slot fewer.
-- Assumption: the executable names in `processNames` for Cursor and Codex
+- Assumption: the command names in `processNames` for Cursor and Codex
   (`cursor-agent`, `codex`) are right; neither CLI runs on this host. A wrong
-  name falls back to protecting every direct child of the root (section 4).
+  name falls back to protecting every direct child of the root (section 4,
+  rule 5). The names for Claude and Vibe were read on this host.
+- Assumption: a Vibe pane's root is `vibe-rs` on a first launch and bash
+  with `vibe-rs` as its child when resumed, as in the probe run. it-7
+  records it from a live pane.
 - Assumption: Claude writes a subagent's `meta.json` before `SubagentStart`
   often enough for the exact binding; when it does not, the oldest pending
   slot is used (section 5).
