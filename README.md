@@ -161,11 +161,15 @@ Set them under **Settings → General → Resource guard**, or as `resourceGuard
 | `sampleIntervalSecs` | `5` | integer, 2 to 30 |
 | `staleSlotSecs` | `1800` | integer, 900 to 86400 |
 
-`PUT /api/config` answers HTTP 400 for an invalid value. A request without the
-`resourceGuard` key keeps the stored value. With `enabled: false` AM sends no
+`PUT /api/config` answers HTTP 400 for an invalid value, for a `resourceGuard`
+key it does not know and for `null`. A request without the `resourceGuard` key
+keeps the stored value. A partial `resourceGuard` body is completed from the
+stored values and then checked. With `enabled: false` AM sends no
 signal, stops no pane and denies no spawn. It still measures, counts and
 notifies, and the API fields stay. A pane stop already under way is completed.
-A change applies to running panes at the next sample.
+A change saved through Settings or `PUT /api/config` applies to running panes
+at the next sample. A hand edit of `am-config.json` applies when Agent Manager
+next reads the file: at start, or when Settings is opened.
 
 ### Memory limits
 
@@ -177,13 +181,15 @@ number is a guard value, not exact accounting.
 - **Hard limit.** Stage 1: AM sends `SIGTERM` to the heaviest process of the
   pane that is not the agent CLI, with its children, and `SIGKILL` after 5
   seconds. If the pane is still over the limit afterwards, stage 2 stops the
-  pane.
+  pane. A pane that could not be stopped is announced once and retried once.
+- **Failed samples.** A pane whose memory sample failed 3 times in a row leaves
+  the total until it samples again, and is never the target for the total
+  limit while its figures are stale.
 - **Total limit.** When all panes together reach `memoryTotalBytes`, AM denies
   new subagents and notifies you, at most once in 10 minutes. It also acts on
   one agent pane: the heaviest one that is at or above its own soft limit. That
   pane goes through both stages, so it can be stopped while under its own hard
   limit. An agent pane under its soft limit is never stopped for the total.
-  While over the total, new spawns are refused.
 
 Memory limits are enforced only for Claude, Codex, Cursor and Vibe, the CLIs
 with process names. Antigravity, opencode, pi, Hermes, OpenClaw, fx and shell
@@ -213,8 +219,10 @@ The hook fails open. If AM does not answer within 3 seconds, or answers with
 an error, the spawn is allowed. The hook then tries to report it, and
 `unguardedAllows` (below) rises only when that report reaches AM. With AM
 down nothing is counted. AM keeps the count in memory. A server restart ends
-every local pane, so the count starts at 0 again. A slot with no end event is
-dropped after `staleSlotSecs`.
+every local pane, so the count starts at 0 again. A live slot not seen for
+`staleSlotSecs` is dropped, unless it is a Claude subagent whose transcript was
+written since (the slot is renewed) or whose transcript cannot be read (the
+slot is kept until twice `staleSlotSecs`).
 
 ### Per-agent override
 
@@ -239,18 +247,21 @@ curl -X PUT "http://127.0.0.1:$AM_PORT/api/agents/$ID/resource-guard?from=$ID" \
 {
   "subagents": { "alive": 2, "total": 5, "limit": 3, "unguardedAllows": 0 },
   "memory": { "rssBytes": 0, "peakBytes": 0, "softBytes": 0, "hardBytes": 0,
-              "state": "ok", "sampledAt": "2026-01-01T00:00:00.000Z" }
+              "state": "ok", "sampledAt": "2026-01-01T00:00:00.000Z",
+              "stale": false }
 }
 ```
 
 `state` is `ok`, `over-soft` or `over-hard`. `memory` is `null` when the pane
 has no local process or has not been sampled yet. `alive` is `null` for CLIs
-whose subagents AM does not count. `GET /api/agents` also returns a top-level
+whose subagents AM does not count, and for a Claude pane whose hook is not
+installed (`reason` is then `hook-not-installed`). `GET /api/agents` also returns a top-level
 `resourceGuard` with `totalRssBytes`, `totalBytes` and `state` (`ok` or
 `over-total`). The Settings group shows the editable settings. The pane header
 shows that pane's values. The total across panes is in `GET /api/agents` only.
-`memory.stale` is `true` when the last memory sample of the pane failed, so
-the figures are old; the header then shows "not updated".
+`memory.stale` is always present. It is `true` when the last memory sample of
+the pane failed, so the figures are old; the header then shows "not updated".
+The Codex started total can be up to 60 seconds old.
 
 ### What each CLI gets
 
@@ -265,8 +276,10 @@ the figures are old; the header then shows "not updated".
 
 ### Known limits
 
-- A pane that was running before this update has no hook. Relaunch it to guard
-  its subagents. Its memory is guarded without a relaunch.
+- The hook is installed once, when Agent Manager starts. If it could not be
+  installed (see the server log), Claude panes show "subagents not counted"
+  until the cause is fixed and Agent Manager is restarted. A relaunch of the
+  pane alone does not change that. Memory is guarded either way.
 - There is no per-pane cgroup. AM samples `/proc` and sends signals itself, so
   a process can grow past a limit between two samples.
 - AM protects the agent CLI and its ancestors by process name. A CLI that

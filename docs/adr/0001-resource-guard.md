@@ -25,7 +25,9 @@ create a cgroup per pane.
 3. **AM is the single counter, kept in memory.** Hooks report events and AM
    decides. A server restart ends every local pane, so the count restarts at 0
    and no file needs to be kept in step. Stale slots are dropped after a
-   timeout.
+   timeout. A live slot not seen for `staleSlotSecs` is dropped, unless it is a
+   Claude subagent whose transcript was written since (renewed) or cannot be
+   read (kept until twice `staleSlotSecs`).
 4. **Protection by process name.** The agent CLI and its ancestors are never
    signalled. They are found by the process names of the CLI catalog entry.
    Only Claude, Codex, Cursor and Vibe have process names. Other agent CLIs

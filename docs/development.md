@@ -136,21 +136,29 @@ session is at its limit. `PostToolUse`, `PostToolUseFailure`, `SubagentStart`,
 entries into `$CLAUDE_CONFIG_DIR/settings.json` at start. It appends to the
 existing hook lists, skips an entry whose command already names the script, and
 leaves the file alone if it cannot be read or `hooks` is not an object. It does
-nothing when `CLAUDE_CONFIG_DIR` is unset. A pane started before the install
-has no hook until it is relaunched.
+nothing when `CLAUDE_CONFIG_DIR` is unset. If the install failed (see the server
+log), Claude panes show "subagents not counted" until the cause is fixed and
+Agent Manager is restarted. A relaunch of the pane alone does not change that.
 
-**Gates.** The script exits 0 with no output unless all of these hold:
+**Gates.** The script exits 0 with empty stdout unless all of these hold:
 `AM_ID` and `AM_RUN_ID` are set and contain only letters, digits, `_` and `-`;
 `AM_PANE_PID` and `AM_PORT` are numbers; `AM_CLI` is `claude`; `jq` and `curl`
 exist; `CLAUDE_CODE_ENTRYPOINT` is `cli`; and `CLAUDE_PID` is the pane's
 process or its direct child. The last two keep a nested `claude` started by a
-tool from taking slots. `AM_HOST` defaults to `127.0.0.1`.
+tool from taking slots. `AM_HOST` defaults to `127.0.0.1`. The script writes
+one stderr line, and still exits 0, when `jq` or `curl` is missing, when
+`/proc/$CLAUDE_PID/stat` cannot be read, and when a `PreToolUse` for `Agent` has
+no `tool_use_id`.
 
 **Fail open.** No answer within the timeout (3 s for an acquire, 2 s for other
-events), a non-200 status or an unreadable body allows the spawn. The script
-writes one line to stderr and, for an acquire, tries to send one `unguarded`
-event. AM counts it only if that event reaches AM; with AM down nothing is
-counted.
+events) or a non-200 status on an acquire allows the spawn. The script writes
+one stderr line with the curl exit code and the HTTP status, and sends one
+`unguarded` event. AM counts it only if that event reaches AM; with AM down
+nothing is counted. A 200 answer with an unreadable body allows the spawn with
+one stderr line and no `unguarded` event.
+
+**Limits.** A `Stop` reports the running subagents (`aliveKeys`), at most 64.
+With more, AM answers HTTP 400 and the reconcile is dropped.
 
 **Test.**
 
