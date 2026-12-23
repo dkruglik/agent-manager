@@ -21,7 +21,7 @@ import { boardsConfig, createBoards } from './boards.js';
 import { frameAncestors, frameAncestorOrigins } from './framing.js';
 import {
   PORT, BIND_HOST, INTERNAL_HOST, PUBLIC_DIR, DATA_DIR, MESSENGERS, WORKSPACES_DIR, SKILLS_DIR, STATE_DIR,
-  ensureDirs, cliCatalog, cliById, slugify, workspacePath, cleanRelPath, refreshVersions, PASSIVE_CLIS, isRemote, launchChoice, chatCredentialValues,
+  ensureDirs, cliCatalog, cliById, slugify, workspacePath, cleanRelPath, refreshVersions, PASSIVE_CLIS, isAgentCli, isRemote, launchChoice, chatCredentialValues,
 } from './config.js';
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
 import { createResourceGuardKeeper, checkResourceGuard, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
@@ -48,7 +48,7 @@ import {
   waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, runIdOf, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
-  refreshVibePin, adoptVibeSession,
+  refreshVibePin, adoptVibeSession, setResourceGuardSource,
 } from './runner.js';
 import { vibeTranscriptPath, vibeTranscriptWithMarker } from './vibe-conversation.js';
 
@@ -1273,7 +1273,6 @@ api.get('/api/sessions/:id/attachments/:attachmentId/raw', (req, res, next) => {
 // guess its way around. Only two rules are structural, because prose can't hold
 // them: nobody may prompt or stop ITSELF (an instant self-loop), and shell and
 // the passive panes take no prompts.
-const isAgentCli = (cli) => cli !== 'shell' && !PASSIVE_CLIS.includes(cli);
 const promptable = (s) => isAgentCli(s.cli) && !!cliById(s.cli);
 const clamp = (n, lo, hi, dflt) => (Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : dflt);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -2332,6 +2331,7 @@ const AM_CONFIG_FILE = AM_CONFIG_PATH;
 const spaceNamespace = () => (process.env.SPACE_ID || '').split('/')[0] || '';
 const defaultArtifactsSpace = () => (spaceNamespace() ? `${spaceNamespace()}/agent-artifacts` : '');
 const resourceGuardKeeper = createResourceGuardKeeper();
+setResourceGuardSource(() => resourceGuardKeeper.current());
 function loadAmConfig() {
   const stored = readSettingsFile(AM_CONFIG_FILE);
   if (!stored.unreadable) return normalizeAmConfig(stored.value || {});

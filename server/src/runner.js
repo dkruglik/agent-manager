@@ -28,6 +28,10 @@ import {
 import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
 import { withCpuHints } from './resources.js';
+import { createPaneMemorySampler } from './pane-memory.js';
+import { readProcessTree } from './proc-tree.js';
+import { sendToAll } from './push.js';
+import { RESOURCE_GUARD_DEFAULTS, effectiveResourceGuard } from './resource-guard-config.js';
 
 // libghostty-vt ships prebuilts for linux x64/arm64 and macOS arm64. Loading it
 // is guarded so a platform without a prebuilt still boots and says so, rather
@@ -201,6 +205,46 @@ const MAX_ROWS = 500;
 
 const hosts = new Map(); // session id -> host
 const stopping = new Set();
+
+// Per-pane memory sampler (resource guard). index.js supplies the instance
+// settings; until then the defaults apply. One sampler for the process; each
+// host runs a timer that samples its own pane every sampleIntervalSecs.
+let instanceGuard = () => RESOURCE_GUARD_DEFAULTS;
+export function setResourceGuardSource(fn) { instanceGuard = fn; }
+const guardIgnoredLogged = new Set();
+const paneMemory = createPaneMemorySampler({
+  ports: {
+    readProcessTree,
+    notifyOperator: ({ title, body }) => sendToAll({ title, body, url: '/' }),
+    clock: Date.now,
+    log: (line) => console.warn(line),
+  },
+  settings: (session) => (session
+    ? effectiveResourceGuard(instanceGuard(), session.resourceGuard, {
+      onIgnored: () => {
+        if (guardIgnoredLogged.has(session.id)) return;
+        guardIgnoredLogged.add(session.id);
+        console.warn(`[resource-guard] override of ${session.id} no longer fits the instance limits; its memory keys are ignored`);
+      },
+    })
+    : instanceGuard()),
+});
+export const paneMemoryRead = (id) => paneMemory.read(id);
+export const paneMemoryTotal = () => paneMemory.total();
+
+function startPaneMemorySampling(session, host) {
+  const tick = async () => {
+    host.memTimer = null;
+    if (hosts.get(session.id) !== host) return;
+    const current = list().find((x) => x.id === session.id) || session;
+    try { await paneMemory.sample(current, host); } catch (e) { console.warn(`[resource-guard] sample of ${session.id} failed: ${(e && e.message) || e}`); }
+    if (hosts.get(session.id) !== host) return;
+    host.memTimer = setTimeout(tick, instanceGuard().sampleIntervalSecs * 1000);
+    host.memTimer.unref?.();
+  };
+  host.memTimer = setTimeout(tick, 0);
+  host.memTimer.unref?.();
+}
 
 function djb2(s) {
   let h = 5381;
@@ -2609,6 +2653,9 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     if (host.gridTimer) { clearTimeout(host.gridTimer); host.gridTimer = null; }
     if (host.traceHistoryTimer) { clearTimeout(host.traceHistoryTimer); host.traceHistoryTimer = null; }
     if (host.sampleTimer) { clearTimeout(host.sampleTimer); host.sampleTimer = null; }
+    if (host.memTimer) { clearTimeout(host.memTimer); host.memTimer = null; }
+    paneMemory.clear(session.id);
+    guardIgnoredLogged.delete(session.id);
     if (host.resizeCapture) {
       clearCaptureTimers(host.resizeCapture);
       try { host.resizeCapture.vt.dispose(); } catch {}
@@ -2622,6 +2669,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   });
 
   hosts.set(session.id, host);
+  startPaneMemorySampling(session, host);
   launched.add(session.id);
   stopping.delete(session.id);
   if (!persistedHistory && captureResize) hydrateTraceHistory(session, host);
