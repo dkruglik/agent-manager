@@ -24,6 +24,7 @@ import {
   ensureDirs, cliCatalog, cliById, slugify, workspacePath, cleanRelPath, refreshVersions, PASSIVE_CLIS, isRemote, launchChoice, chatCredentialValues,
 } from './config.js';
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
+import { createResourceGuardKeeper, checkResourceGuard, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
 import { startModelCatalog, launchOptions, refreshModelLists, checkLaunchChoice } from './model-catalog.js';
 import { createSkillsService, skillTargetDirs, retiredSkillTargetDirs } from './skills.js';
@@ -293,11 +294,14 @@ app.use('/board', (req, res) => boards.proxy(req, res));
 app.use(requestAdmission(requestPolicy));
 const api = apiRoutes(app, createValidator({ cliExists: cliById, sessionExists: store.get, groupExists: groups.get }));
 const jsonBody = express.json();
+const jsonBodyLoose = express.json({ strict: false });
 app.use((req, res, next) => {
   // Attachments are raw streaming bodies. Skip JSON parsing even when browser
   // metadata claims application/json, or the global parser would consume a
   // JSON file (and reject mislabeled image bytes) before the upload route.
   if (req.method === 'POST' && /^\/api\/(?:sessions\/[^/]+\/attachments|files\/[^/]+\/upload)$/.test(req.path)) return next();
+  // The resource-guard override route takes `null` to clear, which a strict parser refuses.
+  if (req.method === 'PUT' && /^\/api\/agents\/[^/]+\/resource-guard$/.test(req.path)) return jsonBodyLoose(req, res, next);
   return jsonBody(req, res, next);
 });
 
@@ -2251,7 +2255,7 @@ const revisionOf = (raw) => crypto.createHash('sha1').update(raw).digest('hex').
 // A settings write is read-check-write, and it has to be all three or nothing.
 // It runs synchronously from the read to the rename inside one request handler,
 // so no other request can land between the precondition and the commit.
-function commitSettings(file, value, base) {
+function commitSettings(file, value, base, finalize) {
   const stored = readSettingsFile(file);
   if (stored.unreadable) {
     return { refused: { status: 409, body: { code: 'unreadable', error: `the saved file was left as it is — ${stored.unreadable}` } } };
@@ -2274,6 +2278,7 @@ function commitSettings(file, value, base) {
       },
     };
   }
+  if (finalize) value = finalize(stored.value);
   const raw = `${JSON.stringify(value, null, 2)}\n`;
   writeJsonAtomic(file, raw);
   return { rev: revisionOf(raw) };
@@ -2326,9 +2331,12 @@ function loadSecretNotes() {
 const AM_CONFIG_FILE = AM_CONFIG_PATH;
 const spaceNamespace = () => (process.env.SPACE_ID || '').split('/')[0] || '';
 const defaultArtifactsSpace = () => (spaceNamespace() ? `${spaceNamespace()}/agent-artifacts` : '');
+const resourceGuardKeeper = createResourceGuardKeeper();
 function loadAmConfig() {
   const stored = readSettingsFile(AM_CONFIG_FILE);
-  return normalizeAmConfig(stored.unreadable ? {} : (stored.value || {}));
+  if (!stored.unreadable) return normalizeAmConfig(stored.value || {});
+  // An unreadable file must not reset the guard to its defaults.
+  return { ...normalizeAmConfig({}), resourceGuard: resourceGuardKeeper.current() };
 }
 function normalizeAmConfig(saved) {
   return {
@@ -2359,6 +2367,9 @@ function normalizeAmConfig(saved) {
     // Rules for every agent of a CLI, per CLI (agent-permissions.js). Claude
     // reads them on each launch; Cursor has them written to its own file.
     agentPermissions: normalizeAgentPermissions(saved.agentPermissions),
+    // Subagent and memory limits (resource-guard-config.js). An invalid stored
+    // value keeps the last good one and logs.
+    resourceGuard: resourceGuardKeeper.normalize(saved.resourceGuard),
   };
 }
 // Cursor reads its permissions from its own file, so they are written there on
@@ -2409,6 +2420,8 @@ api.put('/api/config', async (req, res) => {
   }
   const permissionProblem = checkAgentPermissions(b.agentPermissions);
   if (permissionProblem) return res.status(400).json({ code: 'invalid-input', error: permissionProblem });
+  const guardProblem = checkResourceGuard(b.resourceGuard === null ? {} : b.resourceGuard);
+  if (guardProblem) return res.status(400).json({ code: 'invalid-input', error: guardProblem });
   const cfg = {
     artifacts: {
       enabled: !!(b.artifacts?.enabled ?? true),
@@ -2431,7 +2444,12 @@ api.put('/api/config', async (req, res) => {
   // result — and is refused if the ground moved under it.
   let commit;
   try {
-    commit = commitSettings(AM_CONFIG_FILE, cfg, baseOf(req));
+    // An omitted resourceGuard keeps the stored one: a client that does not know
+    // the key must not reset the guard. Read inside the revision-guarded commit.
+    commit = commitSettings(AM_CONFIG_FILE, cfg, baseOf(req), (stored) => {
+      cfg.resourceGuard = b.resourceGuard === undefined ? resourceGuardKeeper.normalize(stored?.resourceGuard) : resourceGuardKeeper.normalize(b.resourceGuard);
+      return cfg;
+    });
   } catch (e) {
     // Saying ok here is how a setting silently goes back to what it was on the
     // next load. The client keeps the change and offers Retry instead.
@@ -3983,6 +4001,19 @@ api.put('/api/sessions/:id', (req, res) => {
   const existing = store.get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'not found' });
   res.json(store.update(existing.id, { name: name.trim() }));
+});
+
+// Per-agent override of the resource guard: { maxLiveSubagents?, memorySoftBytes?,
+// memoryHardBytes? }, or null to clear. Refused when the merged result breaks a rule.
+api.put('/api/agents/:id/resource-guard', (req, res) => {
+  const s = store.get(req.params.id);
+  if (!s) return res.status(404).json({ error: 'not found' });
+  const body = req.body === undefined ? null : req.body;
+  const instance = loadAmConfig().resourceGuard;
+  const problem = body === null ? null : checkOverride(body, instance);
+  if (problem) return res.status(400).json({ code: 'invalid-input', error: problem });
+  store.update(s.id, { resourceGuard: body === null ? undefined : body });
+  res.json({ resourceGuard: body, effective: effectiveResourceGuard(instance, body) });
 });
 
 // ---------- archiving ----------

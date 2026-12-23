@@ -1,0 +1,151 @@
+// Resource guard settings through the real server: /api/config and the override route.
+// Run with: node test/resource-guard-api.test.mjs  (from server/)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { nativeFetch as fetch } from './native-client.mjs';
+import { freePort } from './free-port.mjs';
+
+const { SPACE_ID, AM_DISTRIBUTE_SKILLS, ...BASE_ENV } = process.env;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const GIB = 1024 ** 3;
+
+async function boot(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
+  const dataDir = path.join(root, 'data');
+  const home = path.join(root, 'home');
+  fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const port = await freePort();
+  const server = spawn('node', ['src/index.js'], {
+    env: { ...BASE_ENV, PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  server.stdout.on('data', () => {});
+  server.stderr.on('data', () => {});
+  t.after(async () => {
+    server.kill('SIGTERM');
+    await Promise.race([new Promise((r) => server.once('exit', r)), sleep(3000)]);
+    for (let i = 0; i < 5; i++) { try { fs.rmSync(root, { recursive: true, force: true }); break; } catch { await sleep(100); } }
+  });
+  const api = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 80; i++) {
+    if (await fetch(`${api}/api/health`).then((r) => r.ok).catch(() => false)) break;
+    await sleep(250);
+  }
+  const call = async (route, method = 'GET', body) => {
+    const r = await fetch(`${api}${route}`, {
+      method, headers: { 'content-type': 'application/json', 'x-am-origin': 'operator', 'x-am-request': '1' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  const config = () => call('/api/config');
+  const save = async (extra, base) => {
+    const cur = await config();
+    return call(`/api/config?base=${encodeURIComponent(base ?? cur.body.rev ?? '')}`, 'PUT', extra);
+  };
+  const newAgent = async () => (await call('/api/sessions', 'POST', { cli: 'files', path: '.', name: 'guard' })).body.id;
+  return { dataDir, call, config, save, newAgent };
+}
+const stored = (env) => JSON.parse(fs.readFileSync(path.join(env.dataDir, 'am-config.json'), 'utf8'));
+
+test('PUT /api/config with an invalid resourceGuard answers 400 and stores nothing', async (t) => {
+  const env = await boot(t);
+  const before = await env.config();
+  assert.equal(before.body.resourceGuard.maxLiveSubagents, 3);
+  for (const bad of [{ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, { memoryHardBytes: 3 * GIB, memoryTotalBytes: 2 * GIB }, { maxLiveSubagents: 0 }, 'x']) {
+    const r = await env.save({ resourceGuard: bad });
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+  }
+  assert.equal(fs.existsSync(path.join(env.dataDir, 'am-config.json')), false);
+  assert.deepEqual((await env.config()).body.resourceGuard, before.body.resourceGuard);
+});
+
+test('a settings save round-trips resourceGuard', async (t) => {
+  const env = await boot(t);
+  const r = await env.save({ resourceGuard: { maxLiveSubagents: 5, enabled: false } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.resourceGuard.maxLiveSubagents, 5);
+  assert.equal(r.body.resourceGuard.enabled, false);
+  const got = (await env.config()).body.resourceGuard;
+  assert.equal(got.maxLiveSubagents, 5);
+  assert.equal(got.memoryHardBytes, 2684354560);
+  assert.equal(stored(env).resourceGuard.maxLiveSubagents, 5);
+});
+
+test('a settings save that omits resourceGuard keeps the stored value', async (t) => {
+  const env = await boot(t);
+  assert.equal((await env.save({ resourceGuard: { maxLiveSubagents: 5 } })).status, 200);
+  const r = await env.save({ archive: { after: 'week' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.resourceGuard.maxLiveSubagents, 5);
+  assert.equal(stored(env).resourceGuard.maxLiveSubagents, 5);
+  assert.equal((await env.config()).body.archive.after, 'week');
+});
+
+test('two settings saves on the same base revision: the second is refused and resourceGuard is the first one\'s', async (t) => {
+  const env = await boot(t);
+  assert.equal((await env.save({ resourceGuard: { maxLiveSubagents: 2 } })).status, 200);
+  const base = (await env.config()).body.rev;
+  const first = await env.save({ resourceGuard: { maxLiveSubagents: 6 } }, base);
+  assert.equal(first.status, 200);
+  const second = await env.save({ resourceGuard: { maxLiveSubagents: 9 } }, base);
+  assert.equal(second.status, 409);
+  assert.equal((await env.config()).body.resourceGuard.maxLiveSubagents, 6);
+});
+
+test('the override route stores a valid override, refuses an invalid one with 400, and null clears it', async (t) => {
+  const env = await boot(t);
+  const id = await env.newAgent();
+  const route = `/api/agents/${id}/resource-guard?from=operator`;
+  const ok = await env.call(route, 'PUT', { maxLiveSubagents: 1 });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.deepEqual(ok.body.resourceGuard, { maxLiveSubagents: 1 });
+  assert.equal(ok.body.effective.maxLiveSubagents, 1);
+  for (const bad of [{ maxLiveSubagents: 0 }, { maxLiveSubagents: 'a' }, { memorySoftBytes: 1 }, { memoryHardBytes: 1 * GIB }, [], 5]) {
+    const r = await env.call(route, 'PUT', bad);
+    assert.equal(r.status, 400, JSON.stringify([bad, r.body]));
+  }
+  const sessions = fs.readFileSync(path.join(env.dataDir, 'sessions.json'), 'utf8');
+  assert.match(sessions, /"maxLiveSubagents": ?1/);
+  const cleared = await env.call(route, 'PUT', null);
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.resourceGuard, null);
+  assert.equal(cleared.body.effective.maxLiveSubagents, 3);
+});
+
+test('the override route answers 404 for an unknown agent', async (t) => {
+  const env = await boot(t);
+  const r = await env.call('/api/agents/nope/resource-guard?from=operator', 'PUT', { maxLiveSubagents: 1 });
+  assert.equal(r.status, 404);
+});
+
+test('an override hard limit above the instance total, or a soft limit above the instance hard limit, is refused with 400', async (t) => {
+  const env = await boot(t);
+  const id = await env.newAgent();
+  const route = `/api/agents/${id}/resource-guard?from=operator`;
+  const hard = await env.call(route, 'PUT', { memorySoftBytes: 2 * GIB, memoryHardBytes: 5 * GIB });
+  assert.equal(hard.status, 400);
+  assert.match(hard.body.error, /memoryHardBytes/);
+  const soft = await env.call(route, 'PUT', { memorySoftBytes: 3 * GIB });
+  assert.equal(soft.status, 400);
+  assert.match(soft.body.error, /memoryHardBytes/);
+});
+
+test('an instance change that makes a stored override invalid is accepted, and that session uses the instance values', async (t) => {
+  const env = await boot(t);
+  const id = await env.newAgent();
+  const route = `/api/agents/${id}/resource-guard?from=operator`;
+  assert.equal((await env.call(route, 'PUT', { maxLiveSubagents: 2, memoryHardBytes: 2 * GIB })).status, 200);
+  const r = await env.save({ resourceGuard: { memorySoftBytes: Math.round(2.2 * GIB), memoryHardBytes: Math.round(2.6 * GIB) } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  // the same override body, stored earlier, now resolves to the instance memory keys
+  const again = await env.call(route, 'PUT', { maxLiveSubagents: 2 });
+  assert.equal(again.body.effective.memoryHardBytes, Math.round(2.6 * GIB));
+  const sessions = fs.readFileSync(path.join(env.dataDir, 'sessions.json'), 'utf8');
+  assert.match(sessions, /"maxLiveSubagents": ?2/);
+});

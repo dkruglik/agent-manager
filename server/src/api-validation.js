@@ -114,6 +114,7 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
     if (!prompt && ((mediaType && mediaType !== 'application/json') || (!mediaType && hasBody))) {
       throw new ApiError(415, 'unsupported-media-type', 'Use application/json for this request.');
     }
+    if (route === '/api/agents/:id/resource-guard') return; // null clears; the route checks the body
     const b = prompt && typeof req.body === 'string' ? {} : object(req.body === undefined ? {} : req.body, 'body');
     if (prompt) {
       optional(b, 'from'); optional(b, route === '/api/agents' || route === '/api/agents/adopt' ? 'prompt' : 'text', text, { empty: true });
