@@ -1,47 +1,44 @@
 # Review — docs/plans/subagent_memory_guard.plan.md (:check)
 
-Verdict: fail
+Verdict: pass
 
-Round 7, checked on 2026-12-24 on branch `feature/subagent-memory-guard` at
-`8edb1d2`, by an agent that did not write the plan. No branch argument was given,
+Round 8, checked on 2026-12-24 on branch `feature/subagent-memory-guard` at
+`9058839`, by an agent that did not write the plan. No branch argument was given,
 so spec ↔ code conformance (A4) was skipped. Three new independent skeptics (S1,
 S2, S3) read the plan and the code without seeing each other's output or the
-earlier reviews; a finding is confirmed at 2 of 3. The main agent re-checked the
-Major finding against the plan text and the Codex finding against
-`server/src/runner.js`. Vibe was not run (its sign-in has expired); its installed
-files were read.
+earlier reviews; a finding is confirmed at 2 of 3. Vibe was not run (its sign-in
+has expired); its installed files were read.
 
-No skeptic found a Blocker or a Critical. The plan fails, narrowly, on **one**
-confirmed finding of severity Major. It comes from the `stopped` set added in
-round 6 and is a correction of two sentences plus one test. Everything else
-confirmed is Minor.
+None of the three skeptics found a Blocker, Critical, Important or Major finding.
+Five Minor findings are confirmed; each is one sentence or one test. No blocker is
+open.
 
-Round 6 is closed. I1 (the node-launcher clause) is removed and no text or test
-still depends on it; I2 and M1 (stopped keys, a dropped slot) are fixed: the
-`stopped` set is in the data model, a reconcile and a `seen` event add a key they
-do not hold unless it was stopped, and the tests are listed; m1 to m3 are
-addressed.
+Round 7 is closed. M1 (a stop processed before its own start) is fixed: a start
+for a key in `stopped` has two cases told apart by `everLive`, each with an it-5
+test, and S1 walked every order of stop, start, settled and reconcile without
+finding one where the text gives no answer or two answers. The bind question is
+settled in the same text. m1 to m5 of round 7 are addressed: a pane stop that has
+begun is completed, a shell pane gets the soft-limit notification only, Codex is
+matched by prefix with the same test as `server/src/runner.js:1418`, the Vibe
+re-run is an assumption with a probe step, and a lost restart is a known limit.
 
 Structure (A1, A5, A6) is sound: all 11 sections are present, `REQ-1` to `REQ-22`
-are unique, each has a Gherkin scenario, every quoted scenario fragment of the
-traceability table exists in its REQ, every test file of the table is listed in
-the named iteration, every iteration test names a REQ, the frontmatter todos match
-the iteration headings one to one, the numbers agree across sections, and the last
-iteration covers the README, an ADR, the release guide, full verification and the
-manual runs. The three points for the owner read the same in the header, the
-"Total limit" row, F2, REQ-19 and the assumptions list.
+are unique, each is worded in EARS style and has a Gherkin scenario, every quoted
+scenario fragment of the traceability table exists in its REQ, every test file of
+the table is listed in the named iteration, every iteration test names a REQ, the
+frontmatter todos match the iteration headings one to one, the numbers agree
+across sections, and the last iteration covers the README, an ADR, the release
+guide, full verification and the manual runs. The code citations checked this
+round hold (`runner.js:1385-1425`, `:1617-1618`, `:1664`, `:2386`, `:3830`;
+`traces.js:3846-3868`; `index.js:1272`; `scripts/am-claude-approval-hook.sh:16-26`).
 
-**Items the author kept, as asked:**
+**Item the author kept, as asked:**
 
-- `flow-reconcile-before-start-double-count`: **accepted, not a finding.** 3/3.
-  Toward denying, at most 60 s, and narrower than stated: a background spawn has
-  settled before the main agent's `Stop`, and Vibe has no reconcile. S2 notes
-  that the first-in-first-out known limit covers the effect, not this cause.
-- `vibe-helper-names-no-test`: **accepted.** 3/3. A name the it-7 recording adds
-  comes with the replaced fixture, and the it-4 test "in every recorded shape ...
-  never chosen" runs over that fixture.
-- `req20-shell-notification-untested`: **confirmed, Minor**, by all three. It is
-  m2 below.
+- `test-codex-fixture-name`: **accepted, not a finding.** 3/3. The plan says the
+  fixtures prove the rules and not the real name, and states the consequence of a
+  wrong name. S3 found a name the repository already treats as real:
+  `server/test/repin.test.mjs:200` has a native Codex process named `codex-x64`.
+  Using it in one it-4 fixture is part of m5 below.
 
 Notes, not findings:
 
@@ -52,48 +49,36 @@ Notes, not findings:
 
 ## Confirmed findings (>=2/3) — id, severity, evidence file:line, quote
 
-### Major
-
-**M1 `flow-stop-before-start`** — 3/3 (S1 Major, S2 Minor, S3 Important), confidence medium
-- Quote, plan L512-516 (F4 step 1): "A start for a key in `stopped` (a Vibe child that ended a turn and got another message) records the live slot again and takes the key out of `stopped`; `total` is not raised, because the key is already in `everLive`."
-- Quote, plan L518-520 (F4 step 2): "AM removes the live slot and adds the key to `stopped`. An unknown key is only added to `stopped`."
-- Evidence: plan-internal. The start hook and the stop hook are separate processes; the start post has a 2 s limit and the start handler reads the sidecar first, so a stop can be processed before the start of the same subagent (a subagent that ends at once, a slow start post).
-- What breaks:
-  - The stop puts the unknown key into `stopped`. The late start then takes the stopped-key branch, which is written for a Vibe child that runs again but is not limited to Vibe keys.
-  - A subagent that has already ended gets a live slot. With a known parent the next reconcile drops it; with an unreadable sidecar the parent is `'unknown'`, every reconcile keeps it, and only the sweep removes it after 1800 s to 3600 s. One of the three slots is held meanwhile.
-  - The reason given for `total` is false in this order: the key was never live, so it is not in `everLive`, and a subagent that ran is not counted in `total`.
-  - No it-5 test has a stop that arrives before its start.
-- Likelihood: low for Claude (the start hook normally ends before the subagent runs), not probed. The text defect stands in any case.
-- Direction for the fix: a start for a key in `stopped` that was never live (not in `everLive`) records no slot and raises `total` once; or limit the stopped-key branch to Vibe keys. Add the test "a stop that arrives before its start leaves no live slot".
+No finding of severity Blocker, Critical, Important or Major.
 
 ### Minor
 
-**m1 `enforcer-stage2-kill-ignores-disable`** — 3/3, confidence medium. Quote L469-470: "After the stop escalation (`stopEscalateMs`), any recorded descendant that is still alive ... gets `SIGKILL`." The stage 1 timer reads `enabled` again (L458-459); this one does not, and REQ-11 says no signal is sent while the guard is disabled. Either read `enabled` here too or state that a pane stop already under way is completed.
+**m1 `consist-guard-disabled-row`** — 2/3 (S1, S2), confidence high. Quote L232 (section 2): "`resourceGuard.enabled: false`: no signal, no pane stop, no deny." F2 step 4 (L475-477) and REQ-11 now say "A pane stop that has begun is completed even if the guard is disabled meanwhile", which includes a `SIGKILL` of the recorded descendants. The decision row lacks that exception, and no it-4 test covers it (the two disabled tests cover the grace and a guard disabled from the start).
 
-**m2 `req20-shell-notification`** — 3/3, confidence high. Quote L1100-1102 (REQ-20 scenario): "one notification is sent". The it-4 shell test (L768) checks "is reported and nothing is signalled" and no test checks the notification. S3 adds that a shell pane at 3 GiB crosses the soft limit (F1 step 3) and the hard limit (F2 step 7), which gives two notifications by the rules, not one.
+**m2 `limit-fifo-direction`** — 2/3 (S1, S3), confidence medium. Quote L528-529: "removes the pending slot the start would have bound". Without a readable sidecar that is the oldest pending slot, which can belong to another spawn; that spawn is then uncounted until its own start arrives, and one more acquire can pass meanwhile. The first-in-first-out known limit says "The error is toward denying" (L207-208); for this case it is toward allowing, for a short time.
 
-**m3 `assume-codex-wrong-name`** — 3/3 on the same paragraph (S1 Minor, S2 Minor, S3 Important), confidence medium. Quote L1162-1167: "Two consequences of a wrong name, both before the pane's first breadcrumb only: on a first launch the CLI's children are protected, so stage 1 finds nothing and stage 2 stops the pane; ... The existing code already relies on the name `codex` (`runner.js:1418`)."
-- `server/src/runner.js:1418` is a prefix test, `identity.comm.startsWith('codex')`; the plan's `processNames` reads as an exact match and does not say which it is (S1).
-- "before the pane's first breadcrumb only" does not hold when the real name does not start with `codex`: `runner.js:1617-1618` trusts a Codex breadcrumb only through that same name test, and `runner.js:1664` sets `exactAgentPid` only after it, so the window is then the whole launch (S3; checked by the main agent).
-- "stage 1 finds nothing" is too strong: rule 5 protects only the direct children of the root, so a process below them can still be chosen (S2).
-- Direction: match Codex by prefix as the runner does, so that the two name tests cannot disagree, and correct the two sentences. See the severity delta.
+**m3 `notify-while-disabled`** — 2/3 (S2, S3), confidence medium. REQ-19 begins "WHILE the guard is enabled"; F1 step 6 (L436-437: "AM notifies the operator when the state turns `over-total`") and the "Guard disabled" row ("Sampling, counting and the API fields stay") do not say whether the total notification, or the soft-limit one of F1 step 3, is sent while `enabled` is false. No test covers it.
 
-**m4 `flow-vibe-rerun-unprobed`** — 2/3 (S3 Minor, S1 as a remark), confidence medium. Quote L551-552: "A child that gets another message fires `pre_agent` again, which is a start (step 1), not a seen event." The probes in section 1 show one `pre_agent` per child; the behaviour is stated as a fact, is not in the assumptions list and is not in it-7's probe. S1 found support in Vibe's installed files (the hook scope is per turn, `vibe/app_server/_local_client_hooks.py:402`). The start-for-stopped rule and the new known limit rest on it.
+**m4 `flow-soft-notification-on-jump`** — 2/3 (S1, S3), confidence low. Quote L427: "At or above the soft limit the state is `over-soft`; the first time in a launch AM sends one operator notification". F1 step 3 names the states `ok` and `over-soft` only. A pane that goes from under the soft limit straight to over the hard limit is `over-hard` and never literally `over-soft`; the REQ-20 scenario expects the soft-limit notification there. One clause ("`over-hard` counts as at or above the soft limit") and a test of the jump close it.
 
-**m5 `flow-lost-restart-uncounted`** — 2/3 (S1 Minor, S3 Minor), confidence medium. Quote L550-551: "It records the live slot if it has none and the key is not in `stopped`". When the start post of a Vibe child that runs again is lost, the key stays in `stopped`, its `seen` events record nothing, and the running child is not counted until it ends. Toward allowing; not among the known limits.
+**m5 `test-codex-prefix`** — 2/3 (S1, S3), confidence high. Quote L301-302: "or starts with an entry that ends in `*`". No test exercises the prefix form: the it-3 test covers which CLIs carry `processNames`, and the it-4 Codex fixtures use the exact name `codex`, so an exact-match implementation would pass every test. One it-4 fixture with the name `codex-x64` (`server/test/repin.test.mjs:200`) and an unrelated name that must not match would prove it.
 
 ### Severity delta
 
 | Finding | S1 | S2 | S3 | Calibrated | Reason |
 |---|---|---|---|---|---|
-| M1 | Major | Minor | Important | Major | the text contradicts itself and a dead slot can be held up to an hour; the order is unlikely for Claude |
-| m3 | Minor | Minor | Important | Minor | the plan states the risk as an assumption; it needs a Codex binary whose name does not start with `codex`, and then AM's existing Codex pinning does not work either; the paragraph's wording is wrong in three places |
+| m1 to m5 | Minor | Minor | Minor | Minor | unanimous where raised |
 
 ## Unconfirmed (1/3, FYI)
 
-- `flow-stopped-start-bind` (S3, Important). F4 step 1 says "AM binds a pending slot by the rules of section 5" before the sentence on stopped keys, and does not say whether a start for a stopped key binds. If it does, a Vibe child that runs again takes the pending slot of a new child (Vibe always binds the oldest), and `alive` is one too low until that child starts. One sentence ("a start for a stopped key binds nothing") and a test with a pending slot present would close it. Worth doing together with M1.
-- `doc-intended-outcome-unqualified` (S2, Minor). Quote L174-175: "a session cannot have more live subagents than its limit"; manual run 1 passes when "`alive` never exceeds 3". The known limits and REQ-6 state exceptions; these two places do not.
-- `test-codex-fixture-name` (S1, Minor). The it-4 Codex fixtures are written from a code comment that gives no command name for the native binary, so "a Codex native binary under a node launcher ... is never chosen" proves nothing about the real name.
+- `flow-start-for-dropped-key` (S2, Minor). F4 step 1 gives cases for a key that is live and for a key in `stopped`. A key that is in `everLive`, not live and not in `stopped` (a Vibe child the sweep dropped, or one cancelled without `post_agent`, that then gets a message) falls under the general rule: it binds the oldest pending slot and raises `total` a second time. One sentence would align it with the reconcile and `seen` rules ("`total` rises only when the key is new to `everLive`").
+- `flow-duplicate-start-after-late-start` (S3, Minor). After a stop processed before its start, the first start puts the key in `everLive` and leaves it in `stopped`; a second start for the same key would then take the "live before" case and record a slot for a subagent that has ended. Duplicate start events are not known to occur.
+- `flow-settled-before-start` (S3, Minor, confidence low). The `settled` and the `start` of a background spawn come from separate hook processes; if `settled` is first, `alive` is one too low until the start is recorded.
+- `ops-unparseable-settings-silent` (S3, Minor). A `settings.json` or `hooks.toml` that does not parse leaves the panes of that CLI without hooks; only a log line says so, and the API still shows `alive: 0` of 3. `unguardedAllows` covers only an unreachable AM.
+- `flow-exit-clears-sets` (S2, Minor, confidence low). F4 step 8, REQ-8 and its test name the slots, `total` and `unguardedAllows` but not `everLive` and `stopped`; section 5 says both live "until the pane exits".
+- `enforcer-nested-cli-exec` (S3, Minor, confidence low). "A nested CLI that an agent starts through its tool shell ... is not protected" (L336-337) does not hold when the tool shell replaced itself with that CLI: its parent is then the protected CLI and rule 4 protects it. Safe direction.
+- `assume-wrong-name-codex-first-launch` (S1, Minor, confidence low). "on a first launch the CLI's children are protected" (L1183-1185) is true for Claude and Vibe; for Codex the root of a first launch is the node launcher, so only the native binary is protected and stage 1 works as usual.
+- `flow-enforcer-sample-set` (S3, Minor, confidence low). The plan does not say whether the total target is chosen from one consistent set of samples per tick.
 
 ## REQ conformance table (only with branch) — REQ | criterion | evaluator verdict PASS/FAIL/PARTIAL/NOT_VERIFIABLE | mapped Match/Partial/Missing/Extra | evidence | test result
 
@@ -140,7 +125,7 @@ A finished child that gets another message runs again without a limit check, so 
 **6. Shell pane over its hard limit (REQ-20)**
 
 ```
-[ Shell ]   Memory 3.0 GiB · peak 3.0 GiB   [! Over budget]      (nothing is stopped)
+[ Shell ]   Memory 3.0 GiB · peak 3.0 GiB   [! Over budget]      (nothing is stopped; one notification, the soft-limit one)
 ```
 
 **7. Settings, a "Resource guard" group (section 7, REQ-17)**
@@ -198,7 +183,7 @@ Total over 4.5 GiB. Agent panes:  A 2.0 GiB (soft raised to 2.2)   B 1.7 GiB (so
 Grounding gaps in these artifacts (the plan does not say; the stakeholder should decide):
 
 - The notification wording in 9 and the labels in 1 to 7 are not in the plan; only the two deny texts in 8 and the text "not counted" are. How the header shows a `null` memory (4) or a count over the limit (5) is not in the plan.
-- Whether a shell pane over both limits gets one notification or two (m2).
+- Whether notifications are sent while the guard is disabled (m3).
 - The plan gives no place in the UI for the total across panes or for `unguardedAllows`; both are API fields only.
 - The per-agent override has no UI in this version.
 
@@ -209,24 +194,23 @@ Grounding gaps in these artifacts (the plan does not say; the stakeholder should
 - The Codex requirements file accepts the `agents` key: not verified, no Codex binary on this host. The fallback is written in it-8.
 - A Vibe child's own tool calls fire `pre_tool` with the child's `session_id` and a `parent_session_id`: not probed (sign-in expired). it-7 probes it first and names the fallback.
 - A cancelled Vibe child fires no `post_agent`: not probed, same reason.
-- A Vibe child that gets another message fires `pre_agent` again with the same `session_id`: not in the plan's list, not probed; supported by Vibe's installed hook code (m4).
-- The command names for Cursor and Codex in `processNames` are right: not verified. The consequences of a wrong Codex name are written, with the corrections of m3 outstanding.
+- A Vibe child that gets another message fires `pre_agent` again with the same `session_id`: not probed; supported by Vibe's installed hook code; it-7 probes it and the plan says what changes if nothing fires.
+- The command names for Cursor (`cursor-agent`) and Codex (the prefix `codex`) are right: not verified on this host. The Codex prefix is the test the runner already uses, and the repository's own test uses the name `codex-x64`. The consequences of a wrong name are written.
 - `vibe-background` is a child of the app server with that process title: verified in Vibe's installed files.
 - Claude writes a subagent's `meta.json` before `SubagentStart` often enough: not verified; the fallback is written.
-- Claude's `SubagentStart` post is processed before the `SubagentStop` post of the same subagent: not in the plan, not probed; M1 is the case where it does not hold.
 
 **Open questions**
 
-- For the owner, from the "Total limit" row of section 2: confirm the author's reading in points (a), (b) and (c); mockup 10 shows them. This belongs to the human review of this document.
+- For the owner, from the "Total limit" row of section 2: confirm the author's reading in points (a), (b) and (c); mockup 10 shows them. The plan marks them as not yet accepted; this is the one decision left for the human review of this document.
 - From the plan (does not block): should an `over-soft` pane also have new spawns denied?
 - Work items not checked: no GitLab project (by design).
 
 **Blockers**
 
-1. M1: a stop that is processed before its own start leaves the key in `stopped`, and the late start then records a live slot for a subagent that has ended, without counting it in `total`. Define the start for a key that is in `stopped` but was never live (no slot, `total` raised once), or limit the stopped-key branch to Vibe, and add the test. The unconfirmed `flow-stopped-start-bind` touches the same sentence and is best settled in the same edit.
+None. The Minor findings m1 to m5 and the unconfirmed remarks may be taken into the plan at the author's choice; none of them blocks.
 
-The Minor findings m1 to m5 do not block.
+The plan becomes consumable by `am-feature-impl` only after a human approves this review, including the owner's answer on points (a) to (c).
 
 Note: draft requiring expert validation.
 
-Request: 33646020-03c7-4b66-878e-fdc73c5701e3
+Request: dffa62d9-7bca-4578-86f1-4ea79166aa8b
