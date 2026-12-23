@@ -15,7 +15,7 @@ const load = async (entry, name) => {
   await build({ entryPoints: [path.join(WEB, entry)], outfile, bundle: true, format: 'esm', platform: 'neutral' });
   return import(pathToFileURL(outfile).href);
 };
-const { draftOf, parseDraft } = await load('src/resourceGuardSettings.ts', 'rg.mjs');
+const { draftOf, parseDraft, resyncDraft } = await load('src/resourceGuardSettings.ts', 'rg.mjs');
 const api = await load('src/api.ts', 'api.mjs');
 fs.rmSync(tmp, { recursive: true, force: true });
 
@@ -59,4 +59,17 @@ test('an invalid field is reported by its field name with a plain label', () => 
   const r = parseDraft({ ...draftOf(stored), memorySoftBytes: 'x' }, stored, 'memorySoftBytes');
   assert.equal(r.field, 'memorySoftBytes');
   assert.doesNotMatch(r.error, /memorySoftBytes/);
+});
+
+test('the form\'s own save keeps the other drafts; a change from outside replaces them', () => {
+  const typing = { ...draftOf(stored), memorySoftBytes: 'abc', maxLiveSubagents: '4' };
+  const own = parseDraft(typing, stored, 'maxLiveSubagents').value;
+  // The stored value now equals what the form committed: nothing is rebuilt.
+  assert.equal(resyncDraft(typing, own, own), typing);
+  assert.equal(resyncDraft(typing, own, own).memorySoftBytes, 'abc');
+  // A reload or "take theirs" gives a value the form did not commit: the draft is rebuilt.
+  const theirs = { ...stored, memoryHardBytes: 4 * 1073741824 };
+  assert.deepEqual(resyncDraft(typing, theirs, own), draftOf(theirs));
+  // Before the form has committed anything, a new value is outside.
+  assert.deepEqual(resyncDraft(typing, theirs, null), draftOf(theirs));
 });

@@ -70,3 +70,14 @@ test('memory marked stale by the server is shown as not updated', () => {
   const d = describeResources(res({ memory: { ...res().memory, stale: true } }), false);
   assert.equal(d.stale, true);
 });
+
+test('a Claude pane without the hook says why its subagents are not counted', () => {
+  const d = describeResources(res({ subagents: { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' } }));
+  assert.equal(d.subagents, 'subagents not counted: the hook is not installed');
+});
+
+test('spawns allowed without the guard are shown as a count', () => {
+  const d = describeResources(res({ subagents: { alive: 1, total: 2, limit: 3, unguardedAllows: 4 } }));
+  assert.equal(d.unguarded, '4 allowed without the guard');
+  assert.equal(describeResources(res()).unguarded, null);
+});

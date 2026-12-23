@@ -33,7 +33,7 @@ export function reduceResources(state: ResourceState, ev: ResourceEvent): Resour
 export function describeResources(r: AgentResources | null | undefined, pollStale = false): ResourceText | null {
   if (!r) return null;
   const { subagents: s } = r;
-  const subagents = s.alive === null ? 'subagents not counted' : `${s.alive} of ${s.limit} subagents alive`;
+  const subagents = s.alive === null ? ('reason' in s && s.reason === 'hook-not-installed' ? 'subagents not counted: the hook is not installed' : 'subagents not counted') : `${s.alive} of ${s.limit} subagents alive`;
   const started = s.total === null ? 'started not counted' : `${s.total} started`;
   const unguarded = s.unguardedAllows ? `${s.unguardedAllows} allowed without the guard` : null;
   const m = r.memory;

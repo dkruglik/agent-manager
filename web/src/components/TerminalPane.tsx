@@ -1,5 +1,5 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { ComponentType, CSSProperties } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { ClipboardAddon, Base64 } from '@xterm/addon-clipboard';
@@ -36,8 +36,18 @@ import {
 } from '../lib/attachments';
 
 // Resource figures in the header: not needed for first paint, so kept out of
-// the entry chunk. If the chunk does not load the header simply has no figures.
-const PaneResources = lazy(() => import('./PaneResources').catch(() => ({ default: () => null })));
+// the entry chunk. If the chunk does not load the header has no figures, one console
+// line says why, and the next pane header that mounts tries again (React.lazy would cache the failure).
+function PaneResources(props: { id: string; active: boolean }) {
+  const [View, setView] = useState<ComponentType<{ id: string; active: boolean }> | null>(null);
+  useEffect(() => {
+    let live = true;
+    import('./PaneResources').then((m) => { if (live) setView(() => m.default); })
+      .catch((e) => console.error('Pane resources failed to load:', e));
+    return () => { live = false; };
+  }, []);
+  return View ? <View {...props} /> : null;
+}
 
 export const THEMES: Record<'light' | 'dark', ITheme> = {
   dark: {
@@ -1631,7 +1641,7 @@ export default function TerminalPane({
               {[session.model, session.effort].filter(Boolean).join(' · ')}
             </span>
           )}
-          {session.running && <Suspense><PaneResources id={session.id} active /></Suspense>}
+          {session.running && <PaneResources id={session.id} active />}
         </div>
         {editing ? (
           <input

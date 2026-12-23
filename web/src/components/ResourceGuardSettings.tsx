@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ResourceGuardSettings as Settings } from '../api';
-import { draftOf, parseDraft, type ResourceGuardDraft, type TextField } from '../resourceGuardSettings';
+import { draftOf, parseDraft, resyncDraft, type ResourceGuardDraft, type TextField } from '../resourceGuardSettings';
 
 type Field = { key: TextField; label: string; help: string };
 const FIELDS: Field[] = [
@@ -13,16 +13,19 @@ const FIELDS: Field[] = [
 ];
 
 /** Settings → General → Resource guard. Saves through the page's config save; the server's refusal shows beside the title. */
-export default function ResourceGuardSettings(props: Props) {
-  // A new stored value (a reload, "take theirs") rebuilds the draft from it.
-  return <Form key={JSON.stringify(props.value)} {...props} />;
-}
-
 type Props = { value: Settings; onChange: (v: Settings) => void; flag: ReactNode };
 
-function Form({ value, onChange, flag }: Props) {
+export default function ResourceGuardSettings({ value, onChange: save, flag }: Props) {
   const [draft, setDraft] = useState<ResourceGuardDraft>(() => draftOf(value));
   const [bad, setBad] = useState<{ field: TextField; error: string } | null>(null);
+  // The inputs are never remounted: a remount on the form's own save would drop focus. A value
+  // the form did not commit itself (a reload, "take theirs") rebuilds the draft; its own does not.
+  const committed = useRef<Settings | null>(null);
+  const onChange = (v: Settings) => { committed.current = v; save(v); };
+  useEffect(() => {
+    const next = resyncDraft(draft, value, committed.current);
+    if (next !== draft) { setDraft(next); setBad(null); }
+  }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
   // A field is saved when it loses focus, not on every keystroke.
   const commit = (field: TextField) => {
     const parsed = parseDraft(draft, value, field);
@@ -36,7 +39,7 @@ function Form({ value, onChange, flag }: Props) {
         Caps the live subagents of a session and the memory of each pane. Over a limit AM refuses the spawn or stops the
         heaviest process. Memory limits stop only Claude, Codex, Cursor and Vibe; other agent CLIs and shell panes are
         sampled and marked, never stopped. Only Claude's subagents are counted and denied. Changes apply to running
-        panes at the next sample. A Claude pane started before the guard was installed counts subagents only after a relaunch.
+        panes at the next sample. If the hook could not be installed at start (see the server log), Claude panes show "subagents not counted" until the cause is fixed and Agent Manager is restarted.
       </div>
       <div className="setting-row">
         <div>

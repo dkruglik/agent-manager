@@ -283,6 +283,13 @@ try {
     assert.equal(requests(/SettingsView|TracePane|ApiLog|CronSettings|UsagePanel|SkillsEditor/).length, 0);
     await ctx.close();
   });
+  await check('a cold Overview visit does not fetch the pane header figures chunk (PaneResources)', async () => {
+    const { ctx, page, requests } = await open();
+    await page.locator(CARD).first().waitFor({ timeout: 15_000 });
+    await sleep(1000);
+    assert.deepEqual(requests(chunkOf('PaneResources')), []);
+    await ctx.close();
+  });
   await check('a restored Reader session needs no panel chunk at all, and its composer is usable', async () => {
     const { ctx, page, requests } = await open({ restore: `s:${server.ids.cadence}` });
     await page.locator('.pane-reader .cx-prompt').first().waitFor({ timeout: 15_000 });

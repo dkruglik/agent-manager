@@ -4,7 +4,10 @@ import { describeResources, reduceResources, type ResourceState } from '../paneR
 
 const POLL_MS = 5000;
 
-/** Pane header: subagents alive of limit, total started, memory now and at peak, and the over-budget mark with its text label. */
+/**
+ * Pane header, polled every 5 s while the pane runs: subagents alive of limit (Claude only), subagents started
+ * (a Codex total can be up to 60 s old), memory now and at peak, "not updated" for old figures, and the over-budget mark with its text label.
+ */
 export default function PaneResources({ id, active }: { id: string; active: boolean }) {
   const [state, setState] = useState<ResourceState>({ res: null, stale: false });
   useEffect(() => {

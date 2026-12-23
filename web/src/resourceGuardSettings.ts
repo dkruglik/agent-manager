@@ -42,8 +42,8 @@ const parseOne = (d: ResourceGuardDraft, value: ResourceGuardSettings, k: TextFi
 };
 
 /**
- * Settings from the draft. With `edited`, `base` (the stored value) is kept and only that field is
- * replaced; without it every field is read from the draft.
+ * Settings from the draft. With `edited`, `base` (the page's working copy of the settings) is kept
+ * and only that field is replaced; without it every field is read from the draft.
  */
 export function parseDraft(d: ResourceGuardDraft, base: ResourceGuardSettings, edited?: TextField): DraftResult {
   const value: ResourceGuardSettings = { ...base, enabled: edited ? base.enabled : d.enabled };
@@ -52,4 +52,15 @@ export function parseDraft(d: ResourceGuardDraft, base: ResourceGuardSettings, e
     if (error) return { error, field: k };
   }
   return { value };
+}
+
+const same = (a: ResourceGuardSettings, b: ResourceGuardSettings): boolean =>
+  a.enabled === b.enabled && [...COUNTS, ...MEMORY].every((k) => a[k] === b[k]);
+
+/**
+ * The draft after the working copy changed. The form's own save (`committed`) keeps the draft,
+ * so a draft in another field survives; any other change (a reload, "take theirs") rebuilds it.
+ */
+export function resyncDraft(draft: ResourceGuardDraft, value: ResourceGuardSettings, committed: ResourceGuardSettings | null): ResourceGuardDraft {
+  return committed && same(value, committed) ? draft : draftOf(value);
 }

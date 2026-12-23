@@ -317,12 +317,12 @@ export type MemoryState = 'ok' | 'over-soft' | 'over-hard';
 export type SubagentFigures =
   | { alive: number; total: number; limit: number; unguardedAllows: number }
   | { alive: null; total: number; limit: null; unguardedAllows: null }
-  | { alive: null; total: null; limit: null; unguardedAllows: null };
-/** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. */
+  | { alive: null; total: null; limit: null; unguardedAllows: null; reason?: 'hook-not-installed' };
+/** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. `alive: null` also marks a Claude pane whose hook is not installed (`reason`). */
 export interface AgentResources {
   subagents: SubagentFigures;
   /** `stale` is true when the last memory sample of the pane failed, so the figures are old. */
-  memory: { rssBytes: number; peakBytes: number; softBytes: number; hardBytes: number; state: MemoryState; sampledAt: string; stale?: boolean } | null;
+  memory: { rssBytes: number; peakBytes: number; softBytes: number; hardBytes: number; state: MemoryState; sampledAt: string; stale: boolean } | null;
 }
 export const getAgentResources = (id: string): Promise<AgentResources | null> =>
   fetch(`/api/agents/${encodeURIComponent(id)}`).then(json).then((a: { resources?: AgentResources }) => a.resources ?? null);
