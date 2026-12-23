@@ -4,12 +4,14 @@ import { isAgentCli } from './config.js';
 // the list's `resourceGuard` total. Pure: the guard, the sampler and the Codex
 // roster come in as ports, so index.js only wires them.
 //
-// Null rules (plan section 8): `alive` is a number for Claude and Vibe, null for
-// every other CLI. `total` is the guard's count for Claude and Vibe, the roster
+// Null rules (plan section 8): `alive` is a number for Claude, null for
+// every other CLI. `total` is the guard's count for Claude, the roster
 // length for Codex, null otherwise. `limit` and `unguardedAllows` exist where
 // AM counts live subagents (alive is a number). `memory` is null with no local
 // PTY host or before the first sample.
-const COUNTED = new Set(['claude', 'vibe']);
+// Vibe joins this set with its hook (plan it-7); until then a Vibe pane must
+// not read as "0 of 3", which would look guarded.
+const COUNTED = new Set(['claude']);
 
 export async function agentResources(session, { readMemory, readSpawn, settingsOf, roster }) {
   const cfg = settingsOf(session);
