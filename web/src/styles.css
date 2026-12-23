@@ -1117,6 +1117,7 @@ body {
 .pane-head .ph-res { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-family: var(--font-mono); font-size: 10.5px; white-space: nowrap; overflow: hidden; }
 .pane-head .ph-res-text { overflow: hidden; text-overflow: ellipsis; }
 .pane-head .ph-res-mark { flex: none; font-weight: 600; padding: 0 5px; border: 1px solid currentColor; border-radius: var(--r-sm); color: var(--warn, #b7791f); }
+.pane-head .ph-res-stale { flex: none; font-style: italic; }
 .pane-head .ph-res-mark.hard { color: var(--danger); }
 @container (max-width: 760px) {
   .pane-head .ph-res-text { display: none; }

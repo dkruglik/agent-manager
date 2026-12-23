@@ -12,18 +12,34 @@ export interface ResourceText {
   started: string;
   /** null before the first sample, or with no local PTY host. */
   memory: string | null;
+  /** True when the figures are old: the last poll failed or the last memory sample failed. Shown as the text "not updated". */
+  stale: boolean;
+  /** Spawns allowed without the guard; null when none or not counted. */
+  unguarded: string | null;
   /** Shown beside the memory text when over budget; the label is the text, colour is extra. */
   mark: { label: string; level: 'soft' | 'hard' } | null;
 }
 
-export function describeResources(r: AgentResources | null | undefined): ResourceText | null {
+export interface ResourceState { res: AgentResources | null; stale: boolean }
+export type ResourceEvent = { type: 'ok'; res: AgentResources | null } | { type: 'failed' } | { type: 'stopped' };
+
+/** A failed poll keeps the old figures and marks them; a stopped pane clears them. */
+export function reduceResources(state: ResourceState, ev: ResourceEvent): ResourceState {
+  if (ev.type === 'ok') return { res: ev.res, stale: false };
+  if (ev.type === 'failed') return { ...state, stale: true };
+  return { res: null, stale: false };
+}
+
+export function describeResources(r: AgentResources | null | undefined, pollStale = false): ResourceText | null {
   if (!r) return null;
-  const { alive, total, limit } = r.subagents;
-  const subagents = alive === null ? 'subagents not counted' : `${alive} of ${limit ?? '?'} subagents alive`;
-  const started = total === null ? 'started not counted' : `${total} started`;
+  const { subagents: s } = r;
+  const subagents = s.alive === null ? 'subagents not counted' : `${s.alive} of ${s.limit} subagents alive`;
+  const started = s.total === null ? 'started not counted' : `${s.total} started`;
+  const unguarded = s.unguardedAllows ? `${s.unguardedAllows} allowed without the guard` : null;
   const m = r.memory;
-  if (!m) return { subagents, started, memory: null, mark: null };
+  const stale = pollStale || !!m?.stale;
+  if (!m) return { subagents, started, memory: null, stale, unguarded, mark: null };
   const mark = m.state === 'over-hard' ? { label: 'over hard memory limit', level: 'hard' as const }
     : m.state === 'over-soft' ? { label: 'over soft memory limit', level: 'soft' as const } : null;
-  return { subagents, started, memory: `${formatBytes(m.rssBytes)} now, ${formatBytes(m.peakBytes)} peak`, mark };
+  return { subagents, started, memory: `${formatBytes(m.rssBytes)} now, ${formatBytes(m.peakBytes)} peak`, stale, unguarded, mark };
 }

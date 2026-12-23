@@ -12,7 +12,7 @@ const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-pane-resources-'));
 const out = path.join(tmp, 'paneResources.mjs');
 await build({ entryPoints: [path.join(WEB, 'src/paneResources.ts')], outfile: out, bundle: true, format: 'esm', platform: 'neutral' });
-const { describeResources } = await import(pathToFileURL(out).href);
+const { describeResources, reduceResources } = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
 
 const GIB = 1073741824;
@@ -51,4 +51,22 @@ test('a pane with no memory sample shows no memory text and no mark', () => {
   assert.equal(d.memory, null);
   assert.equal(d.mark, null);
   assert.equal(describeResources(null), null);
+});
+
+test('a failed poll keeps the old figures marked not updated; a stopped pane clears them', () => {
+  const first = reduceResources({ res: null, stale: false }, { type: 'ok', res: res() });
+  assert.equal(first.stale, false);
+  const failed = reduceResources(first, { type: 'failed' });
+  assert.equal(failed.res, first.res);
+  assert.equal(failed.stale, true);
+  assert.equal(describeResources(failed.res, failed.stale).stale, true);
+  assert.equal(describeResources(first.res, false).stale, false);
+  const recovered = reduceResources(failed, { type: 'ok', res: res() });
+  assert.equal(recovered.stale, false);
+  assert.deepEqual(reduceResources(failed, { type: 'stopped' }), { res: null, stale: false });
+});
+
+test('memory marked stale by the server is shown as not updated', () => {
+  const d = describeResources(res({ memory: { ...res().memory, stale: true } }), false);
+  assert.equal(d.stale, true);
 });

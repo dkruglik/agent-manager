@@ -30,7 +30,7 @@ test('the Settings group saves valid values and shows the server\'s error for in
   assert.deepEqual(ok.value, { ...stored, maxLiveSubagents: 5, memorySoftBytes: 2147483648, memoryHardBytes: 3221225472, memoryTotalBytes: 6442450944 });
 
   // A value that is not a number is refused in the browser, nothing is sent.
-  assert.match(parseDraft({ ...draft, maxLiveSubagents: 'abc' }, stored).error, /maxLiveSubagents/);
+  assert.match(parseDraft({ ...draft, maxLiveSubagents: 'abc' }, stored, 'maxLiveSubagents').error, /whole number/);
   // A value the browser accepts but the server refuses: the server's text is shown.
   let sent = null;
   globalThis.fetch = async (url, init) => {
@@ -46,4 +46,17 @@ test('the Settings group saves valid values and shows the server\'s error for in
 
 test('the draft round-trips the stored values', () => {
   assert.deepEqual(parseDraft(draftOf(stored), stored).value, stored);
+});
+
+test('after adopting a changed value, editing one field changes only that field', () => {
+  const adopted = { ...stored, memoryHardBytes: 4 * 1073741824, enabled: false };
+  const staleDraft = draftOf(stored);
+  const r = parseDraft({ ...staleDraft, maxLiveSubagents: '5' }, adopted, 'maxLiveSubagents');
+  assert.deepEqual(r.value, { ...adopted, maxLiveSubagents: 5 });
+});
+
+test('an invalid field is reported by its field name with a plain label', () => {
+  const r = parseDraft({ ...draftOf(stored), memorySoftBytes: 'x' }, stored, 'memorySoftBytes');
+  assert.equal(r.field, 'memorySoftBytes');
+  assert.doesNotMatch(r.error, /memorySoftBytes/);
 });

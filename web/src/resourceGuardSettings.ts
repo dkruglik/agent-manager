@@ -1,13 +1,25 @@
 import type { ResourceGuardSettings } from './api';
 
-// Settings → Resource guard: memory is typed in GiB, counts in whole numbers.
+// Settings → General → Resource guard: memory is typed in GiB, counts in whole numbers.
 // The browser only refuses what is not a number; the server owns every other
 // rule, and its message is what the page shows (saveConfig rejects with it).
 const GIB = 1073741824;
 const MEMORY = ['memorySoftBytes', 'memoryHardBytes', 'memoryTotalBytes'] as const;
 const COUNTS = ['maxLiveSubagents', 'sampleIntervalSecs', 'staleSlotSecs'] as const;
 
-export type ResourceGuardDraft = { enabled: boolean } & Record<(typeof MEMORY)[number] | (typeof COUNTS)[number], string>;
+export type TextField = (typeof MEMORY)[number] | (typeof COUNTS)[number];
+export type ResourceGuardDraft = { enabled: boolean } & Record<TextField, string>;
+export type DraftResult = { value: ResourceGuardSettings } | { error: string; field: TextField };
+
+/** Plain names for the user-facing texts. */
+export const FIELD_LABELS: Record<TextField, string> = {
+  maxLiveSubagents: 'Live subagents per session',
+  memorySoftBytes: 'Soft memory limit',
+  memoryHardBytes: 'Hard memory limit',
+  memoryTotalBytes: 'Total memory limit',
+  sampleIntervalSecs: 'Sample interval',
+  staleSlotSecs: 'Forget a silent subagent',
+};
 
 export function draftOf(v: ResourceGuardSettings): ResourceGuardDraft {
   const d = { enabled: v.enabled } as ResourceGuardDraft;
@@ -16,17 +28,28 @@ export function draftOf(v: ResourceGuardSettings): ResourceGuardDraft {
   return d;
 }
 
-export function parseDraft(d: ResourceGuardDraft, base: ResourceGuardSettings): { value?: ResourceGuardSettings; error?: string } {
-  const value: ResourceGuardSettings = { ...base, enabled: d.enabled };
-  for (const k of COUNTS) {
-    const n = Number(d[k].trim());
-    if (d[k].trim() === '' || !Number.isInteger(n)) return { error: `${k} must be a whole number` };
-    value[k] = n;
+const parseOne = (d: ResourceGuardDraft, value: ResourceGuardSettings, k: TextField): string | null => {
+  const text = d[k].trim();
+  const n = Number(text);
+  if ((COUNTS as readonly string[]).includes(k)) {
+    if (text === '' || !Number.isInteger(n)) return `${FIELD_LABELS[k]} must be a whole number`;
+    value[k as (typeof COUNTS)[number]] = n;
+  } else {
+    if (text === '' || !Number.isFinite(n)) return `${FIELD_LABELS[k]} must be a number of GiB`;
+    value[k as (typeof MEMORY)[number]] = Math.round(n * GIB);
   }
-  for (const k of MEMORY) {
-    const gib = Number(d[k].trim());
-    if (d[k].trim() === '' || !Number.isFinite(gib)) return { error: `${k} must be a number of GiB` };
-    value[k] = Math.round(gib * GIB);
+  return null;
+};
+
+/**
+ * Settings from the draft. With `edited`, `base` (the stored value) is kept and only that field is
+ * replaced; without it every field is read from the draft.
+ */
+export function parseDraft(d: ResourceGuardDraft, base: ResourceGuardSettings, edited?: TextField): DraftResult {
+  const value: ResourceGuardSettings = { ...base, enabled: edited ? base.enabled : d.enabled };
+  for (const k of edited ? [edited] : [...COUNTS, ...MEMORY]) {
+    const error = parseOne(d, value, k);
+    if (error) return { error, field: k };
   }
   return { value };
 }
