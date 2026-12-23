@@ -12,7 +12,7 @@ todos:
     content: "resourceGuard settings: normalize, validate, defaults; kept by PUT /api/config; per-agent override route"
     status: pending
   - id: it-3-memory-sampler
-    content: "Sample each pane's process-tree resident memory; current and peak; soft limit marks the pane and notifies once per launch"
+    content: "Sample each pane's process-tree resident memory; current, peak and the total across panes; soft limit marks the pane and notifies once per launch; processNames and the isAgentCli move"
     status: pending
   - id: it-4-hard-limit
     content: "Hard limit on agent panes and the total limit: SIGTERM then SIGKILL for the heaviest unprotected descendant, then stop the pane"
@@ -41,7 +41,7 @@ isProject: false
 # Subagent and memory guard per session
 
 Plan written with the `feature-plan` skill (`:create`) on 2026-12-22 and
-revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 3
+revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 4
 (`docs/plans/reviews/subagent_memory_guard.review.md`). The decisions in
 section 2 are accepted; the plan as a whole is a draft until a clean `:check`
 and a human approval of that review.
@@ -299,13 +299,21 @@ one.
 2. `host.exactAgentPid` once the runner knows it, and every process between
    it and the root. It is not known before the pane's first hook breadcrumb;
    rules 3 to 5 do not depend on it.
-3. On each path down from the root, the first process that has a CLI name,
-   and every process between it and the root.
+3. On each path down from the root, the root included, the first process
+   that has a CLI name, and every process between it and the root. When the
+   root itself has a CLI name (a first launch), this rule protects nothing
+   beyond the root.
 4. A process that has a CLI name and whose parent is protected by rule 2, 3
    or 4 (`vibe-rs` and its `vibe-app-server`).
-5. If rules 2 to 4 protect nothing beyond the root, every direct child of
-   the root. This covers a CLI that node starts under a thread name, and any
-   shape not recorded yet.
+5. Only when no process of the tree, the root included, has a CLI name and
+   `exactAgentPid` is unknown: every direct child of the root. This covers a
+   CLI that node starts under a thread name, and any shape not recorded
+   yet. It does not apply to a pane whose root is the CLI.
+
+The result is the same in both launch shapes: the CLI, and bash above it
+when resumed, are protected; every direct child of the CLI (its tool shell,
+an MCP server, a language server, a command the tool shell replaced itself
+with) can be chosen with its subtree.
 
 `processNames` is a new optional field per CLI in `server/src/config.js`:
 `claude` for Claude, `vibe-rs` and `vibe-app-server` for Vibe (both read on
@@ -339,7 +347,8 @@ remote agent have none and are skipped.
 with `acquire`, `start`, `stop`, `settled`, `seen`, `reconcile`, `sweep`,
 `clear` and `read` (section 6). `isOverTotal` is the sampler's total state.
 `readSidecar(session, agentId)` returns `{ toolUseId, parentAgentId }` from a
-Claude subagent's `meta.json`, or `null`; `readLastWrote(session, agentId)` returns
+Claude subagent's `meta.json`, or `null` when the file is missing or does
+not parse (a half-written sidecar must not read as "main agent"); `readLastWrote(session, agentId)` returns
 its transcript's last write time or `null`. Both are thin reads of the files
 `subagentRoster` already uses (`server/src/traces.js:3846-3868`).
 
@@ -406,16 +415,19 @@ acquire, so a spawn that never ran is not counted.
    entirely keeps the last value, takes no enforcing action for that pane in
    that sample, and logs once per pane.
 6. The sampler adds up all panes, shell panes included. At or above
-   `memoryTotalBytes` the total state is `over-total`; the first time since
-   it was last `ok`, AM notifies the operator once.
+   `memoryTotalBytes` the total state is `over-total`; AM notifies the
+   operator when the state turns `over-total`, at most once in 10 minutes,
+   so a sum that hovers at the limit does not repeat it.
 
 **F2. Hard limit (agent panes only).** A pane can be a target when the
 enforcer acts on it (section 4: an agent CLI with `processNames`, not a bound
 shared Codex task) and `enabled` is true. It is a target when either:
 
 - its own sample is at or above its hard limit; or
-- the total state is `over-total`, it is the agent pane with the largest
-  tree, and its own sample is at or above its soft limit.
+- the total state is `over-total` and it has the largest tree among the
+  agent panes that are at or above their own soft limit (with a per-agent
+  override the largest agent pane of all may be under its raised soft limit;
+  it is then passed over).
 
 At most one pane is a target for the total at a time. A pane that is a
 target for the total goes through the same stages, so stage 2 can stop it
@@ -431,7 +443,9 @@ never stopped for memory that a shell pane or many small panes hold.
    name and bytes. Notify the operator once per launch for stage 1.
 2. Each listed process that is still alive `killGraceSecs` (5 s) later with
    the same start time gets `SIGKILL`.
-3. First sample at least `killGraceSecs` after the signal: if the pane is no
+3. The stage is checked on the first sample that starts after step 2 has
+   run for this pane (the enforcer runs step 2 before it reads that sample,
+   never after): if the pane is no
    longer a target, clear the stage. Nothing more is stopped. With the
    largest allowed `sampleIntervalSecs` (30) a pane is over its hard limit
    for at most 60 s before stage 2.
@@ -497,13 +511,18 @@ never stopped for memory that a shell pane or many small panes hold.
    or when following `parentKey` upward reaches a key in the list (a
    foreground child of a listed background subagent is not listed itself),
    or when it started less than 10 s ago, or when its `parentKey` is
-   `'unknown'` (the sweep bounds those). It drops the others. This covers a subagent that was killed or
+   `'unknown'` (the sweep bounds those). It drops the others, and it adds a
+   live slot, counted in `total`, for every listed id it does not hold (a
+   lost start event). The hook posts no reconcile at all when the payload
+   has no `background_tasks` field, so a renamed field cannot empty the
+   slots. This covers a subagent that was killed or
    interrupted without a stop event.
 6. Seen, Vibe: the Vibe hook also runs on every `pre_tool`. For a call whose
    payload has a `parent_session_id` it posts `{ event: 'seen', key }` with
    the child's `session_id`, at most once per 5 minutes per child (a marker
    file under `$TMPDIR` named by the run id and the child). AM renews
-   `lastSeenAt`, and records the live slot if it has none. A child that
+   `lastSeenAt`, and records the live slot if it has none; `total` rises
+   only when that key was never live in this launch. A child that
    gets another message fires `pre_agent` again, with the same effect. On
    the root's `post_agent` nothing is dropped, because a child may still run.
 7. Sweep, both CLIs, once a minute per session with live slots, started by
@@ -591,7 +610,8 @@ added.
 | `staleSlotSecs` | `1800` | integer 900 to 86400 |
 
 Fixed in code, not settings: `pendingSlotSecs` 60, `killGraceSecs` 5, hook
-request limit 3 s, sweep period 60 s, Vibe `seen` period 300 s.
+request limits 3 s for an acquire, 1 s for the unguarded post and 2 s for
+other events, sweep period 60 s, total notification period 600 s, Vibe `seen` period 300 s.
 
 `PUT /api/config` validates `resourceGuard` and answers HTTP 400 for an
 invalid value. A request that omits the key keeps the stored value, so a save
@@ -613,8 +633,8 @@ instance `memoryTotalBytes`:
   HTTP 400 naming the rule. Nothing is stored.
 - `PUT /api/config` is never refused because of a stored override. When a
   new instance value makes a stored override invalid, AM ignores that
-  override's memory keys or its limit key (whichever broke), uses the
-  instance values for them, and logs the session id once per change.
+  override's memory keys (only they can be broken by an instance change),
+  uses the instance values for them, and logs the session id once per change.
 
 ## 8. HTTP API
 
@@ -639,7 +659,8 @@ instance `memoryTotalBytes`:
 - `alive`: a number for Claude and Vibe panes; `null` for every other CLI.
 - `total`: Claude and Vibe from the guard, Codex from the roster, `null` for
   every other CLI.
-- `memory` is `null` for a session with no local PTY host.
+- `memory` is `null` for a session with no local PTY host, and for a pane
+  that has not been sampled yet.
 
 No browser session or CSRF change: AM's API is local and uses the existing
 request header rule.
@@ -686,7 +707,7 @@ with a fake `readProcessTree`:
 - "a walk that fails keeps the last value and reports no new state" (REQ-18)
 - "a session with no local PTY host is not sampled" (REQ-1)
 - "the total is the sum over all panes, shell panes included, and turns over-total at the total limit" (REQ-19)
-- "crossing the total notifies once until the total is ok again" (REQ-19)
+- "crossing the total notifies once, and a second crossing within 10 minutes does not notify" (REQ-19)
 One test with the real `/proc` reader on a child the test starts itself.
 - "isAgentCli is false for shell, files and trace and true for the agent CLIs, as before the move" (REQ-20)
 - "claude and vibe carry processNames; fx carries none" (REQ-20)
@@ -705,7 +726,9 @@ Vibe sign-in is needed for this iteration). Tests first, new
 - "in every recorded shape the CLI's own processes and the processes between them and the root are never chosen" (REQ-3, REQ-5)
 - "a Codex native binary under a node launcher, with or without bash above it, is never chosen" (REQ-5)
 - "a nested CLI under a tool shell is not protected and can be chosen" (REQ-5)
-- "with no process matching the CLI's names, every direct child of the root is protected" (REQ-5)
+- "with no process matching the CLI's names and no exactAgentPid, every direct child of the root is protected" (REQ-5)
+- "a first-launch Claude pane (the root is claude) with a heavy direct child: that child is chosen, as in the resumed shape" (REQ-3)
+- "a chosen subtree that contains a nested process named like the CLI is signalled whole" (REQ-5)
 - "a CLI without processNames is never a target" (REQ-20)
 - "a process still alive after the grace gets SIGKILL" (REQ-3)
 - "still a target on the next sample stops the pane and notifies the operator" (REQ-4)
@@ -719,6 +742,7 @@ Vibe sign-in is needed for this iteration). Tests first, new
 - "over the total limit the heaviest agent pane is the target when it is over its soft limit; a heavier shell pane is not" (REQ-19)
 - "over the total limit with every agent pane under its soft limit nothing is signalled or stopped, sample after sample" (REQ-19)
 - "over the total limit only one pane is a target at a time" (REQ-19)
+- "over the total limit the largest pane is under its raised soft limit: the largest pane that is over its own soft limit is the target" (REQ-19)
 - "a total target still over its soft limit after stage 1, with the sum still over the total, is stopped below its own hard limit" (REQ-19)
 - "with the guard disabled nothing is signalled or stopped" (REQ-11)
 Implementation: `memory-enforcer.js`.
@@ -738,7 +762,8 @@ and `server/test/spawn-guard-http.test.mjs`:
 - "a start for a key that is already live changes neither alive nor total" (REQ-7)
 - "a stop releases the slot and the next spawn is allowed" (REQ-7)
 - "a pending slot with no start is dropped after 60 s and was never counted in the total" (REQ-7)
-- "a reconcile drops live slots that are not in the alive list" (REQ-7)
+- "a reconcile drops live slots that are not in the alive list and adds listed ids it does not hold" (REQ-7)
+- "a slot re-created by a seen event does not raise the total a second time" (REQ-7)
 - "a reconcile keeps the child of a listed subagent, a slot younger than 10 s and a slot with an unknown parent" (REQ-7)
 - "a seen event renews a live slot and re-creates a dropped one" (REQ-7)
 - "the sweep drops a Vibe slot not seen for staleSlotSecs and keeps one seen 601 s ago" (REQ-7)
@@ -767,7 +792,7 @@ additions to `server/test/repin.test.mjs`, which already covers
 - "every request carries from=$AM_ID and the X-AM-Request header" (REQ-21)
 - "SubagentStart posts start and SubagentStop posts stop with the agent_id" (REQ-7)
 - "PostToolUse and PostToolUseFailure for Agent post settled with the tool_use_id" (REQ-7)
-- "Stop posts reconcile with the running subagent ids of background_tasks" (REQ-7)
+- "Stop posts reconcile with the running subagent ids of background_tasks, and posts nothing when the field is absent" (REQ-7)
 - "an unreachable AM allows the spawn, writes one stderr line, exits 0, and tries the unguarded post with the key" (REQ-9)
 - "a Claude process that is not the pane's own posts nothing" (REQ-22)
 - "installing twice adds each entry once and keeps existing hooks" (REQ-10)
@@ -862,8 +887,8 @@ No privacy notice: no personal data is added.
   deny reason at least once, and `alive` is 0 at the end.
 - Manual 2: in an agent pane, have the agent start a process that holds more
   than the soft limit: the pane is marked and one notification arrives.
-- Manual 3: with the hard limit lowered to 600 MiB for one agent through the
-  override route, have the agent start a process that holds 800 MiB: that
+- Manual 3: with the soft limit lowered to 300 MiB and the hard limit to
+  600 MiB for one agent through the override route, have the agent start a process that holds 800 MiB: that
   process is stopped, the pane keeps running, the stage clears.
 - Manual 4: the same in a shell pane: the pane is marked and nothing is
   stopped.
@@ -903,7 +928,8 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
   and to its descendants, and `SIGKILL` to each of them still alive 5
   seconds later.
   - Scenario: *Given* an agent pane over the hard limit with children of
-    1.8 GiB and 0.4 GiB under the CLI, *When* the sample runs, *Then* only
+    1.8 GiB and 0.4 GiB under the CLI, in the first-launch or the resumed
+    shape, *When* the sample runs, *Then* only
     the 1.8 GiB child and its own descendants get `SIGTERM`; *Given* it is alive 5 s later, *Then*
     it gets `SIGKILL`. [Fault tolerance]
 - **REQ-4** IF an agent pane is still a hard-limit target on the sample after
@@ -1021,9 +1047,9 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
 - **REQ-19** WHILE the guard is enabled and the sum of all panes' samples,
   shell panes included, is at or above `memoryTotalBytes`, the system shall
   deny new spawns with the reason `Host memory is over its limit; wait, then
-  retry.`, notify the operator once, and treat as a hard-limit target only
-  the agent pane with the largest tree, and only when that pane is at or
-  above its own soft limit.
+  retry.`, notify the operator, and treat as a hard-limit target only the
+  agent pane with the largest tree among those at or above their own soft
+  limit.
   - Scenario: *Given* three agent panes of 1.6 GiB, 1.5 GiB and 1.5 GiB, a
     soft limit of 1.5 GiB and a total limit of 4.5 GiB, *When* a sample runs,
     *Then* the 1.6 GiB pane is the only target and an acquire from any
@@ -1052,8 +1078,9 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
 
 Non-functional: the sampler reads `/proc` for every pane each interval; with
 20 panes of 30 processes that is about 1200 small reads per 5 s, done
-asynchronously so the event loop is not blocked. The roster is read at most
-once a minute per pane with live slots, not per sample. [Time behaviour]
+asynchronously so the event loop is not blocked. Subagent transcripts are
+statted at most once a minute per pane, and only for live slots past
+`staleSlotSecs`, not per sample. [Time behaviour]
 
 | REQ | Scenario | Test file | Iteration |
 |---|---|---|---|
@@ -1076,7 +1103,7 @@ once a minute per pane with live slots, not per sample. [Time behaviour]
 | REQ-17 | "the stored limit is still 5" | `server/test/resource-guard-api.test.mjs`, `web/test/resourceGuardSettings.test.mjs` | it-2, it-9 |
 | REQ-18 | "the pane still reports 1 GiB and nothing is signalled" | `server/test/pane-memory.test.mjs`, `memory-enforcer.test.mjs` | it-3, it-4 |
 | REQ-19 | "the 1.6 GiB pane is the only target", "nothing is signalled or stopped" | `server/test/pane-memory.test.mjs`, `memory-enforcer.test.mjs`, `spawn-guard.test.mjs` | it-3, it-4, it-5 |
-| REQ-20 | "no signal is sent" | `server/test/memory-enforcer.test.mjs` | it-4 |
+| REQ-20 | "no signal is sent" | `server/test/pane-memory.test.mjs`, `memory-enforcer.test.mjs` | it-3, it-4 |
 | REQ-21 | "the answer is HTTP 403", "the answer is HTTP 400" | `server/test/spawn-guard-http.test.mjs`, `claude-spawn-guard-hook.test.mjs` | it-5, it-6 |
 | REQ-22 | "the hook posts nothing" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-6, it-7 |
 
