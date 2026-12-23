@@ -1,0 +1,228 @@
+{
+ "_note": "claude-*: recorded read-only from live panes with readProcessTree on 2026-12-23. vibe-* and codex-*: written by hand from plan section 1 and runner.js:1385-1389; vibe-* is replaced by a live recording in it-7.",
+ "claude-first-launch": {
+  "root": 1780,
+  "source": "recorded",
+  "tree": [
+   {
+    "pid": 1780,
+    "ppid": 929,
+    "startTime": 4243,
+    "rssBytes": 238764032,
+    "comm": "claude"
+   },
+   {
+    "pid": 317579,
+    "ppid": 1780,
+    "startTime": 18025577,
+    "rssBytes": 3706880,
+    "comm": "bash"
+   },
+   {
+    "pid": 317581,
+    "ppid": 317579,
+    "startTime": 18025577,
+    "rssBytes": 48283648,
+    "comm": "MainThread"
+   }
+  ]
+ },
+ "claude-resumed": {
+  "root": 22917,
+  "source": "recorded",
+  "tree": [
+   {
+    "pid": 22917,
+    "ppid": 929,
+    "startTime": 17644353,
+    "rssBytes": 3117056,
+    "comm": "bash"
+   },
+   {
+    "pid": 22920,
+    "ppid": 22917,
+    "startTime": 17644355,
+    "rssBytes": 248926208,
+    "comm": "claude"
+   },
+   {
+    "pid": 316444,
+    "ppid": 22920,
+    "startTime": 18022113,
+    "rssBytes": 3497984,
+    "comm": "bash"
+   },
+   {
+    "pid": 316450,
+    "ppid": 316444,
+    "startTime": 18022115,
+    "rssBytes": 10907648,
+    "comm": "curl"
+   }
+  ]
+ },
+ "vibe-first-launch": {
+  "root": 100,
+  "source": "written",
+  "tree": [
+   {
+    "pid": 100,
+    "ppid": 1,
+    "startTime": 1000,
+    "rssBytes": 62914560,
+    "comm": "vibe-rs"
+   },
+   {
+    "pid": 101,
+    "ppid": 100,
+    "startTime": 1010,
+    "rssBytes": 188743680,
+    "comm": "vibe-app-server"
+   },
+   {
+    "pid": 102,
+    "ppid": 101,
+    "startTime": 1020,
+    "rssBytes": 41943040,
+    "comm": "vibe-background"
+   },
+   {
+    "pid": 103,
+    "ppid": 101,
+    "startTime": 1030,
+    "rssBytes": 3145728,
+    "comm": "sh"
+   },
+   {
+    "pid": 104,
+    "ppid": 103,
+    "startTime": 1040,
+    "rssBytes": 94371840,
+    "comm": "node"
+   }
+  ]
+ },
+ "vibe-resumed": {
+  "root": 200,
+  "source": "written",
+  "tree": [
+   {
+    "pid": 200,
+    "ppid": 1,
+    "startTime": 2000,
+    "rssBytes": 3145728,
+    "comm": "bash"
+   },
+   {
+    "pid": 201,
+    "ppid": 200,
+    "startTime": 2010,
+    "rssBytes": 62914560,
+    "comm": "vibe-rs"
+   },
+   {
+    "pid": 202,
+    "ppid": 201,
+    "startTime": 2020,
+    "rssBytes": 188743680,
+    "comm": "vibe-app-server"
+   },
+   {
+    "pid": 203,
+    "ppid": 202,
+    "startTime": 2030,
+    "rssBytes": 41943040,
+    "comm": "vibe-background"
+   },
+   {
+    "pid": 204,
+    "ppid": 202,
+    "startTime": 2040,
+    "rssBytes": 3145728,
+    "comm": "sh"
+   },
+   {
+    "pid": 205,
+    "ppid": 204,
+    "startTime": 2050,
+    "rssBytes": 94371840,
+    "comm": "node"
+   }
+  ]
+ },
+ "codex-node-launcher": {
+  "root": 300,
+  "source": "written",
+  "tree": [
+   {
+    "pid": 300,
+    "ppid": 1,
+    "startTime": 3000,
+    "rssBytes": 62914560,
+    "comm": "node"
+   },
+   {
+    "pid": 301,
+    "ppid": 300,
+    "startTime": 3010,
+    "rssBytes": 157286400,
+    "comm": "codex-linux-x64"
+   },
+   {
+    "pid": 302,
+    "ppid": 301,
+    "startTime": 3020,
+    "rssBytes": 3145728,
+    "comm": "bash"
+   },
+   {
+    "pid": 303,
+    "ppid": 302,
+    "startTime": 3030,
+    "rssBytes": 419430400,
+    "comm": "tsc"
+   }
+  ]
+ },
+ "codex-bash-node": {
+  "root": 400,
+  "source": "written",
+  "tree": [
+   {
+    "pid": 400,
+    "ppid": 1,
+    "startTime": 4000,
+    "rssBytes": 3145728,
+    "comm": "bash"
+   },
+   {
+    "pid": 401,
+    "ppid": 400,
+    "startTime": 4010,
+    "rssBytes": 62914560,
+    "comm": "node"
+   },
+   {
+    "pid": 402,
+    "ppid": 401,
+    "startTime": 4020,
+    "rssBytes": 157286400,
+    "comm": "codex-linux-x64"
+   },
+   {
+    "pid": 403,
+    "ppid": 402,
+    "startTime": 4030,
+    "rssBytes": 3145728,
+    "comm": "bash"
+   },
+   {
+    "pid": 404,
+    "ppid": 403,
+    "startTime": 4040,
+    "rssBytes": 419430400,
+    "comm": "tsc"
+   }
+  ]
+ }
+}

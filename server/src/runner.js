@@ -29,7 +29,8 @@ import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
 import { withCpuHints } from './resources.js';
 import { createPaneMemorySampler } from './pane-memory.js';
-import { readProcessTree } from './proc-tree.js';
+import { readProcessTree, readStartTime } from './proc-tree.js';
+import { createMemoryEnforcer } from './memory-enforcer.js';
 import { sendToAll } from './push.js';
 import { RESOURCE_GUARD_DEFAULTS, effectiveResourceGuard } from './resource-guard-config.js';
 
@@ -212,22 +213,35 @@ const stopping = new Set();
 let instanceGuard = () => RESOURCE_GUARD_DEFAULTS;
 export function setResourceGuardSource(fn) { instanceGuard = fn; }
 const guardIgnoredLogged = new Set();
+const notifyGuard = ({ title, body }) => sendToAll({ title, body, url: '/' });
+const guardSettings = (session) => (session
+  ? effectiveResourceGuard(instanceGuard(), session.resourceGuard, {
+    onIgnored: () => {
+      if (guardIgnoredLogged.has(session.id)) return;
+      guardIgnoredLogged.add(session.id);
+      console.warn(`[resource-guard] override of ${session.id} no longer fits the instance limits; its memory keys are ignored`);
+    },
+  })
+  : instanceGuard());
 const paneMemory = createPaneMemorySampler({
+  ports: { readProcessTree, notifyOperator: notifyGuard, clock: Date.now, log: (line) => console.warn(line) },
+  settings: guardSettings,
+});
+// Hard and total limit: signals only descendants of a pane's PTY; stops a pane through stop().
+const memoryEnforcer = createMemoryEnforcer({
   ports: {
-    readProcessTree,
-    notifyOperator: ({ title, body }) => sendToAll({ title, body, url: '/' }),
+    signalProcess: (pid, signal) => process.kill(pid, signal),
+    stopPane: (id) => stop(id),
+    notifyOperator: notifyGuard,
+    readStartTime,
     clock: Date.now,
+    setTimer: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+    clearTimer: clearTimeout,
+    stopEscalateMs: () => stopEscalateMs(),
     log: (line) => console.warn(line),
   },
-  settings: (session) => (session
-    ? effectiveResourceGuard(instanceGuard(), session.resourceGuard, {
-      onIgnored: () => {
-        if (guardIgnoredLogged.has(session.id)) return;
-        guardIgnoredLogged.add(session.id);
-        console.warn(`[resource-guard] override of ${session.id} no longer fits the instance limits; its memory keys are ignored`);
-      },
-    })
-    : instanceGuard()),
+  settings: guardSettings,
+  sampler: paneMemory,
 });
 export const paneMemoryRead = (id) => paneMemory.read(id);
 export const paneMemoryTotal = () => paneMemory.total();
@@ -237,7 +251,11 @@ function startPaneMemorySampling(session, host) {
     host.memTimer = null;
     if (hosts.get(session.id) !== host) return;
     const current = list().find((x) => x.id === session.id) || session;
-    try { await paneMemory.sample(current, host); } catch (e) { console.warn(`[resource-guard] sample of ${session.id} failed: ${(e && e.message) || e}`); }
+    try {
+      const startedAt = Date.now();
+      await paneMemory.sample(current, host);
+      await memoryEnforcer.tick(current, host, { startedAt });
+    } catch (e) { console.warn(`[resource-guard] sample of ${session.id} failed: ${(e && e.message) || e}`); }
     if (hosts.get(session.id) !== host) return;
     host.memTimer = setTimeout(tick, instanceGuard().sampleIntervalSecs * 1000);
     host.memTimer.unref?.();
@@ -2655,6 +2673,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     if (host.sampleTimer) { clearTimeout(host.sampleTimer); host.sampleTimer = null; }
     if (host.memTimer) { clearTimeout(host.memTimer); host.memTimer = null; }
     paneMemory.clear(session.id);
+    memoryEnforcer.clear(session.id);
     guardIgnoredLogged.delete(session.id);
     if (host.resizeCapture) {
       clearCaptureTimers(host.resizeCapture);

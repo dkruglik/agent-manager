@@ -56,3 +56,9 @@ export async function readProcessTree(rootPid, procRoot = '/proc') {
   }));
   return out.filter(Boolean);
 }
+
+/** Start time of one pid (jiffies since boot), or null when it is gone. */
+export async function readStartTime(pid, procRoot = '/proc') {
+  const one = await readOne(pid, procRoot);
+  return one ? one.startTime : null;
+}

@@ -15,7 +15,7 @@ const mib = (bytes) => `${Math.round(bytes / MIB)} MiB`;
 export function createPaneMemorySampler({ ports, settings }) {
   const { readProcessTree, notifyOperator, clock } = ports;
   const log = ports.log || ((line) => console.warn(line));
-  const panes = new Map(); // session id -> { host, rssBytes, peakBytes, state, sampledAt, softNotifiedAt, failed, failLogged }
+  const panes = new Map(); // session id -> { host, rssBytes, peakBytes, state, sampledAt, softNotifiedAt, failed, failLogged, session, tree }
   let totalState = 'ok';
   let totalNotifiedAt = null;
 
@@ -41,9 +41,9 @@ export function createPaneMemorySampler({ ports, settings }) {
     totalState = next;
   }
 
-  function applySoft(session, pane, soft) {
-    pane.state = pane.rssBytes >= soft ? 'over-soft' : 'ok';
-    if (pane.state === 'over-soft' && pane.softNotifiedAt === null) {
+  function applyLimits(session, pane, { memorySoftBytes: soft, memoryHardBytes: hard }) {
+    pane.state = pane.rssBytes >= hard ? 'over-hard' : pane.rssBytes >= soft ? 'over-soft' : 'ok';
+    if (pane.rssBytes >= soft && pane.softNotifiedAt === null) {
       pane.softNotifiedAt = clock();
       notify({ title: `${session.name || session.id} uses a lot of memory`, body: `${session.name || session.id} (${session.id}) is at ${mib(pane.rssBytes)}, soft limit ${mib(soft)}.` });
     }
@@ -54,7 +54,7 @@ export function createPaneMemorySampler({ ports, settings }) {
     if (!Number.isInteger(pid) || pid <= 1) { panes.delete(session.id); updateTotal(); return; }
     let pane = panes.get(session.id);
     if (!pane || pane.host !== host) {
-      pane = { host, rssBytes: 0, peakBytes: 0, state: 'ok', sampledAt: null, softNotifiedAt: null, failed: false, failLogged: false };
+      pane = { host, rssBytes: 0, peakBytes: 0, state: 'ok', sampledAt: null, softNotifiedAt: null, failed: false, failLogged: false, session, tree: [] };
       panes.set(session.id, pane);
     }
     let tree;
@@ -71,7 +71,9 @@ export function createPaneMemorySampler({ ports, settings }) {
     pane.rssBytes = tree.reduce((sum, p) => sum + (p.rssBytes || 0), 0);
     pane.peakBytes = Math.max(pane.peakBytes, pane.rssBytes);
     pane.sampledAt = clock();
-    applySoft(session, pane, settings(session).memorySoftBytes);
+    pane.session = session;
+    pane.tree = tree;
+    applyLimits(session, pane, settings(session));
     updateTotal();
   }
 
@@ -80,6 +82,11 @@ export function createPaneMemorySampler({ ports, settings }) {
     read(sessionId) {
       const p = panes.get(sessionId);
       return !p ? null : { rssBytes: p.rssBytes, peakBytes: p.peakBytes, state: p.state, sampledAt: p.sampledAt, failed: p.failed };
+    },
+    // The last good sample of every pane, with the tree it read, for the
+    // enforcer: [{ id, session, host, rssBytes, state, failed, tree }].
+    entries() {
+      return [...panes].map(([id, p]) => ({ id, session: p.session, host: p.host, rssBytes: p.rssBytes, state: p.state, failed: p.failed, tree: p.tree || [] }));
     },
     total() { return { rssBytes: totalBytes(), state: totalState }; },
     clear(sessionId) { panes.delete(sessionId); updateTotal(); },
