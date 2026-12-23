@@ -373,6 +373,7 @@ export default function SettingsView({
   }, [cfg]);
   // Subscribes the panel to the saver, so a derived-status change that lands after a save re-renders it.
   useSaverState(configSaver);
+  const cfgSlot = useSettingsSlot('config');
   // A number being typed is not a number yet. The box keeps what was typed —
   // including the empty moment between "1" and "17" — while the setting keeps
   // its last valid value, so an incomplete edit cannot be saved as a reset to 0.
@@ -915,7 +916,7 @@ export default function SettingsView({
             {updState.msg && <div className="s-help" style={{ marginTop: 6 }}>{updState.msg}</div>}
 
             {cfg?.resourceGuard && (
-              <ResourceGuardSettings value={cfg.resourceGuard} problem={cfg.resourceGuardProblem} onChange={(resourceGuard) => setCfg({ ...cfg, resourceGuard })}
+              <ResourceGuardSettings value={cfg.resourceGuard} problem={cfgSlot.guard.problem} enforcing={cfgSlot.guard.enforcing} onChange={(resourceGuard) => setCfg({ ...cfg, resourceGuard })}
                 flag={<SaveFlag kind="config" onAdopt={(theirs) => {
                   const taken = theirs as api.AmConfig;
                   cfgAsked.current = JSON.stringify(taken);

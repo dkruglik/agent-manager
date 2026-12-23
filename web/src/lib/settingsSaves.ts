@@ -30,11 +30,15 @@ export type SettingsSlot = {
   readError: string | null;
   /** The derived update has been pending long enough to be worth saying so. */
   derivedSlow: boolean;
+  /** Config only: why the resource guard settings are not in force, and whether the guard still enforces. Taken from every read and every save answer. */
+  guard: { problem: string | null; enforcing: boolean };
 };
+type GuardState = { resourceGuardProblem?: string | null; resourceGuardEnforcing?: boolean };
+const guardOf = (r: GuardState) => ({ problem: r.resourceGuardProblem ?? null, enforcing: r.resourceGuardEnforcing ?? false });
 
 const slots: Record<Kind, SettingsSlot> = {
-  config: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false },
-  secrets: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false },
+  config: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false } },
+  secrets: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false } },
 };
 
 const listeners = new Set<() => void>();
@@ -75,7 +79,7 @@ const notesShape = (value: unknown) => JSON.stringify(Object.fromEntries(
  *  - different value, revision moved → someone else is there. That is a
  *    conflict, and replacing it is the operator's call, not a recovery step.
  */
-async function reconcileWith<T, R extends { rev?: string | null; readError?: string | null; derived?: api.DerivedStatus }>(
+async function reconcileWith<T, R extends GuardState & { rev?: string | null; readError?: string | null; derived?: api.DerivedStatus }>(
   kind: Kind,
   sent: T,
   read: () => Promise<R>,
@@ -86,6 +90,7 @@ async function reconcileWith<T, R extends { rev?: string | null; readError?: str
   const current = await read();
   slot.derived = current.derived ?? slot.derived;
   slot.readError = current.readError ?? null;
+  slot.guard = guardOf(current);
   if (shape(valueOf(current)) === shape(sent)) {
     slot.rev = current.rev ?? null;
     announce();
@@ -104,11 +109,12 @@ async function reconcileWith<T, R extends { rev?: string | null; readError?: str
   };
 }
 
-function noteCommit(kind: Kind, res: { rev?: string | null; derived?: api.DerivedStatus }) {
+function noteCommit(kind: Kind, res: GuardState & { rev?: string | null; derived?: api.DerivedStatus }) {
   slots[kind].rev = res.rev ?? null;
   slots[kind].derived = res.derived ?? slots[kind].derived;
   slots[kind].conflict = null;
   slots[kind].readError = null;
+  slots[kind].guard = guardOf(res);
   if (slots[kind].derived?.pending) followDerived();
 }
 
@@ -174,10 +180,11 @@ export const saverFor = (kind: Kind) => (kind === 'config' ? configSaver : secre
  * revision of somebody else's change, and the precondition it exists to trip
  * would sail through.
  */
-export function noteServerRead(kind: Kind, read: { rev?: string | null; readError?: string | null; derived?: api.DerivedStatus }) {
+export function noteServerRead(kind: Kind, read: GuardState & { rev?: string | null; readError?: string | null; derived?: api.DerivedStatus }) {
   const slot = slots[kind];
   slot.derived = read.derived ?? slot.derived;
   slot.readError = read.readError ?? null;
+  slot.guard = guardOf(read);
   if (!saverFor(kind).pending()) {
     slot.rev = read.rev ?? null;
     slot.conflict = null;

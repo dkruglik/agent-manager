@@ -13,9 +13,9 @@ const FIELDS: Field[] = [
 ];
 
 /** Settings → General → Resource guard. Saves through the page's config save; the server's refusal shows beside the title. */
-type Props = { value: Settings; onChange: (v: Settings) => void; flag: ReactNode; problem?: string | null };
+type Props = { value: Settings; onChange: (v: Settings) => void; flag: ReactNode; problem?: string | null; enforcing?: boolean };
 
-export default function ResourceGuardSettings({ value, onChange: save, flag, problem }: Props) {
+export default function ResourceGuardSettings({ value, onChange: save, flag, problem, enforcing }: Props) {
   const [draft, setDraft] = useState<ResourceGuardDraft>(() => draftOf(value));
   const [bad, setBad] = useState<{ field: TextField; error: string } | null>(null);
   // The inputs are never remounted: a remount on the form's own save would drop focus. A value
@@ -46,7 +46,8 @@ export default function ResourceGuardSettings({ value, onChange: save, flag, pro
       </div>
       {problem && (
         <div className="s-help cfg-bad-note" role="status">
-          {problem} The guard only measures until this is fixed.
+          {problem}{' '}
+          {enforcing ? 'The guard keeps its last good settings until this is fixed.' : 'The guard only measures until this is fixed.'}
         </div>
       )}
       <div className="setting-row">

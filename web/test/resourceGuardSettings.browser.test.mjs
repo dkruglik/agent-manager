@@ -10,11 +10,12 @@ import { startFixtureServer, buildWeb } from './helpers/fixture-server.mjs';
 
 const dist = buildWeb(spawnSync, 'am-rg-dist-');
 const server = await startFixtureServer({ publicDir: dist, tag: 'am-rg-' });
-const browser = await chromium.launch(chromiumLaunchOptions());
+let browser;
 let failed = 0;
 const stored = async () => (await fetch(`${server.origin}/api/config`).then((r) => r.json())).resourceGuard;
 
 try {
+  browser = await chromium.launch(chromiumLaunchOptions());
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   ctx.setDefaultTimeout(15_000);
   const page = await ctx.newPage();
@@ -45,10 +46,40 @@ try {
     assert.equal(await page.locator('#rg-enabled').isChecked(), false);
     const after = await stored();
     assert.equal(after.enabled, !before.enabled);
+    assert.equal(after.maxLiveSubagents, 6, 'the edit made just before the click was stored');
     console.log('  ok  a click on "Guard enabled" right after an edit takes effect');
   } catch (e) { failed++; console.log(`  FAIL checkbox after an edit\n       ${String(e.message).split('\n')[0]}`); }
+
+  // The note under the title, seeded by stubbing the GET answer in the page: both sentences, and
+  // the note goes away once a save answers with no problem.
+  for (const [enforcing, sentence] of [[false, /The guard only measures until this is fixed\./], [true, /The guard keeps its last good settings until this is fixed\./]]) {
+    try {
+      const pctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      pctx.setDefaultTimeout(15_000);
+      const pp = await pctx.newPage();
+      await pp.route('**/api/config', async (route) => {
+        if (route.request().method() !== 'GET') return route.continue();
+        const real = await route.fetch();
+        const body = await real.json();
+        return route.fulfill({ response: real, json: { ...body, resourceGuardProblem: 'The saved guard settings are not valid.', resourceGuardEnforcing: enforcing } });
+      });
+      await pp.addInitScript(() => localStorage.setItem('am-active-ref', 'overview'));
+      await pp.goto(`${server.origin}/`);
+      await pp.locator('.icon-btn[title="Settings"]').first().click();
+      const note = pp.locator('.cfg-bad-note', { hasText: 'The saved guard settings are not valid.' });
+      await note.waitFor();
+      assert.match(await note.innerText(), sentence);
+      assert.equal(await note.innerText().then((t) => t.includes(enforcing ? 'only measures' : 'last good settings')), false, 'only the sentence for this state');
+      // A save answers with the real server's state: no problem, so the note goes.
+      await pp.locator('#rg-maxLiveSubagents').fill(enforcing ? '8' : '4');
+      await pp.keyboard.press('Tab');
+      await note.waitFor({ state: 'detached' });
+      await pctx.close();
+      console.log(`  ok  the problem note ${enforcing ? 'while enforcing' : 'while only measuring'} shows its sentence and clears after a save`);
+    } catch (e) { failed++; console.log(`  FAIL problem note (enforcing ${enforcing})\n       ${String(e.message).split('\n')[0]}`); }
+  }
 } finally {
-  await browser.close();
+  await browser?.close();
   await server.stop();
 }
 console.log(failed ? `\n${failed} failed` : '\nresource-guard-settings browser: ok');

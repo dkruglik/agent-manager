@@ -322,15 +322,20 @@ export type SubagentFigures =
 export interface AgentResources {
   subagents: SubagentFigures;
   /** `stale` is true when the last memory sample of the pane failed, so the figures are old; the figures are null when no sample ever worked. */
-  memory: { rssBytes: number | null; peakBytes: number | null; softBytes: number; hardBytes: number; state: MemoryState | null; sampledAt: string | null; stale: boolean } | null;
+  memory: ({ softBytes: number; hardBytes: number } & (
+    | { rssBytes: number; peakBytes: number; state: MemoryState; sampledAt: string; stale: boolean }
+    | { rssBytes: null; peakBytes: null; state: null; sampledAt: null; stale: true }
+  )) | null;
 }
 export const getAgentResources = (id: string): Promise<AgentResources | null> =>
   fetch(`/api/agents/${encodeURIComponent(id)}`).then(json).then((a: { resources?: AgentResources }) => a.resources ?? null);
 
 export interface AmConfig {
   resourceGuard?: ResourceGuardSettings;
-  /** Why the guard only measures (unreadable file or invalid stored guard); null when it enforces. */
+  /** Why the stored guard settings are not in force (unreadable file or invalid stored guard); null when there is no problem. */
   resourceGuardProblem?: string | null;
+  /** Whether the guard enforces now. With a problem: true means it keeps its last good settings, false means it only measures. */
+  resourceGuardEnforcing?: boolean;
   /** Permission rules applied to every agent of each CLI (Settings → General). */
   agentPermissions: { claude: ClaudePermissions; cursor: PermissionLists };
   /** Result of writing the Cursor rules on the last save; null when not written. */

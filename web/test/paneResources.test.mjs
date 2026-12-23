@@ -92,3 +92,10 @@ test('a first sample that failed shows that memory is not measured, not a figure
   assert.equal(d.memory, 'memory not measured');
   assert.equal(d.mark, null);
 });
+
+test('a pane whose first sample failed shows "memory not measured" and the figures as not updated', () => {
+  const d = describeResources(res({ memory: { rssBytes: null, peakBytes: null, softBytes: 1.5 * GIB, hardBytes: 2.5 * GIB, state: null, sampledAt: null, stale: true } }));
+  assert.equal(d.memory, 'memory not measured');
+  assert.equal(d.stale, true);
+  assert.equal(d.mark, null);
+});
