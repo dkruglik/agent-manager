@@ -40,10 +40,12 @@ test('an unreadable or invalid stored value keeps the last good one and logs onc
   keeper.unreadable('file broken');
   keeper.unreadable('file broken');
   assert.equal(keeper.current().maxLiveSubagents, 5);
-  assert.equal(logs.length, 2, 'one line per change of the problem text');
-  assert.match(logs[1], /keeping the last good/);
+  // the good read after the first problem logged that enforcement is back (R3-I1), then one line per change of the problem text
+  assert.match(logs[1], /enforcing again/);
+  assert.equal(logs.length, 3, 'one line per change of the problem text');
+  assert.match(logs[2], /keeping the last good/);
   assert.equal(keeper.normalize({ maxLiveSubagents: 99 }).maxLiveSubagents, 5);
-  assert.equal(logs.length, 3);
+  assert.equal(logs.length, 4);
   assert.equal(keeper.normalize(undefined).maxLiveSubagents, 3); // a missing key is a deliberate default
 });
 
@@ -110,4 +112,23 @@ test('N-I1: the shape check alone does not apply the cross-field rules', () => {
   assert.match(checkResourceGuardShape({ nope: 1 }), /nope/);
   assert.match(checkResourceGuardShape(null), /object/);
   assert.equal(checkResourceGuardShape(undefined), null);
+});
+
+test('R3-I1: the keeper reports its problem and whether it enforces, apart from the value', () => {
+  const logs = [];
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
+  keeper.unreadable('EIO');
+  assert.equal(keeper.problem(), 'the settings file could not be read');
+  assert.equal(keeper.enforcing(), false);
+  assert.equal(keeper.hasGood(), false);
+  keeper.normalize({ memorySoftBytes: 2 * 1024 ** 3, memoryHardBytes: 1024 ** 3 });
+  assert.match(keeper.problem(), /^the stored resourceGuard is not valid: memoryHardBytes/);
+  assert.equal(keeper.enforcing(), false);
+  keeper.normalize({ maxLiveSubagents: 4 });
+  assert.equal(keeper.problem(), null);
+  assert.equal(keeper.enforcing(), true);
+  assert.ok(logs.some((m) => /enforcing again/.test(m)));
+  keeper.normalize({ enabled: false });
+  assert.equal(keeper.enforcing(), false, 'switched off on purpose: not enforcing, no problem');
+  assert.equal(keeper.problem(), null);
 });

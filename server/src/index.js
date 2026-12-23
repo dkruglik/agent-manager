@@ -25,7 +25,7 @@ import {
 } from './config.js';
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
 import { agentResources, resourceGuardTotal, createCodexTotalCache } from './agent-resources.js';
-import { createResourceGuardKeeper, checkResourceGuard, checkResourceGuardShape, normalizeResourceGuard, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
+import { createResourceGuardKeeper, checkResourceGuard, checkResourceGuardShape, normalizeResourceGuard, checkStoredResourceGuard, RESOURCE_GUARD_DEFAULTS, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
 import { startModelCatalog, launchOptions, refreshModelLists, checkLaunchChoice } from './model-catalog.js';
 import { createSkillsService, skillTargetDirs, retiredSkillTargetDirs } from './skills.js';
@@ -1359,8 +1359,9 @@ async function agentEvidence(session, bulk) {
 }
 
 // The instance settings come from the keeper (loaded at start, refreshed on
-// save and on GET /api/config, which re-reads the file, so a hand edit applies
-// when AM starts or Settings is opened): these GET paths do no file read.
+// save, on GET /api/config and on the other readers of am-config.json, and by a
+// 30 s retry while no read was good): these GET paths do no file read. A hand
+// edit applies at the next of those moments.
 const codexTotal = createCodexTotalCache({ roster: subagentRoster });
 const resourcePorts = (instance = resourceGuardKeeper.current()) => ({
   readMemory: paneMemoryRead,
@@ -2361,16 +2362,24 @@ setResourceGuardSource(() => resourceGuardKeeper.current());
 const guardOfFile = (stored) => (stored.unreadable
   ? resourceGuardKeeper.unreadable(stored.unreadable)
   : resourceGuardKeeper.normalize(stored.value?.resourceGuard));
-// A stored value read without touching the keeper; an invalid one gives its last good values.
-const guardOfStored = (stored) => (checkResourceGuard(stored?.resourceGuard) ? resourceGuardKeeper.current() : normalizeResourceGuard(stored?.resourceGuard));
+// A stored value read without touching the keeper, judged by the keeper's own
+// check; an invalid one gives the keeper's current values (for display only).
+const guardOfStored = (stored) => (checkStoredResourceGuard(stored?.resourceGuard) ? resourceGuardKeeper.current() : normalizeResourceGuard(stored?.resourceGuard));
+// The base a save completes a partial resourceGuard from: the stored value; when
+// that is invalid, the last good one, or, while there never was one, the
+// defaults (never the measure-only placeholder).
+const guardBaseOfStored = (stored) => {
+  if (!checkStoredResourceGuard(stored?.resourceGuard)) return normalizeResourceGuard(stored?.resourceGuard);
+  return resourceGuardKeeper.hasGood() ? resourceGuardKeeper.current() : { ...RESOURCE_GUARD_DEFAULTS };
+};
 function loadAmConfig() {
   const stored = readSettingsFile(AM_CONFIG_FILE);
   return normalizeAmConfig(stored.unreadable ? {} : (stored.value || {}), guardOfFile(stored));
 }
-// The keeper holds the stored settings from the first request on.
 guardOfFile(readSettingsFile(AM_CONFIG_FILE));
-// A file unreadable at start leaves the guard measuring only: read it again
-// every 30 s until one read is good.
+// Until one read is good (the file is unreadable, or its resourceGuard is
+// invalid) the guard only measures: read the file again every 30 s until one
+// read is good.
 if (!resourceGuardKeeper.retry()) {
   const retryGuardRead = setInterval(() => { if (resourceGuardKeeper.retry()) clearInterval(retryGuardRead); }, 30_000);
   retryGuardRead.unref();
@@ -2444,6 +2453,7 @@ api.get('/api/config', (_req, res) => {
     cursorPermissions: cursorPermissionsStatus,
     rev: stored.rev || null,
     readError: stored.unreadable || null,
+    resourceGuardProblem: resourceGuardKeeper.problem(),
     derived: envSkillReport(),
   });
 });
@@ -2487,13 +2497,23 @@ api.put('/api/config', async (req, res) => {
     // one keeps it: a client must not reset what it did not send. The stored
     // value is read inside the revision-guarded commit, then the whole is checked.
     commit = commitSettings(AM_CONFIG_FILE, cfg, baseOf(req), (stored) => {
-      const merged = { ...guardOfStored(stored), ...b.resourceGuard };
+      // No good value yet and none sent: the stored (invalid) one stays as it is,
+      // so the operator still sees the problem; nothing is derived from the placeholder.
+      if (b.resourceGuard === undefined && checkStoredResourceGuard(stored?.resourceGuard) && !resourceGuardKeeper.hasGood()) {
+        cfg.resourceGuard = stored.resourceGuard;
+        return cfg;
+      }
+      const merged = { ...guardBaseOfStored(stored), ...b.resourceGuard };
       const problem = checkResourceGuard(merged);
       if (problem) return { refused: { status: 400, body: { code: 'invalid-input', error: problem } } };
       cfg.resourceGuard = normalizeResourceGuard(merged);
       return cfg;
     });
-    if (!commit.refused) resourceGuardKeeper.normalize(cfg.resourceGuard);
+    if (!commit.refused) {
+      resourceGuardKeeper.normalize(cfg.resourceGuard);
+      // An invalid value left in the file is not echoed; the page reads the problem.
+      if (checkStoredResourceGuard(cfg.resourceGuard)) cfg.resourceGuard = resourceGuardKeeper.current();
+    }
   } catch (e) {
     // Saying ok here is how a setting silently goes back to what it was on the
     // next load. The client keeps the change and offers Retry instead.
@@ -2515,7 +2535,7 @@ api.put('/api/config', async (req, res) => {
   // /api/config returns — plus the revision to send with the next save.
   res.json({
     ok: true, ...cfg, defaultArtifactsSpace: defaultArtifactsSpace(),
-    rev: commit.rev, derived: envSkillReport(), skillDistribution, cursorPermissions,
+    rev: commit.rev, resourceGuardProblem: resourceGuardKeeper.problem(), derived: envSkillReport(), skillDistribution, cursorPermissions,
   });
 });
 

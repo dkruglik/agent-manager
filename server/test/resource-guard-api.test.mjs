@@ -310,3 +310,58 @@ test('S15: a partial save is checked against a stored value that has a typo key;
   assert.equal(r.body.resourceGuard.sampleIntervalSecs, 7);
   assert.equal('memoryHardBytess' in stored(env).resourceGuard, false);
 });
+
+// A data folder whose am-config.json holds an invalid guard, booted from.
+async function bootInvalidGuard(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
+  fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'data', 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return boot(t, root);
+}
+
+test('R3-I1: a save of another setting beside an invalid stored guard leaves the guard as it is', async (t) => {
+  const env = await bootInvalidGuard(t);
+  const got = await env.config();
+  assert.equal(got.status, 200);
+  assert.ok(got.body.resourceGuardProblem, 'the problem is reported');
+  assert.equal(got.body.resourceGuard.enabled, false);
+  const r = await env.save({ archive: { after: 'week' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const file = stored(env);
+  assert.equal(file.archive.after, 'week');
+  assert.deepEqual(file.resourceGuard, { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, 'the invalid value is not replaced by the placeholder');
+  assert.ok((await env.config()).body.resourceGuardProblem, 'still reported');
+});
+
+test('R3-I1: a whole valid resourceGuard replaces an invalid stored one and enforcement resumes', async (t) => {
+  const env = await bootInvalidGuard(t);
+  assert.ok((await env.config()).body.resourceGuardProblem);
+  const r = await env.save({ resourceGuard: { enabled: true, maxLiveSubagents: 4, memorySoftBytes: GIB, memoryHardBytes: 2 * GIB, memoryTotalBytes: 4 * GIB, sampleIntervalSecs: 5, staleSlotSecs: 1800 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const got = (await env.config()).body;
+  assert.equal(got.resourceGuardProblem, null);
+  assert.equal(got.resourceGuard.enabled, true);
+  assert.equal(stored(env).resourceGuard.enabled, true);
+});
+
+test('R3-I1: a partial resourceGuard beside an invalid stored one is completed from the defaults, enabled', async (t) => {
+  const env = await bootInvalidGuard(t);
+  const r = await env.save({ resourceGuard: { maxLiveSubagents: 4 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.resourceGuard.enabled, true);
+  assert.equal(r.body.resourceGuard.maxLiveSubagents, 4);
+  assert.equal(r.body.resourceGuard.memoryHardBytes, 2684354560);
+});
+
+test('S13: a file that is not JSON at start measures only and reports readError', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
+  fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'data', 'am-config.json'), '{ not json');
+  const env = await boot(t, root);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const got = await env.config();
+  assert.ok(got.body.readError);
+  assert.equal(got.body.resourceGuard.enabled, false);
+  assert.ok(got.body.resourceGuardProblem);
+});

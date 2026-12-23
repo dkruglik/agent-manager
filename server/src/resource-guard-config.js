@@ -71,6 +71,9 @@ export function checkResourceGuard(raw) {
 // typo does not throw the other settings away.
 const storedProblem = (raw) => (isObject(raw) ? checkComplete(complete(raw)) : 'resourceGuard must be an object');
 
+/** The first broken rule of a stored `resourceGuard` (lenient: unknown keys are ignored), or null; an unset value is fine. */
+export const checkStoredResourceGuard = (raw) => (raw === undefined || raw === null ? null : storedProblem(raw));
+
 /** Complete settings from stored data; missing or invalid gives the defaults. */
 export function normalizeResourceGuard(raw) {
   if (raw === undefined || raw === null || storedProblem(raw)) return { ...RESOURCE_GUARD_DEFAULTS };
@@ -81,32 +84,41 @@ export function normalizeResourceGuard(raw) {
  * Remembers the last good settings so a damaged file never resets the guard.
  * Each problem is logged once, until the problem text changes. Until a read
  * has been good (a file that is absent counts: it holds no settings), the
- * guard only measures: the defaults with `enabled: false`. `retry()` reads
- * again through the injected `read` (readSettingsFile's shape: `{ unreadable }`
- * or `{ value }`) until one is good.
+ * guard only measures: `current()` is the defaults with `enabled: false`, a
+ * placeholder for the runner that nothing which writes settings may use as a
+ * base (`hasGood()` tells). `problem()` is null or the text of the last bad
+ * read, whether the file could not be read or holds an invalid `resourceGuard`;
+ * `enforcing()` is true when a good value is in force and enabled. `retry()`
+ * reads again through the injected `read` (readSettingsFile's shape:
+ * `{ unreadable }` or `{ value }`) until one is good.
  */
 export function createResourceGuardKeeper({ log = console.error, read = null } = {}) {
   const measureOnly = () => ({ ...RESOURCE_GUARD_DEFAULTS, enabled: false });
   let lastGood = measureOnly();
   let everGood = false;
-  let lastProblem = null;
-  const fail = (problem) => {
-    if (problem !== lastProblem) {
-      lastProblem = problem;
-      log(`[resource-guard] ${problem}; ${everGood ? 'keeping the last good settings' : 'using the defaults with the guard off (measure only) until the file reads well'}`);
+  let lastProblem = null; // the log key, once per text
+  let problemText = null; // what GET /api/config shows
+  const fail = (key, text) => {
+    problemText = text;
+    if (key !== lastProblem) {
+      lastProblem = key;
+      log(`[resource-guard] ${key}; ${everGood ? 'keeping the last good settings' : 'using the defaults with the guard off (measure only) until the file reads well'}`);
     }
     return { ...lastGood };
   };
   // raw is the stored `resourceGuard` value; undefined or null means "not set".
   const normalize = (raw) => {
-    const problem = raw === undefined || raw === null ? null : storedProblem(raw);
-    if (problem) return fail(`stored settings invalid: ${problem}`);
+    const problem = checkStoredResourceGuard(raw);
+    if (problem) return fail(`stored settings invalid: ${problem}`, `the stored resourceGuard is not valid: ${problem}`);
+    const wasMeasuring = !everGood && lastProblem !== null;
     lastGood = normalizeResourceGuard(raw);
     everGood = true;
     lastProblem = null;
+    problemText = null;
+    if (wasMeasuring && lastGood.enabled) log('[resource-guard] the settings read well; the guard is enforcing again');
     return { ...lastGood };
   };
-  const unreadable = (reason) => fail(`settings file unreadable: ${reason}`);
+  const unreadable = (reason) => fail(`settings file unreadable: ${reason}`, 'the settings file could not be read');
   const retry = () => {
     if (everGood || !read) return everGood;
     const stored = read();
@@ -114,7 +126,13 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
     else normalize(stored.value?.resourceGuard);
     return everGood;
   };
-  return { normalize, unreadable, retry, current: () => ({ ...lastGood }) };
+  return {
+    normalize, unreadable, retry,
+    current: () => ({ ...lastGood }),
+    hasGood: () => everGood,
+    problem: () => problemText,
+    enforcing: () => everGood && lastGood.enabled,
+  };
 }
 
 /** First broken rule of an override body against the instance values, or null. */

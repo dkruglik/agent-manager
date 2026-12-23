@@ -9,11 +9,13 @@ import { PANE_STATE } from './pane-memory.js';
 // every other CLI. `total` is the guard's count for Claude, the roster
 // length for Codex, null otherwise. `limit` and `unguardedAllows` exist where
 // AM counts live subagents (alive is a number). `memory` is null with no local
-// PTY host or before the first sample.
+// PTY host or before the first sample; when that first sample failed it is an
+// object with null figures and `stale: true`.
 // Only Claude has a spawn hook; a Vibe pane must not read as "0 of 3", which
 // would look guarded. The same goes for a Claude pane launched without the hook
 // installed (`spawnInstalled(id)` is false): its counter would read 0 of 3 while
-// nothing is counted; it carries `reason: 'hook-not-installed'` beside the nulls.
+// nothing is counted (the hook is missing, or `jq` or `curl` is not on the
+// server's PATH); it carries `reason: 'hook-not-installed'` beside the nulls.
 // `spawnInstalled` is null when no pane runs.
 //
 // Three shapes share the name `resourceGuard` elsewhere: the instance settings
@@ -24,7 +26,8 @@ const CODEX_TOTAL_TTL_MS = 60_000;
 /**
  * The Codex subagent total per session, read from the roster at most once per
  * `ttlMs`. A session with no running host is not read: its last value (or
- * null) is returned. A roster error gives null and is logged once per session.
+ * null) is returned. A roster error gives null and is logged once per run of failures (a good read
+ * re-arms it), per session.
  */
 export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TOTAL_TTL_MS, log = console.warn }) {
   const entries = new Map(); // session id -> { at, total, errorLogged, shapeLogged }
@@ -65,14 +68,15 @@ export async function agentResources(session, { readMemory, readSpawn, settingsO
   } else if (session.cli === 'codex') {
     subagents.total = await codexTotal(session, m != null);
   }
-  const memory = !m || m.sampledAt == null ? null : {
-    rssBytes: m.rssBytes,
-    peakBytes: m.peakBytes,
+  const firstFailed = !!m && m.sampledAt == null && m.failed === true;
+  const memory = !m || (m.sampledAt == null && !firstFailed) ? null : {
+    rssBytes: firstFailed ? null : m.rssBytes,
+    peakBytes: firstFailed ? null : m.peakBytes,
     softBytes: cfg.memorySoftBytes,
     hardBytes: cfg.memoryHardBytes,
     // From the limits of this request, so a changed limit shows at once.
-    state: m.rssBytes >= cfg.memoryHardBytes ? PANE_STATE.OVER_HARD : m.rssBytes >= cfg.memorySoftBytes ? PANE_STATE.OVER_SOFT : PANE_STATE.OK,
-    sampledAt: new Date(m.sampledAt).toISOString(),
+    state: firstFailed ? null : m.rssBytes >= cfg.memoryHardBytes ? PANE_STATE.OVER_HARD : m.rssBytes >= cfg.memorySoftBytes ? PANE_STATE.OVER_SOFT : PANE_STATE.OK,
+    sampledAt: firstFailed ? null : new Date(m.sampledAt).toISOString(),
     // The last sample failed, so these figures are old.
     stale: m.failed === true,
   };
@@ -82,16 +86,18 @@ export async function agentResources(session, { readMemory, readSpawn, settingsO
 /**
  * The list total (`resourceGuard` of GET /api/agents).
  * @typedef {{ totalRssBytes: number, totalBytes: number, state: string, stale: boolean }} ResourceGuardTotal
- * `stale` is true when panes run and none has a fresh sample (every last
- * snapshot failed, or none was taken yet), so the sum cannot be trusted.
+ * `stale` is true when the sum cannot be trusted: a pane with a sampler entry
+ * has a failed last sample (it may have left the sum), or there are such panes
+ * and none has a fresh sample yet. A running pane the sampler has no entry for
+ * is not in `panes`, so it does not count here.
  * @param {{ rssBytes: number, state: string }} total
  * @param {{ memoryTotalBytes: number }} instance
- * @param {{ sampledAt: number|null, failed: boolean }[]} panes one reading per running pane
+ * @param {{ sampledAt: number|null, failed: boolean }[]} panes one reading per pane that has a sampler entry
  * @returns {ResourceGuardTotal}
  */
-export const resourceGuardTotal = (total, instance, panes = []) => ({
+export const resourceGuardTotal = (total, instance, panes) => ({
   totalRssBytes: total.rssBytes,
   totalBytes: instance.memoryTotalBytes,
   state: total.state,
-  stale: panes.length > 0 && !panes.some((p) => p.sampledAt != null && !p.failed),
+  stale: panes.some((p) => p.failed) || (panes.length > 0 && !panes.some((p) => p.sampledAt != null)),
 });
