@@ -57,10 +57,11 @@ test('the same pending key acquired twice counts once', () => {
   assert.equal(r.alive(), 1);
 });
 
-test('two concurrent acquires at 2 alive allow exactly one', async () => {
+test('two hook requests that arrive together at 2 alive allow exactly one', async () => {
   const r = rig();
   r.acq('p1'); r.acq('p2');
-  const answers = await Promise.all([Promise.resolve().then(() => r.acq('p3')), Promise.resolve().then(() => r.acq('p4'))]);
+  const send = (key) => r.guard.handle(claude, 'run-1', { event: 'acquire', runId: 'run-1', key, parentKey: null });
+  const answers = await Promise.all([send('p3'), send('p4')]);
   assert.deepEqual(answers.map((a) => a.decision).sort(), ['allow', 'deny']);
   assert.equal(r.alive(), 3);
 });

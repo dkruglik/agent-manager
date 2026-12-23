@@ -1,16 +1,19 @@
 import { isAgentCli } from './config.js';
+import { PANE_STATE } from './pane-memory.js';
 
 // The `resources` field of an agent (GET /api/agents, GET /api/agents/:id) and
 // the list's `resourceGuard` total. Pure: the guard, the sampler and the Codex
 // roster come in as ports, so index.js only wires them.
 //
-// Null rules (plan section 8): `alive` is a number for Claude, null for
+// Null rules: `alive` is a number for Claude, null for
 // every other CLI. `total` is the guard's count for Claude, the roster
 // length for Codex, null otherwise. `limit` and `unguardedAllows` exist where
 // AM counts live subagents (alive is a number). `memory` is null with no local
 // PTY host or before the first sample.
 // Only Claude has a spawn hook; a Vibe pane must not read as "0 of 3", which
-// would look guarded.
+// would look guarded. The same goes for a Claude pane launched without the hook
+// installed (`spawnInstalled(id)` is false): its counter would read 0 of 3 while
+// nothing is counted. `spawnInstalled` is null when no pane runs.
 //
 // Three shapes share the name `resourceGuard` elsewhere: the instance settings
 // (am-config.json), a session's override (3 keys of them), and the list total
@@ -42,11 +45,11 @@ export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TO
   };
 }
 
-export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal }) {
+export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal, spawnInstalled = () => null }) {
   const cfg = settingsOf(session);
   let subagents = { alive: null, total: null, limit: null, unguardedAllows: null };
   const m = isAgentCli(session.cli) || session.cli === 'shell' ? readMemory(session.id) : null;
-  if (session.cli === 'claude') {
+  if (session.cli === 'claude' && spawnInstalled(session.id) !== false) {
     const s = readSpawn(session);
     subagents = { alive: s.alive, total: s.total, limit: s.limit, unguardedAllows: s.unguardedAllows };
   } else if (session.cli === 'codex') {
@@ -58,7 +61,7 @@ export async function agentResources(session, { readMemory, readSpawn, settingsO
     softBytes: cfg.memorySoftBytes,
     hardBytes: cfg.memoryHardBytes,
     // From the limits of this request, so a changed limit shows at once.
-    state: m.rssBytes >= cfg.memoryHardBytes ? 'over-hard' : m.rssBytes >= cfg.memorySoftBytes ? 'over-soft' : 'ok',
+    state: m.rssBytes >= cfg.memoryHardBytes ? PANE_STATE.OVER_HARD : m.rssBytes >= cfg.memorySoftBytes ? PANE_STATE.OVER_SOFT : PANE_STATE.OK,
     sampledAt: new Date(m.sampledAt).toISOString(),
     // The last sample failed, so these figures are old.
     stale: m.failed === true,

@@ -104,6 +104,12 @@ check('claude subagents', JSON.stringify(claude.subagents), JSON.stringify({ ali
 check('claude memory', JSON.stringify(claude.memory),
   JSON.stringify({ rssBytes: 2 * GIB, peakBytes: 3 * GIB, softBytes: SOFT, hardBytes: HARD, state: 'over-soft', sampledAt: '2026-12-23T10:00:00.000Z', stale: false }));
 check('peak is at least rss', claude.memory.peakBytes >= claude.memory.rssBytes, true);
+console.log('  scenario: a Claude pane launched without the spawn-guard hook reports no subagent values; one with no running pane keeps the counter');
+const unguarded = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => false }));
+check('hook missing: subagents all null', JSON.stringify(unguarded.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null }));
+check('hook missing: memory still reported', unguarded.memory !== null, true);
+const notRunning = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => null }));
+check('no running pane: the counter values', notRunning.subagents.alive, 2);
 console.log('  scenario: a Cursor pane reports alive and total as null and still reports memory');
 const cursor = await agentResources({ id: 'u', cli: 'cursor' }, ports());
 check('cursor alive null', cursor.subagents.alive, null);

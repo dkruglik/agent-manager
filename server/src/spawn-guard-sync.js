@@ -1,8 +1,25 @@
-// Reconcile and sweep rules of the spawn guard (plan section 6, F4 steps 5 and 7).
+// Reconcile and sweep rules of the spawn guard (docs/plans/subagent_memory_guard.plan.md).
 // Pure functions over one session's state; the ports are read by spawn-guard.js
 // before these run, so the slot changes themselves stay synchronous.
 
-export const YOUNG_SLOT_MS = 10_000;
+const YOUNG_SLOT_MS = 10_000;
+const MAX_KNOWN = 1024;
+
+// What a session remembers about a subagent id (st.known).
+//   LIVE       it has run; its slot may or may not be held now (a reconcile or the sweep drops slots)
+//   STOPPED    it ran and stopped; a late start may record its slot again
+//   EARLY_STOP its stop arrived before its first start
+//   ENDED      EARLY_STOP after that first start: nothing more is recorded for it
+export const KEY_STATE = Object.freeze({ LIVE: 'live', STOPPED: 'stopped', EARLY_STOP: 'early-stop', ENDED: 'ended' });
+
+/** Sets a key's state; the map keeps the newest MAX_KNOWN keys (a pane can post any key). */
+export function remember(st, key, state) {
+  st.known.delete(key);
+  st.known.set(key, state);
+  if (st.known.size > MAX_KNOWN) st.known.delete(st.known.keys().next().value);
+}
+
+const held = (st, key) => st.live.has(key) || (st.known.has(key) && st.known.get(key) !== KEY_STATE.LIVE);
 
 // A live slot survives a reconcile when it is listed, descends from a listed
 // slot, is younger than 10 s, or has an unknown parent (the sweep bounds those).
@@ -16,15 +33,16 @@ function kept(st, key, slot, listed, now) {
   return false;
 }
 
-/** Ids a reconcile may have to add: listed, not held, not stopped. */
-export const reconcileMissing = (st, aliveKeys) => aliveKeys.filter((k) => !st.live.has(k) && !st.stopped.has(k));
+/** Ids a reconcile may have to add: listed, not held, not stopped or ended. */
+export const reconcileMissing = (st, aliveKeys) => aliveKeys.filter((k) => !held(st, k));
 
 export function applyReconcile(st, aliveKeys, parentOf, now) {
   const listed = new Set(aliveKeys);
   for (const [key, slot] of [...st.live]) if (!kept(st, key, slot, listed, now)) st.live.delete(key);
   for (const key of reconcileMissing(st, aliveKeys)) {
     st.live.set(key, { startedAt: now, lastSeenAt: now, parentKey: parentOf(key) });
-    if (!st.everLive.has(key)) { st.everLive.add(key); st.total += 1; }
+    if (!st.known.has(key)) st.total += 1;
+    remember(st, key, KEY_STATE.LIVE);
   }
 }
 

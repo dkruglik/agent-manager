@@ -12,15 +12,25 @@ import { freePort } from './free-port.mjs';
 const { SPACE_ID, AM_DISTRIBUTE_SKILLS, AM_ALLOW_MISSING_ORIGIN, ...BASE_ENV } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function boot(t) {
+// A fake `claude` that only reports its launch id (AM_RUN_ID), so the test can post as its hook.
+function fakeClaudeDir(root, home) {
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nprintf '%s' "$AM_RUN_ID" > "${root}/run-$AM_ID"\nexec sleep 600\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(home, '.profile'), `export PATH="${bin}:$PATH"\n`);
+  return bin;
+}
+
+async function boot(t, { withClaude = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-sg-http-'));
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
   fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   const port = await freePort();
+  const bin = withClaude ? fakeClaudeDir(root, home) : null;
   const server = spawn('node', ['src/index.js'], {
-    env: { ...BASE_ENV, PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent' },
+    env: { ...BASE_ENV, ...(bin ? { PATH: `${bin}:${BASE_ENV.PATH || ''}` } : {}), PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});
@@ -44,7 +54,14 @@ async function boot(t) {
     return { status: r.status, body: await r.json().catch(() => null) };
   };
   const marker = { 'x-am-request': '1' };
-  const id = (await call('/api/sessions', { body: { cli: 'files', path: '.', name: 'guard' }, headers: { ...marker, 'x-am-origin': 'operator' } })).body.id;
+  const operator = { ...marker, 'x-am-origin': 'operator' };
+  if (withClaude) { // a prompt starts the pane; its launch id is written by the fake claude
+    const id = (await call('/api/sessions', { body: { cli: 'claude', name: 'guard', prompt: 'hello' }, headers: operator })).body.id;
+    const file = path.join(root, `run-${id}`);
+    for (let i = 0; i < 100 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i++) await sleep(100);
+    return { call, marker, id, runId: fs.readFileSync(file, 'utf8') };
+  }
+  const id = (await call('/api/sessions', { body: { cli: 'files', path: '.', name: 'guard' }, headers: operator })).body.id;
   return { call, marker, id };
 }
 const acquire = { event: 'acquire', key: 'toolu_1', runId: 'run-x' };
@@ -75,6 +92,36 @@ test('a run id that is not the pane\'s current launch answers allow without coun
   assert.equal(stale.body.limit, 3);
   const bad = await env.call(route, { body: { event: 'nope', runId: 'x' }, headers: env.marker });
   assert.equal(bad.status, 400);
+  assert.equal(bad.body.code, 'invalid-input');
+  assert.match(JSON.stringify(bad.body), /event/);
   const noKey = await env.call(route, { body: { event: 'start', runId: 'x' }, headers: env.marker });
   assert.equal(noKey.status, 400);
+  assert.match(JSON.stringify(noKey.body), /key/);
+});
+
+test('the exact bodies the hook sends are accepted: three acquires are allowed and the fourth is denied', async (t) => {
+  const env = await boot(t, { withClaude: true });
+  const route = `/api/agents/${env.id}/spawn-guard?from=${env.id}`;
+  const send = (body) => env.call(route, { body: { runId: env.runId, ...body }, headers: env.marker });
+  for (const key of ['toolu_1', 'toolu_2', 'toolu_3']) {
+    const r = await send({ event: 'acquire', key, parentKey: null });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual([r.body.decision, r.body.counted], ['allow', true]);
+  }
+  const fourth = await send({ event: 'acquire', key: 'toolu_4', parentKey: null });
+  assert.equal(fourth.status, 200, JSON.stringify(fourth.body));
+  assert.deepEqual([fourth.body.decision, fourth.body.counted, fourth.body.alive, fourth.body.limit], ['deny', false, 3, 3]);
+  assert.match(fourth.body.reason, /3 subagents are alive/);
+  for (const body of [
+    { event: 'acquire', key: 'toolu_5', parentKey: 'a1b2' },
+    { event: 'settled', key: 'toolu_1' },
+    { event: 'start', key: 'a1' },
+    { event: 'stop', key: 'a1' },
+    { event: 'reconcile', aliveKeys: [] },
+    { event: 'reconcile', aliveKeys: ['a1', 'a2'] },
+    { event: 'unguarded', key: 'toolu_9' },
+  ]) {
+    const r = await send(body);
+    assert.equal(r.status, 200, `${body.event}: ${JSON.stringify(r.body)}`);
+  }
 });

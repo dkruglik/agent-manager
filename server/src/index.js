@@ -47,7 +47,7 @@ import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js'
 import {
   attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
-  promptReady, hasPromptDetector, runIdOf, spawnGuard, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
+  promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession, setResourceGuardSource, paneMemoryRead, paneMemoryTotal,
 } from './runner.js';
@@ -1364,6 +1364,7 @@ const codexTotal = createCodexTotalCache({ roster: subagentRoster });
 const resourcePorts = (instance = resourceGuardKeeper.current()) => ({
   readMemory: paneMemoryRead,
   readSpawn: (s) => spawnGuard.read(s),
+  spawnInstalled: spawnGuardInstalled,
   settingsOf: (s) => effectiveResourceGuard(instance, s.resourceGuard),
   codexTotal,
 });

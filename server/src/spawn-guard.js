@@ -1,4 +1,4 @@
-// Per-session subagent slots (resource guard, plan sections 5 and 6).
+// Per-session subagent slots (resource guard; rules in docs/plans/subagent_memory_guard.plan.md).
 //
 // A pending slot is an allowed spawn that has not started; a live slot is a
 // running subagent. `alive` is both. State is in memory, per session, and ends
@@ -9,19 +9,20 @@
 // Ports: settings(session) effective values; clock(); isOverTotal();
 // readSidecar(session, agentId) -> { toolUseId, parentAgentId } | null;
 // readLastWrote(session, agentId) -> ms | null; log(line).
-import { YOUNG_SLOT_MS, applyReconcile, applySweep, reconcileMissing, staleKeys } from './spawn-guard-sync.js';
+import { KEY_STATE, applyReconcile, applySweep, reconcileMissing, remember, staleKeys } from './spawn-guard-sync.js';
 
 export const PENDING_SLOT_MS = 60_000;
 export const SWEEP_PERIOD_MS = 60_000;
 export const TOTAL_DENY_TEXT = 'Host memory is over its limit; wait, then retry.';
 export const denyText = (alive) => `${alive} subagents are alive; wait for one to finish, then retry.`;
-export { YOUNG_SLOT_MS };
 
 const fresh = () => ({
   pending: new Map(), live: new Map(), total: 0, unguardedAllows: 0,
-  everLive: new Set(), stopped: new Set(), lastSweepAt: null,
+  known: new Map(), lastSweepAt: null, // known: subagent id -> KEY_STATE, capped (spawn-guard-sync.js)
 });
 const isKey = (v) => typeof v === 'string' && v.length > 0;
+// "Parent not known". The hook's validator refuses the same string as a real parent id.
+const UNKNOWN_PARENT = 'unknown';
 
 export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, readLastWrote, log = (line) => console.warn(line) }) {
   const states = new Map();
@@ -36,27 +37,29 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     for (const [key, p] of st.pending) if (p.acquiredAt <= cutoff) st.pending.delete(key);
   };
   const aliveOf = (st) => { prune(st); return st.pending.size + st.live.size; };
-  const guarded = (fn) => async (...args) => {
-    try { return await fn(...args); } catch (e) { log(`[spawn-guard] ${(e && e.message) || e}`); return null; }
+  // A port that throws reads as "unknown" (null) and is logged with its session and key.
+  const guarded = (what, fn) => async (session, key) => {
+    try { return await fn(session, key); } catch (e) { log(`[spawn-guard] ${what} of ${key} in ${session.id} failed: ${(e && e.message) || e}`); return null; }
   };
-  const sidecarOf = guarded(async (session, key) => {
+  const sidecarOf = guarded('sidecar', async (session, key) => {
     const sc = await readSidecar(session, key);
     return sc && typeof sc === 'object' ? sc : null;
   });
+  const lastWroteOf = guarded('transcript time', readLastWrote);
   // Parent of a live slot made from a sidecar: its parentAgentId, null for the
-  // main agent, or 'unknown' when the sidecar could not be read.
-  const parentFrom = (sc) => (!sc ? 'unknown' : isKey(sc.parentAgentId) ? sc.parentAgentId : null);
+  // main agent, or UNKNOWN_PARENT when the sidecar could not be read.
+  const parentFrom = (sc) => (!sc ? UNKNOWN_PARENT : isKey(sc.parentAgentId) ? sc.parentAgentId : null);
 
-  function acquire(session, { key, parentKey = null }) {
+  function acquire(session, { key }) {
     const st = stateOf(session);
     const limit = limitOf(session);
     const alive = aliveOf(st);
     const answer = (decision, extra) => ({ decision, alive: aliveOf(st), limit, ...extra });
     if (st.pending.has(key)) return answer('allow', { counted: true });
-    const record = () => st.pending.set(key, { acquiredAt: clock(), parentKey: isKey(parentKey) ? parentKey : parentKey === null ? null : 'unknown' });
-    if (!settings(session).enabled) { record(); return answer('allow', { counted: true }); }
-    if (isOverTotal()) return answer('deny', { reason: TOTAL_DENY_TEXT, counted: false });
-    if (alive >= limit) return answer('deny', { reason: denyText(alive), counted: false });
+    const record = () => st.pending.set(key, { acquiredAt: clock() });
+    const enabled = settings(session).enabled;
+    if (enabled && isOverTotal()) return answer('deny', { reason: TOTAL_DENY_TEXT, counted: false });
+    if (enabled && alive >= limit) return answer('deny', { reason: denyText(alive), counted: false });
     record();
     return answer('allow', { counted: true });
   }
@@ -68,36 +71,36 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     prune(st);
     const live = st.live.get(key);
     if (live) { live.lastSeenAt = now; return; }
-    if (st.stopped.has(key)) {
-      if (st.everLive.has(key)) {
-        st.live.set(key, { startedAt: now, lastSeenAt: now, parentKey: parentFrom(sc) });
-        st.stopped.delete(key);
-        return;
-      }
-      bindPending(st, key, sc); // the subagent already ended: only its pending slot goes
-      st.everLive.add(key); st.total += 1;
-      return;
+    const state = st.known.get(key);
+    const slot = () => ({ startedAt: now, lastSeenAt: now, parentKey: parentFrom(sc) });
+    if (state === KEY_STATE.ENDED) return; // a repeated start of a subagent that already ended
+    if (state === KEY_STATE.EARLY_STOP) { // its stop came first: only its pending slot goes
+      bindPending(st, sc);
+      remember(st, key, KEY_STATE.ENDED); st.total += 1;
+    } else if (state) { // stopped, or dropped by a reconcile or the sweep: its own slot again, nothing else
+      st.live.set(key, slot());
+      remember(st, key, KEY_STATE.LIVE);
+    } else {
+      bindPending(st, sc);
+      st.live.set(key, slot());
+      remember(st, key, KEY_STATE.LIVE); st.total += 1;
     }
-    const bound = bindPending(st, key, sc);
-    st.live.set(key, { startedAt: now, lastSeenAt: now, parentKey: sc ? parentFrom(sc) : bound && bound.matched ? bound.slot.parentKey : 'unknown' });
-    st.everLive.add(key); st.total += 1;
   }
 
-  // Removes and returns the pending slot a start belongs to: the one named by
+  // Removes the pending slot a start belongs to: the one named by
   // the sidecar's toolUseId, else the oldest.
-  function bindPending(st, key, sc) {
-    const named = sc && st.pending.has(sc.toolUseId) ? sc.toolUseId : null;
-    const pick = named ?? st.pending.keys().next().value;
-    if (pick === undefined) return null;
-    const slot = st.pending.get(pick);
+  function bindPending(st, sc) {
+    const pick = sc && st.pending.has(sc.toolUseId) ? sc.toolUseId : st.pending.keys().next().value;
+    if (pick === undefined) return;
     st.pending.delete(pick);
-    return { slot, matched: named !== null };
   }
 
   function stop(session, { key }) {
     const st = stateOf(session);
     st.live.delete(key);
-    st.stopped.add(key);
+    const state = st.known.get(key);
+    if (!state) remember(st, key, KEY_STATE.EARLY_STOP);
+    else if (state === KEY_STATE.LIVE) remember(st, key, KEY_STATE.STOPPED);
   }
 
   function settled(session, { key }) { stateOf(session).pending.delete(key); }
@@ -107,9 +110,11 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     const now = clock();
     const live = st.live.get(key);
     if (live) { live.lastSeenAt = now; return; }
-    if (st.stopped.has(key)) return;
-    st.live.set(key, { startedAt: now, lastSeenAt: now, parentKey: 'unknown' });
-    if (!st.everLive.has(key)) { st.everLive.add(key); st.total += 1; }
+    const state = st.known.get(key);
+    if (state && state !== KEY_STATE.LIVE) return;
+    st.live.set(key, { startedAt: now, lastSeenAt: now, parentKey: UNKNOWN_PARENT });
+    if (!state) st.total += 1;
+    remember(st, key, KEY_STATE.LIVE);
   }
 
   function unguarded(session, { key }) {
@@ -122,8 +127,8 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
 
   async function reconcile(session, { aliveKeys }) {
     const st = stateOf(session);
-    const sidecars = new Map();
-    for (const key of reconcileMissing(st, aliveKeys)) sidecars.set(key, await sidecarOf(session, key));
+    const missing = reconcileMissing(st, aliveKeys);
+    const sidecars = new Map(await Promise.all(missing.map(async (key) => [key, await sidecarOf(session, key)])));
     applyReconcile(st, aliveKeys, (key) => parentFrom(sidecars.get(key)), clock());
     prune(st);
   }
@@ -140,7 +145,7 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     const keys = staleKeys(st, now, staleMs);
     const transcripts = session.cli === 'claude';
     const wrote = new Map();
-    if (transcripts) for (const key of keys) wrote.set(key, await guarded(readLastWrote)(session, key));
+    if (transcripts) await Promise.all(keys.map(async (key) => wrote.set(key, await lastWroteOf(session, key))));
     applySweep(st, keys, wrote, clock(), staleMs, transcripts);
   }
 

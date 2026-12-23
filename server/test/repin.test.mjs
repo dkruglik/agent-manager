@@ -423,6 +423,23 @@ check('corrupt content untouched', fs.readFileSync(settings, 'utf8'), '{ not jso
 check('a settings.json that does not parse is left unchanged by the full install', runner.installClaudeRepinHook('/x.sh', '/x.sh', '/x.sh', '/x.sh'), false);
 check('a settings.json that does not parse is left unchanged: content', fs.readFileSync(settings, 'utf8'), '{ not json');
 
+console.log('\nevery "hooks not installed" result is logged with its reason and names the spawn-guard hook');
+{
+  const lines = [];
+  const warn = console.warn;
+  console.warn = (...a) => { lines.push(a.join(' ')); };
+  try {
+    check('corrupt file: install returns false', runner.installClaudeRepinHook('/x.sh', '/x.sh', '/x.sh', '/x.sh'), false);
+    check('corrupt file: logged with the file and the spawn-guard hook', lines.some((l) => l.includes('settings.json') && l.includes('spawn-guard')), true);
+    const saved = process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    lines.length = 0;
+    check('CLAUDE_CONFIG_DIR unset: install returns false', runner.installClaudeRepinHook(), false);
+    check('CLAUDE_CONFIG_DIR unset: logged', lines.some((l) => l.includes('CLAUDE_CONFIG_DIR') && l.includes('spawn-guard')), true);
+    process.env.CLAUDE_CONFIG_DIR = saved;
+  } finally { console.warn = warn; }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 fs.rmSync(TMP, { recursive: true, force: true });
 process.exit(fail ? 1 : 0);

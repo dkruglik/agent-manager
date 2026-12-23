@@ -134,11 +134,19 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
       if (b.archive) optional(b.archive, 'after', oneOf, ['week', 'month', 'never']);
       if (b.revive) { optional(b.revive, 'enabled', boolean); optional(b.revive, 'days', oneOf, [1, 3, 7]); }
     } else if (route === '/api/agents/:id/spawn-guard') {
+      // `key` is the tool_use_id for acquire and settled, the agent_id for start, stop and seen;
+      // reconcile sends the agent_ids still running. `parentKey` is an agent_id or null (main agent).
       oneOf(b.event, 'event', ['acquire', 'start', 'stop', 'settled', 'seen', 'reconcile', 'unguarded']);
       text(b.runId, 'runId', { max: 200 });
-      if (b.event === 'reconcile') { strings(b.aliveKeys, 'aliveKeys'); b.aliveKeys.forEach((k) => text(k, 'aliveKeys', { max: 200 })); }
-      else text(b.key, 'key', { max: 200 });
-      if (b.parentKey !== undefined && b.parentKey !== null) text(b.parentKey, 'parentKey', { max: 200 });
+      if (b.event === 'reconcile') {
+        strings(b.aliveKeys, 'aliveKeys');
+        if (b.aliveKeys.length > 64) throw invalid('aliveKeys', 'at most 64 ids');
+        b.aliveKeys.forEach((k) => text(k, 'aliveKeys', { max: 200 }));
+      } else text(b.key, 'key', { max: 200 });
+      if (b.parentKey !== undefined && b.parentKey !== null) {
+        text(b.parentKey, 'parentKey', { max: 200 });
+        if (b.parentKey === 'unknown') throw invalid('parentKey', 'is reserved');
+      }
     } else if (route === '/api/secrets') {
       optional(b, 'notes', object);
       for (const value of Object.values(b.notes || {})) text(value, 'notes entry', { empty: true });

@@ -222,10 +222,11 @@ const notifyGuard = async ({ title, body }) => {
 };
 const guardSettings = (session) => (session
   ? effectiveResourceGuard(instanceGuard(), session.resourceGuard, {
-    onIgnored: () => {
+    onIgnored: (what) => {
       if (guardIgnoredLogged.has(session.id)) return;
       guardIgnoredLogged.add(session.id);
-      console.warn(`[resource-guard] override of ${session.id} no longer fits the instance limits; its memory keys are ignored`);
+      const dropped = what === 'all' ? 'the whole override is ignored' : 'its memory keys are ignored';
+      console.warn(`[resource-guard] override of ${session.id} no longer fits the instance limits; ${dropped}`);
     },
   })
   : instanceGuard());
@@ -306,6 +307,12 @@ export function launchedThisBoot(id) {
 }
 
 /** This pane's launch identity (AM_RUN_ID), or null when nothing is running. */
+/** Whether this pane launched with the spawn-guard hook installed: null when nothing is running. */
+export function spawnGuardInstalled(id) {
+  const host = hosts.get(id);
+  return host && !stopping.has(id) ? host.spawnGuardHook : null;
+}
+
 export function runIdOf(id) {
   const host = hosts.get(id);
   return host && !stopping.has(id) ? host.runId : null;
@@ -1573,9 +1580,13 @@ const REPIN_HOOK = 'am-repin-hook.sh';
 const INPUT_HOOK = 'am-input-required-hook.sh';
 const APPROVAL_HOOK = 'am-claude-approval-hook.sh';
 const SPAWN_GUARD_HOOK = 'am-spawn-guard-hook.sh';
-// Subagent guard events: the script decides per event; PreToolUse is limited to Agent by matcher.
+// Subagent guard events as [event, matcher, timeout in seconds]. PreToolUse, PostToolUse and
+// PostToolUseFailure are limited to the Agent tool by matcher; the script decides the rest per event.
+// The PreToolUse timeout covers the script's worst case: 3 s for the acquire post, 1 s for the
+// `unguarded` post, and under 1 s for the jq and curl process starts, so 6 s. The others spend at
+// most 2 s on one post.
 const SPAWN_GUARD_EVENTS = [
-  ['PreToolUse', 'Agent', 4], ['PostToolUse', 'Agent', 3], ['PostToolUseFailure', 'Agent', 3],
+  ['PreToolUse', 'Agent', 6], ['PostToolUse', 'Agent', 3], ['PostToolUseFailure', 'Agent', 3],
   ['SubagentStart', null, 3], ['SubagentStop', null, 3], ['Stop', null, 3],
 ];
 const CLEAR_EVENTS = ['PostToolBatch', 'Stop', 'SessionEnd', 'ElicitationResult', 'UserPromptSubmit'];
@@ -1595,24 +1606,47 @@ const CLEAR_EVENTS = ['PostToolBatch', 'Stop', 'SessionEnd', 'ElicitationResult'
 // would be a terrible trade), and every failure is non-fatal: without these
 // hooks a repin is found by the transcript scan alone, no input-required
 // marker is set, and approvals stay in the terminal.
-export function installClaudeRepinHook(
+export function installClaudeRepinHook(...args) {
+  warnIfToolsMissing();
+  spawnGuardHookInstalled = installClaudeHooks(...args);
+  return spawnGuardHookInstalled;
+}
+
+// The spawn-guard script needs jq and curl; without them it allows every spawn. Logged once.
+let toolsChecked = false;
+function warnIfToolsMissing() {
+  if (toolsChecked) return;
+  toolsChecked = true;
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const tool of ['jq', 'curl']) {
+    if (!dirs.some((d) => { try { fs.accessSync(path.join(d, tool), fs.constants.X_OK); return true; } catch { return false; } })) {
+      console.warn(`[claude] ${tool} not found on PATH: the spawn-guard hook cannot limit subagents without it`);
+    }
+  }
+}
+
+// True when the last install found or wrote the hook entries (the spawn-guard ones included).
+let spawnGuardHookInstalled = false;
+const hooksSkipped = (why) => console.warn(`[claude] hooks not installed (repin, input-required, approval and spawn-guard): ${why}; subagents are not limited in Claude panes`);
+
+function installClaudeHooks(
   hookCmd = shq(appScript(REPIN_HOOK)),
   inputRequiredCmd = shq(appScript(INPUT_HOOK)),
   approvalCmd = shq(appScript(APPROVAL_HOOK)),
   spawnGuardCmd = shq(appScript(SPAWN_GUARD_HOOK)),
 ) {
   const dir = process.env.CLAUDE_CONFIG_DIR;
-  if (!dir) return false;
+  if (!dir) { hooksSkipped('CLAUDE_CONFIG_DIR is not set'); return false; }
   const file = path.join(dir, 'settings.json');
   let cfg = {};
   try {
     cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
-    if (e.code !== 'ENOENT') { console.warn(`[claude] not installing repin hook: ${file} unreadable (${e.message})`); return false; }
+    if (e.code !== 'ENOENT') { hooksSkipped(`${file} unreadable (${e.message})`); return false; }
   }
-  if (typeof cfg !== 'object' || cfg === null || Array.isArray(cfg)) { console.warn(`[claude] not installing repin hook: ${file} is not an object`); return false; }
+  if (typeof cfg !== 'object' || cfg === null || Array.isArray(cfg)) { hooksSkipped(`${file} is not an object`); return false; }
   if (cfg.hooks !== undefined && (typeof cfg.hooks !== 'object' || cfg.hooks === null || Array.isArray(cfg.hooks))) {
-    console.warn(`[claude] not installing lifecycle hooks: ${file} hooks is not an object`);
+    hooksSkipped(`${file} hooks is not an object`);
     return false;
   }
   const hasHook = (event, script) => Array.isArray(cfg.hooks?.[event]) && cfg.hooks[event].some((m) => (m?.hooks || [])
@@ -1659,7 +1693,7 @@ export function installClaudeRepinHook(
     fs.renameSync(tmp, file);
     console.warn(`[claude] lifecycle hooks installed in ${file}`);
     return true;
-  } catch (e) { console.warn(`[claude] repin hook install failed: ${e.message}`); return false; }
+  } catch (e) { hooksSkipped(`writing ${file} failed (${e.message})`); return false; }
 }
 
 // OpenCode automatically loads global plugins from this directory. The plugin
@@ -2598,6 +2632,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
+    spawnGuardHook: spawnGuardHookInstalled, // were the guard hook entries in place when this pane launched
     pty: term,
     vt,
     cols,

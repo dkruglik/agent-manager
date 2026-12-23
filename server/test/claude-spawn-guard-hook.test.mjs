@@ -139,6 +139,7 @@ test('an unreachable AM allows the spawn, writes one stderr line, exits 0, and t
   assert.equal(r.code, 0);
   assert.equal(r.stdout, '');
   assert.equal(r.stderr.trim().split('\n').length, 1);
+  assert.match(r.stderr, /HTTP 500/);
   assert.deepEqual(am.seen.map((q) => q.body), [
     { event: 'acquire', runId: 'run-1', key: 'toolu_01A', parentKey: null },
     { event: 'unguarded', runId: 'run-1', key: 'toolu_01A' },
@@ -149,6 +150,7 @@ test('an unreachable AM allows the spawn, writes one stderr line, exits 0, and t
   assert.equal(r2.code, 0);
   assert.equal(r2.stdout, '');
   assert.equal(r2.stderr.trim().split('\n').length, 1);
+  assert.match(r2.stderr, /curl exit 7/); // connection refused
   // An unparseable body is also an allow.
   const junk = http.createServer((q, s) => { s.end('not json'); });
   const port = await freePort();
