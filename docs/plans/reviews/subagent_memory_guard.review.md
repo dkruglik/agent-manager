@@ -2,48 +2,46 @@
 
 Verdict: fail
 
-Round 4, checked on 2026-12-24 on branch `feature/subagent-memory-guard` at
-`186a096`, by an agent that did not write the plan. No branch argument was given,
+Round 5, checked on 2026-12-24 on branch `feature/subagent-memory-guard` at
+`4aa60af`, by an agent that did not write the plan. No branch argument was given,
 so spec ↔ code conformance (A4) was skipped. Three new independent skeptics (S1,
 S2, S3) read the plan and the code without seeing each other's output or the
 earlier reviews; a finding is confirmed at 2 of 3. The main agent re-checked the
-one Important finding against the plan text and the live process tree. Vibe was
-not run (its sign-in has expired); its installed files were read.
+Important and Major findings against the plan text and Vibe's installed files.
+Vibe was not run (its sign-in has expired).
 
-The plan fails on **one** confirmed finding of severity Important. Everything
-else confirmed is Minor.
+No skeptic found a Blocker or a Critical. The plan fails on **three** confirmed
+findings: one Important and two Major. All three are corrections to the plan
+text; none needs a decision of the owner or a new probe.
 
-Round 3 is closed. The five confirmed round-3 findings (I1, I2, M1, M2, m1) are
-addressed, and the skeptics verified the new facts on this host and in Vibe's
-installed files:
-
-- Every Claude pane root has the command name `claude` (`ps`, `/proc/<pid>/comm`).
-- `/usr/local/bin/vibe` is a Python launcher that replaces itself with `vibe-rs`
-  (`vibe/cli/launcher.py:98`, `os.execvpe`), so `vibe-rs` is the pane root on a
-  first launch and a direct child of bash when resumed, as the plan assumes.
-- `vibe-app-server` sets that process title (`vibe/app_server/stdio.py:219`); it
-  is 15 characters, the limit of a command name.
-- A Vibe hook is started through `/bin/sh -c` with an `sh` left as its parent
-  (S3 measured this with dash on this host), which is the shape F7 accepts.
-- The hook time limits fit: 3 s for the acquire plus 1 s for the `unguarded`
-  post, and 2 s for the other events, all under the 5 s entry timeout
-  (`server/src/runner.js:1540`).
+Round 4 is closed. I1 of round 4 (rule 5 of the protected set) is fixed: all
+three skeptics worked rules 1 to 5 through the Claude and Vibe trees and got the
+same result for a first launch and a resumed launch (the CLI and bash above it
+protected, every direct child of the CLI choosable). m1, m2, m3, m5, m6 and the
+REQ-20 row of round 4 are addressed. Manual run 3 is now valid against section 7.
 
 Structure (A1, A5, A6) is sound: all 11 sections are present, `REQ-1` to `REQ-22`
-are unique, each has a Gherkin scenario and a traceability row whose test files
-the named iterations list, every iteration test names a REQ, the frontmatter
-todos match the iteration headings one to one, and the last iteration covers the
-README, an ADR, the release guide, full verification and the manual runs.
+are unique, each has a Gherkin scenario, every quoted scenario fragment of the
+traceability table exists in its REQ, every test file of the table is listed in
+the named iteration, every iteration test names a REQ, the frontmatter todos match
+the iteration headings one to one, the numbers agree across sections (60 s, 5 s,
+3/1/2 s, 60 s sweep, 600 s, 300 s, 10 s, the 2 to 30 s interval), and the last
+iteration covers the README, an ADR, the release guide, full verification and the
+manual runs.
 
 **Items the author kept, as asked:**
 
-- `flow-total-deny-no-recovery`: **accepted, not a finding.** 3/3. It is a stated
-  known limit (L201-203) and the owner's decision of 2026-12-24 (L214).
-- `ops-log-sync-append`: **accepted, not a finding.** 3/3. One synchronous append
-  per hook call (`server/src/operations.js:205`), the same kind as the existing
-  write traffic; F9 accepts the records. The data folder on this host is ext4.
-- The five minor remarks: **confirmed as real and Minor** by all three skeptics;
-  they are m1 to m5 below. S3 alone rates one of them (m5) Major.
+- The Gherkin part of m4: **accepted as a remark.** 3/3 confirm that the tested
+  branches have named tests. S2 lists a few branches with neither a scenario nor
+  a test; they are m3 below.
+- `vibe-shared-app-server`: **accepted.** 3/3. The mode is experimental
+  (`VIBE_EXPERIMENTAL_SHARED_APP_SERVER`, `vibe/cli/launcher.py:52`) and off on
+  this host; manual run 1 and the it-7 live recording catch a silent hook. S2
+  suggests one sentence in F7 that names the mode.
+- `flow-lost-stop-claude`: **accepted.** 3/3: the next reconcile or the sweep
+  bounds it. S2 notes it is not written among the known limits; a remark.
+- `seq-it6-fixture-needs-running-hook` and `vibe-hook-zero-sh`: **accepted as
+  Minor remarks.** 3/3.
 
 Notes, not findings:
 
@@ -56,60 +54,57 @@ Notes, not findings:
 
 ### Important
 
-**I1 `enforcer-rule5-first-launch-vs-resumed`** — 3/3 (S1 Important, S2 Important twice, S3 Important), confidence high
-- Quote, plan L306-308: "5. If rules 2 to 4 protect nothing beyond the root, every direct child of the root. This covers a CLI that node starts under a thread name, and any shape not recorded yet."
-- Quote, REQ-3 scenario: "*Given* an agent pane over the hard limit with children of 1.8 GiB and 0.4 GiB under the CLI, *When* the sample runs, *Then* only the 1.8 GiB child and its own descendants get `SIGTERM`".
-- Quote, known limits L188-189: "Stage 1 picks the unprotected process with the largest subtree. That can be a helper of the CLI (its tool shell with a test run under it, an MCP server)".
-- Evidence: `server/src/runner.js:2386-2388` (a first launch is `exec <cli>`, a resumed one keeps bash as the root). On this host `ps -eo pid,ppid,comm --forest` shows each Claude pane as `claude` directly under the server, with its tool shells (`bash`) as direct children. `server/src/runner.js:1664`: after a breadcrumb `exactAgentPid` is that same root.
-- What happens:
-  - First launch. The root is the CLI. Rules 2 to 4 protect nothing beyond it, so rule 5 fires and protects every direct child of the CLI: its tool shell, an MCP server, a language server. Stage 1 can choose only processes below those.
-  - Resumed launch. The root is bash and the CLI is its child. Rule 3 protects the CLI, rule 5 does not fire, and the CLI's direct children can be chosen with their whole subtree.
+**I1 `flow-reconcile-readds-stopped-slot`** — 3/3 (S1 Major, S2 Important, S3 Important), confidence medium
+- Quote, plan L514-516: "It drops the others, and it adds a live slot, counted in `total`, for every listed id it does not hold (a lost start event)."
+- Quote, plan L513-514: "or when its `parentKey` is `'unknown'` (the sweep bounds those)."
+- Quote, plan L524-525, for `seen` only: "`total` rises only when that key was never live in this launch."
+- Evidence: plan-internal. The `Stop` payload is a snapshot (L124-126), and the `SubagentStop` hook and the `Stop` hook are separate processes whose posts can arrive in either order. The plan does not say which `parentKey` an added slot gets.
 - What breaks:
-  - The same pane gets a different hard-limit action depending on how it was launched. A heavy MCP or language server is stopped on a resumed pane; on a first launch it cannot be chosen, stage 1 finds nothing, and the whole pane is stopped on the next sample (F2 step 5).
-  - A tool call that runs as a direct child of the CLI (a shell that replaces itself with the command) is unreachable on a first launch, with the same result.
-  - The REQ-3 scenario holds for the resumed shape only, and the known limit at L188-189 holds for the resumed shape only. Section 2 ("stop the heaviest descendant that is not the CLI") describes neither exactly.
-  - Rule 5 is written for "any shape not recorded yet", but it fires in the most common recorded shape.
-  - No it-4 test shows it: the only rule-5 test is "with no process matching the CLI's names, every direct child of the root is protected" (L708).
-- Direction for the fix (the author decides): let rule 5 apply only when no process on any path has a CLI name and `exactAgentPid` is unknown, so that a root that is itself the CLI protects nothing beyond itself; then state the one behaviour in section 1 and add an it-4 test for the first-launch Claude shape with a heavy direct child.
+  - A background subagent ends at a turn end. AM processes its `stop`. A reconcile built from the snapshot that still lists it arrives next and adds the slot again.
+  - The added slot has no stated parent. With `'unknown'`, every later reconcile keeps it, so only the sweep removes it: after `staleSlotSecs` (default 1800 s), or twice that when the transcript cannot be read.
+  - Until then the session has one slot fewer. The race can recur at any turn end where a background subagent finishes at that moment, so an unattended run can lose all three slots this way.
+  - `total` counts that subagent twice; the "never live in this launch" rule is written for `seen` only.
+  - No test covers it: the it-5 test at L765 covers the plain add.
+- Direction for the fix (the author decides): let a reconcile add only an id that was never live in this launch, apply the same `total` rule as for `seen`, state the parent of an added slot, and add an it-5 test "a reconcile that lists an id already stopped adds nothing".
+
+### Major
+
+**M1 `consist-decision-row-total-stale`** — 2/3 (S2 Major, S3 Minor), confidence high
+- Quote, plan L214 (section 2, "Total limit"): "At or above the total (default 4.5 GiB, kept) AM denies new spawns and notifies once. It runs the hard-limit action only on the heaviest agent pane, and only if that pane is itself at or above its soft limit."
+- Quote, plan L427-430 (F2): "the total state is `over-total` and it has the largest tree among the agent panes that are at or above their own soft limit (with a per-agent override the largest agent pane of all may be under its raised soft limit; it is then passed over)."
+- Evidence: plan-internal. F1 step 6 says the notification is "at most once in 10 minutes"; the row says "notifies once". The row at L209 ("if the tree is still over the hard limit afterwards, stop the pane") does not mention that a total target can be stopped below its own hard limit (F2, L432-435).
+- What breaks: section 2 is the table of accepted decisions, and it now states a different target rule from the one F2, REQ-19 and the it-4 test (L745) specify. With a per-agent override the two rules choose different panes. Either the row is stale, or the flow changed a decision the owner accepted on 2026-12-24. The plan must say which, in the row.
+
+**M2 `enforcer-vibe-helper-unprotected`** — 2/3 (S1 Major, S3 Major), confidence medium
+- Quote, plan L319: "`claude` for Claude, `vibe-rs` and `vibe-app-server` for Vibe (both read on this host)".
+- Evidence, read in Vibe's installed files by S1, S3 and the main agent: `vibe/app_server/_background_worker_process.py:29` (`PROCESS_TITLE = "vibe-background"`, set with `setproctitle` at lines 124-126); `vibe/app_server/_background_worker.py:313-318` starts it with `subprocess.Popen` as a child of the app server. S3 also names `_keep_awake.py:176` and `_shared_restart.py:120`.
+- What breaks: `vibe-background` is a long-lived process of Vibe itself, a child of a protected process, with a command name that is not in `processNames`. Rules 3 and 4 do not cover it and rule 5 is off (a CLI name exists in the tree), so stage 1 can choose it. Section 3 promises that "the CLI's own processes ... are protected". Not verified here: whether the worker runs in an ordinary pane and how much memory it holds (Vibe could not be run). Adding the name to `processNames`, or naming it in the it-7 live recording as a process to classify, is enough.
 
 ### Minor
 
-**m1 `notify-total-flapping`** — 3/3, confidence high. Quote L409-410, F1 step 6: "the first time since it was last `ok`, AM notifies the operator once". A sum that hovers at the total notifies on every crossing; the soft limit avoids that with once per launch.
+**m1 `enforcer-stage-check-timing-unstated`** — 2/3 (S1 Minor, S3 Minor), confidence medium. Quote L446-448: "The stage is checked on the first sample that starts after step 2 has run for this pane (the enforcer runs step 2 before it reads that sample, never after)". With an interval of 2 s the samples at 2 s and 4 s after the signal fall inside the grace. The text does not say they are not evaluated for the stage, nor whether step 2 runs on its own timer (5 s, as REQ-3 says) or on a sample tick. No it-4 test has a sample inside the grace.
 
-**m2 `cfg-override-limit-key-branch`** — 3/3, confidence high. Quote: "AM ignores that override's memory keys or its limit key (whichever broke)". `maxLiveSubagents` is valid from 1 to 32 whatever the instance values are, so no instance change can break it.
+**m2 `port-read-sidecar-not-a-thin-read`** — 2/3 (S1 Minor, S2 Minor), confidence high. Quote L350-352: "or `null` when the file is missing or does not parse ... Both are thin reads of the files `subagentRoster` already uses". Evidence: `server/src/traces.js:3860-3865` turns a half-written sidecar into an empty object, which reads as "main agent". The real port must not reuse that read, and no test covers the real `readSidecar` (the it-5 tests fake the port; it-6 builds the real one).
 
-**m3 `doc-roster-wording`** — 3/3, confidence high. Quote, non-functional paragraph: "The roster is read at most once a minute per pane with live slots". F4 step 7 reads single transcripts through `readLastWrote`, not the roster.
-
-**m4 `req-gherkin-gaps`** — 3/3, confidence high. Some tested branches have no scenario of their own (the sweep, the settled event, the kill of descendants that survive a pane stop). Every one has a named test. The REQ-20 traceability row also omits `pane-memory.test.mjs`, where it-3 lists two REQ-20 tests (L692-693).
-
-**m5 `enforcer-kill-vs-sample-order`** — 3/3 (S1 Minor, S2 Minor, S3 Major), confidence medium. Quote L434: "First sample at least `killGraceSecs` after the signal". With the default interval of 5 s and the grace of 5 s, that sample can run in the same tick as the `SIGKILL`. If it runs first, a process that ignored `SIGTERM` is still counted and stage 2 stops the pane just before the kill would have freed the memory. The plan does not order the two.
-
-**m6 `flow-total-second-heaviest-untested`** — 2/3 (S2 Minor, S3 Minor), confidence medium. Quote L417-418: "the total state is `over-total`, it is the agent pane with the largest tree, and its own sample is at or above its soft limit". With a per-agent override the largest agent pane can be under its own raised soft limit while a smaller one is over its soft limit; then nothing is stopped. That contradicts the sentence at L423-424 ("When no agent pane is at or above its soft limit, the total stops nothing") read the other way round, and no test covers the case.
+**m3 `trace-branches-without-test`** — 2/3 (S2 Minor twice, S1 as a wording gap), confidence high. Quote L1050: "notify the operator" (REQ-19) against F1 step 6 ("at most once in 10 minutes"): the REQ gives no period, and no test covers a crossing after more than 10 minutes. Quote L662: "and for a pane that has not been sampled yet": REQ-14 and the it-9 tests cover the no-PTY case only. Also without a test: the removal of the Vibe marker folder at pane exit.
 
 ### Severity delta
 
 | Finding | S1 | S2 | S3 | Calibrated | Reason |
 |---|---|---|---|---|---|
-| I1 | Important | Important | Important | Important | unanimous |
-| m5 | Minor | Minor | Major | Minor | stage 2 is the planned outcome for a pane still over its limit; the loss is one grace period, and only for a process that ignores `SIGTERM` |
+| I1 | Major | Important | Important | Important | the error is toward denying, but it can take all three slots of an unattended run for 30 minutes |
+| M1 | — | Major | Minor | Major | the table of accepted decisions contradicts the flow and the tests |
+| M2 | Major | — | Major | Major | the process exists in the installed Vibe; its weight in a normal pane is not known |
 
 ## Unconfirmed (1/3, FYI)
 
-The first two are worth a line in the plan although they did not reach the quorum; the main agent finds both consistent with the plan text.
-
-- `manual-3-override-refused` (S2, Major). Quote L865-866: "with the hard limit lowered to 600 MiB for one agent through the override route". The merged result must keep the hard limit above the soft limit, and the soft limit falls back to the instance value of 1.5 GiB, so the route answers 400 ("The override route refuses a body whose merged result breaks a rule", L612). Manual run 3 must set `memorySoftBytes` too. Verified against the plan text by the main agent; a one-line correction.
-- `flow-lost-start-not-recovered` (S3, Important). Only the `start` event adds a live slot. The hook sends it "with a 2 s limit and exits 0 whatever happens" (section 8). If that post is lost, a background spawn's `settled` removes the pending slot at once and the running subagent is never counted; the reconcile "drops the others" and adds nothing, although the `Stop` payload names the running subagents. Letting the reconcile add listed ids it does not know would close it.
-- `flow-reconcile-missing-list` (S2, Major). A `Stop` payload without `background_tasks` (a renamed field after a Claude update) reads as an empty list and drops every live slot older than 10 s at each turn end. The plan does not say the hook skips the post when the field is absent.
-- `flow-seen-recreate-total` (S2, Major). "records the live slot if it has none" (F4 step 6): whether a slot re-created by `seen`, or by a second `pre_agent`, raises `total` again is not stated, and `alive` can pass the limit on this path too.
-- `flow-sidecar-half-written-parent` (S2, Minor). `server/src/traces.js:3860-3865` reads a half-written sidecar as `parentAgentId: null`, which is the "main agent" state and not `'unknown'`. `readSidecar` must not reuse that tolerant read.
-- `enforcer-chosen-subtree-with-cli-name` (S1, Minor). No it-4 test has a chosen subtree that contains a process named like the CLI (the plan says it is unprotected, L312-314).
-- `vibe-hook-zero-sh` (S1, Minor). "its parent may be one `sh`": the it-7 test covers the chain with `sh` only. S3 measured that dash keeps the `sh` on this host, so the tested shape is the real one.
-- `vibe-shared-app-server` (S3, Minor). Vibe has an experimental shared app server (`vibe/cli/launcher.py:41-47`), off on this host. With it on, every Vibe hook fails the ancestry test in silence; the plan names manual run 1 as the only check.
-- `seq-it6-fixture-needs-running-hook` (S1, Minor). The fixture `claude-denied-spawn.jsonl` (L776-778) needs a server running the it-5 and it-6 code and a relaunched pane; the step is not written as a precondition.
-- `flow-lost-stop-claude` (S3, Minor). A lost `stop` for a Claude child with a listed parent holds its slot until the sweep; stated for Vibe only.
-- `todo-it3-text` (S2, Minor). The it-3 todo does not mention the total state, `processNames` or the `isAgentCli` move that it-3 now owns.
-- `cfg-hook-limits-unlisted` (S2, Minor). Section 7 "Fixed in code" lists the 3 s limit and not the 1 s and 2 s ones.
-- `api-memory-before-first-sample` (S2, Minor). `resources.memory` for a pane that has a host but no sample yet is not defined.
+- `enforcer-codex-resumed-wrong-name` (S3, Important). Quote L1122-1123: "A wrong name falls back to protecting every direct child of the root". In the resumed Codex shape (bash, node launcher, native binary; `server/src/runner.js:1385-1389`), with a wrong name and no breadcrumb yet, rule 5 protects the node launcher and the native binary is an unprotected grandchild. The main agent confirms the reading of the rules. The risk depends on the name being wrong, and the existing code already relies on that name (`server/src/runner.js:1418`, `identity.comm.startsWith('codex')`). A test for this shape with an unmatched name, or a rule 5 that also protects the children of a launcher, would close it.
+- `flow-total-stops-over-soft-panes-in-turn` (S3, Important). With a shell pane holding the excess and several agent panes at their soft limit, the total stops them one after another. This is the bounded decision of 2026-12-24 (stated at L432-435, tested at L746); S3 points out that the known limits do not say "in turn".
+- `flow-start-bind-not-atomic` (S3, Major, confidence low). F5 guarantees a synchronous handler for the acquire. A `start` reads the sidecar first (an asynchronous file read); the plan does not say the bind runs synchronously after the read, so two concurrent starts could bind the same oldest pending slot.
+- `enforcer-rule5-wrong-name-first-launch` (S2, Minor). "It does not apply to a pane whose root is the CLI" (L311) cannot be evaluated when the name is wrong; rule 5 then protects the CLI's children and stage 1 finds nothing. Safe, but against L313-316.
+- `data-model-missing-state` (S2, Minor). Section 5 has no record of the keys that were ever live in a launch, and no place for the time of the last total notification; the sampler's signature (L338) has no handle on the spawn guard although F4 step 7 starts the sweep from the sampler's timer.
+- `flow-vibe-pending-no-settled` (S3, Minor). Vibe has no `settled` event, so the first-in-first-out limit (L198-200) lasts the full 60 s for Vibe; the limit names Claude only.
+- `limits-lost-stop-not-written` (S2, Minor). A lost Claude `stop` is bounded by the reconcile and the sweep but is not among the known limits.
 
 ## REQ conformance table (only with branch) — REQ | criterion | evaluator verdict PASS/FAIL/PARTIAL/NOT_VERIFIABLE | mapped Match/Partial/Missing/Extra | evidence | test result
 
@@ -139,13 +134,19 @@ The mark carries the text "Over budget" for screen readers and does not rely on 
 [ Cursor agent ]   Subagents not counted   Memory 0.4 GiB · peak 0.6 GiB
 ```
 
-**4. Shell pane over its hard limit (REQ-20)**
+**4. Terminal pane header, before the first sample (section 8: `memory` is `null`)**
+
+```
+[ Agent name ]   Subagents 0 of 3 · 0 started   Memory —
+```
+
+**5. Shell pane over its hard limit (REQ-20)**
 
 ```
 [ Shell ]   Memory 3.0 GiB · peak 3.0 GiB   [! Over budget]      (nothing is stopped)
 ```
 
-**5. Settings, a "Resource guard" group (section 7, REQ-17)**
+**6. Settings, a "Resource guard" group (section 7, REQ-17)**
 
 ```
 Resource guard              [x] Enabled
@@ -159,23 +160,23 @@ Release a silent slot after [ 1800 ] s   (900 to 86400)
 
 An invalid value shows the server's error on save.
 
-**6. What the model reads on a denied spawn (section 2)**
+**7. What the model reads on a denied spawn (section 2)**
 
 ```
 3 subagents are alive; wait for one to finish, then retry.
 Host memory is over its limit; wait, then retry.
 ```
 
-**7. Operator notifications (F1, F2)**
+**8. Operator notifications (F1, F2)**
 
 ```
 Soft limit:  "<agent>: memory 1.6 GiB is over the 1.5 GiB budget."
 Stage 1:     "<agent>: over 2.5 GiB. Stopped <command> and its children (pid <n>, 1.8 GiB)."
 Stage 2:     "<agent>: still over 2.5 GiB. The pane was stopped."
-Total:       "All panes: 4.6 GiB is over the 4.5 GiB total. New subagents are denied."
+Total:       "All panes: 4.6 GiB is over the 4.5 GiB total. New subagents are denied."   (at most once in 10 minutes)
 ```
 
-**8. API answer (section 8)**
+**9. API answer (section 8)**
 
 ```json
 "resources": {
@@ -189,7 +190,7 @@ Total:       "All panes: 4.6 GiB is over the 4.5 GiB total. New subagents are de
 
 Grounding gaps in these artifacts (the plan does not say; the stakeholder should decide):
 
-- The notification wording in 7 and the labels in 1 to 5 are not in the plan; only the two deny texts in 6 and the text "not counted" are.
+- The notification wording in 8 and the labels in 1 to 6 are not in the plan; only the two deny texts in 7 and the text "not counted" are. How the header shows a `null` memory (4) is not in the plan either.
 - The plan gives no place in the UI for the total across panes (`resourceGuard` on `GET /api/agents`) or for `unguardedAllows`; both are API fields only.
 - The per-agent override has no UI in this version.
 
@@ -200,21 +201,25 @@ Grounding gaps in these artifacts (the plan does not say; the stakeholder should
 - The Codex requirements file accepts the `agents` key: not verified, no Codex binary on this host. The fallback is written in it-8.
 - A Vibe child's own tool calls fire `pre_tool` with the child's `session_id` and a `parent_session_id`: not probed (sign-in expired). it-7 probes it first and names the fallback.
 - A cancelled Vibe child fires no `post_agent`: not probed, same reason.
-- The command names for Cursor and Codex in `processNames` are right: not verified; a wrong name falls back to rule 5. The names for Claude and Vibe: **verified on this host**.
-- A Vibe pane's root is `vibe-rs` on a first launch and bash with `vibe-rs` as its child when resumed: **supported by Vibe's installed launcher** (`os.execvpe`); it-7 records it live.
-- Claude writes a subagent's `meta.json` before `SubagentStart` often enough: not verified; the fallback (oldest pending slot, parent `'unknown'`) is written.
+- The command names for Cursor and Codex in `processNames` are right: not verified. For Codex the existing code relies on the same name (`server/src/runner.js:1418`).
+- A Vibe pane's root is `vibe-rs` on a first launch and bash with `vibe-rs` as its child when resumed: supported by Vibe's installed launcher; it-7 records it live.
+- Claude writes a subagent's `meta.json` before `SubagentStart` often enough: not verified; the fallback is written.
+- Not listed in the plan, and needed: `vibe-rs` and `vibe-app-server` are the only long-lived processes of Vibe itself in a pane (M2 shows a third, `vibe-background`).
 
 **Open questions**
 
 - From the plan (does not block): should an `over-soft` pane also have new spawns denied?
+- For the author, possibly for the owner: M1. Is the target of the total "the heaviest agent pane, if it is over its soft limit" (section 2, accepted 2026-12-24) or "the largest among the agent panes over their soft limit" (F2)? If the second is a change of the accepted decision, the owner confirms it.
 - Work items not checked: no GitLab project (by design).
 
 **Blockers**
 
-1. I1: rule 5 of the protected set fires on every first launch, so a first launch and a resumed launch of the same pane protect different processes; the REQ-3 scenario and one known limit hold for the resumed shape only, and no test covers the first-launch shape. Make the two shapes behave the same (or state the difference as intended), correct the REQ-3 scenario and the known limit to match, and add the it-4 test.
+1. I1: a reconcile can add again a subagent whose stop AM has already processed; the slot is then held until the sweep and `total` counts it twice. Let a reconcile add only ids never live in this launch, state the parent of an added slot, and add the test.
+2. M1: the "Total limit" row of section 2 states a different target rule and a different notification rule from F1, F2, REQ-19 and the tests. Bring the row and the flow into line, and say whether the accepted decision changed.
+3. M2: `vibe-background`, a long-lived helper of Vibe, is not protected from stage 1. Add it to `processNames` or make the it-7 live recording classify every process under the app server.
 
-No decision of the owner is open. The Minor findings m1 to m6 do not block.
+The Minor findings m1 to m3 do not block.
 
 Note: draft requiring expert validation.
 
-Request: 47016950-c39d-4852-be50-15a9be8a912e
+Request: 0ab9be40-cd9b-4f5e-8595-d16a3f5ee868
