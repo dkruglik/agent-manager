@@ -300,7 +300,7 @@ test('a fault in one pane\'s sample or hook does not stop the others, and the ti
   await r.fire();
   assert.deepEqual(r.after, ['a', 'b', 'c']);
   assert.equal(r.sampler.read('c').rssBytes, 30 * MIB);
-  assert.ok(r.logs.some((l) => /boom/.test(l) && /b/.test(l)));
+  assert.ok(r.logs.some((l) => /sample of b failed: boom/.test(l)));
   assert.equal(r.timers.filter((t) => t.live).length, 1);
 });
 

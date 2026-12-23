@@ -16,10 +16,11 @@ function index(tree) {
 
 /**
  * Pids that stage 1 must never signal: the pane root; the agent's known pid and
- * everything between it and the root; the first process named like the agent
- * CLI on each path from the root; any named process under a protected one; and,
- * when no process matches the CLI's names and no agent pid is known, every
- * direct child of the root.
+ * everything between it and the root; the first process named like the agent CLI
+ * on each path from the root, and every process between it and the root; a named
+ * process whose parent is protected (a named process under an unprotected one,
+ * as in claude -> bash -> claude, is not); and, when no process matches the
+ * CLI's names and no agent pid is known, every direct child of the root.
  */
 export function protectedPids(tree, rootPid, names, exactAgentPid = null) {
   const { byPid, kidsOf } = index(tree);

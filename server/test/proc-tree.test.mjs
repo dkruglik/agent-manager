@@ -69,3 +69,29 @@ test('one snapshot serves every pane: slices hold only that pane\'s tree and rea
   assert.deepEqual(await sliceTree(snap, 999, dir), []);
   assert.deepEqual(await readProcessTree(10, dir), a);
 });
+
+test('the snapshot skips and counts an entry it may not read; a pane tree member that fails still throws', async () => {
+  const dir = fakeProc({ 10: { stat: statLine(10, 'root', 1, 5), status: status(100) }, 11: { stat: 'dir' } });
+  const orig = fs.promises.readFile;
+  const denied = path.join(dir, '11', 'stat');
+  fs.promises.readFile = async (f, ...a) => { if (f === denied) throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); return orig.call(fs.promises, f, ...a); };
+  try {
+    const seen = [];
+    const snap = await readProcessSnapshot(dir, { onSkipped: (n) => seen.push(n) });
+    assert.deepEqual(snap.map((p) => p.pid), [10]);
+    assert.deepEqual(seen, [1]);
+  } finally { fs.promises.readFile = orig; }
+});
+
+test('the snapshot reads in chunks of at most 128 at a time', async () => {
+  const entries = {};
+  for (let i = 1; i <= 300; i++) entries[String(i)] = { stat: statLine(i, 'p', 1, i) };
+  const dir = fakeProc(entries);
+  const orig = fs.promises.readFile;
+  let open = 0; let peak = 0;
+  fs.promises.readFile = async (...a) => { open++; peak = Math.max(peak, open); try { await new Promise((r) => setImmediate(r)); return await orig.apply(fs.promises, a); } finally { open--; } };
+  try {
+    assert.equal((await readProcessSnapshot(dir)).length, 300);
+    assert.ok(peak <= 128, `peak ${peak}`);
+  } finally { fs.promises.readFile = orig; }
+});

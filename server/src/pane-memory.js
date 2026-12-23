@@ -63,9 +63,10 @@ export function createPaneMemorySampler({ ports, settings }) {
   function sampleFailed(session, pane, e) {
     pane.failed = true;
     pane.failStreak += 1;
-    if (!pane.failLogged) { pane.failLogged = true; log(`[resource-guard] cannot read the process tree of ${session.id}: ${reason(e)}`); }
+    const quiet = e && e.loggedForRound; // the loop already logged this snapshot failure once
+    if (!pane.failLogged) { pane.failLogged = true; if (!quiet) log(`[resource-guard] cannot read the process tree of ${session.id}: ${reason(e)}`); }
     if (pane.failStreak === FAILED_SAMPLES_LEFT_OUT) {
-      log(`[resource-guard] ${session.id} failed ${pane.failStreak} samples in a row and is left out of the total until it samples again`);
+      if (!quiet) log(`[resource-guard] ${session.id} failed ${pane.failStreak} samples in a row and is left out of the total until it samples again`);
       updateTotal();
     }
   }
@@ -119,32 +120,62 @@ export function createPaneMemorySampler({ ports, settings }) {
 /**
  * One shared timer for every pane. Each round takes one /proc snapshot, slices
  * it per pane for the sampler, then runs `afterSample(session, host, { startedAt })`
- * (the enforcer tick and the sweep). Rounds never overlap, a fault in one pane
+ * (the enforcer tick) and, without holding up the next pane's sample,
+ * `sweep(session, host)`. A pane never has two sweeps at once, and its next
+ * enforcer step waits for its sweep. Rounds never overlap, a fault in one pane
  * is logged and the others go on, and the timer is re-armed whatever happens.
+ * A pane launched during a round is sampled by a second round right after it.
  *
  * Ports: readSnapshot(), sliceTree(snapshot, pid), targets() -> [{ session, host }],
+ * isCurrent(target) (optional: false once the host has exited or been replaced),
  * setTimer(fn, ms) -> handle (unref'd by the caller or here), clearTimer(h),
  * intervalMs() (read every round), log(line), clock().
  */
-export function createSamplingLoop({ ports, sampler, afterSample }) {
+export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
   const { readSnapshot, targets, setTimer, clearTimer, intervalMs } = ports;
+  const isCurrent = ports.isCurrent || (() => true);
   const clock = ports.clock || Date.now;
   const log = ports.log || ((line) => console.warn(line));
+  const LAUNCH_REARM_WITHIN_MS = 1000;
   let timer = null;
+  let dueAt = 0;
   let running = false;
+  let launchedDuringRound = false;
+  const sweeping = new Map(); // session id -> promise of its running sweep
 
   const arm = (ms) => {
+    dueAt = clock() + ms;
     timer = setTimer(round, ms);
     timer?.unref?.();
   };
 
-  async function samplePane({ session, host }, snapshot, snapshotError) {
-    const startedAt = clock();
-    const readTree = snapshotError ? async () => { throw snapshotError; } : (pid) => ports.sliceTree(snapshot, pid);
+  function startSweep({ session, host }) {
+    if (!sweep || sweeping.has(session.id)) return;
+    const done = Promise.resolve().then(() => sweep(session, host))
+      .catch((e) => log(`[resource-guard] sweep of ${session.id} failed: ${reason(e)}`))
+      .finally(() => { if (sweeping.get(session.id) === done) sweeping.delete(session.id); });
+    sweeping.set(session.id, done);
+  }
+
+  async function samplePane(target, snapshot, snapshotError) {
+    const { session, host } = target;
     try {
+      if (!isCurrent(target)) return; // exited or relaunched since the round began
+      const startedAt = clock();
+      const readTree = snapshotError ? async () => { throw snapshotError; } : (pid) => ports.sliceTree(snapshot, pid);
       await sampler.sample(session, host, readTree);
+      if (!isCurrent(target)) return;
+      await sweeping.get(session.id);
       await afterSample(session, host, { startedAt });
+      startSweep(target);
     } catch (e) { log(`[resource-guard] sample of ${session && session.id} failed: ${reason(e)}`); }
+  }
+
+  async function readRound(list) {
+    try { return { snapshot: await readSnapshot(), snapshotError: null }; } catch (e) {
+      log(`[resource-guard] cannot read the process list, ${list.length} pane(s) not sampled: ${reason(e)}`);
+      return { snapshot: null, snapshotError: Object.assign(new Error(reason(e)), { loggedForRound: true }) };
+    }
   }
 
   async function round() {
@@ -153,22 +184,24 @@ export function createSamplingLoop({ ports, sampler, afterSample }) {
     try {
       const list = targets();
       if (list.length) {
-        let snapshot = null;
-        let snapshotError = null;
-        try { snapshot = await readSnapshot(); } catch (e) { snapshotError = e; }
+        const { snapshot, snapshotError } = await readRound(list);
         for (const target of list) await samplePane(target, snapshot, snapshotError);
       }
     } catch (e) { log(`[resource-guard] sampling round failed: ${reason(e)}`); }
     running = false;
     let ms = 5000;
     try { ms = intervalMs(); } catch (e) { log(`[resource-guard] interval unreadable: ${reason(e)}`); }
-    arm(ms);
+    const again = launchedDuringRound;
+    launchedDuringRound = false;
+    arm(again ? 0 : ms);
   }
 
   return {
-    // A new pane starts: sample at once. A round already under way picks the pane up itself.
+    // A new pane starts: sample at once, unless a round is running (it is followed
+    // at once by another) or one is due within a second.
     start() {
-      if (running) return;
+      if (running) { launchedDuringRound = true; return; }
+      if (timer && dueAt - clock() <= LAUNCH_REARM_WITHIN_MS) return;
       if (timer) clearTimer(timer);
       arm(0);
     },

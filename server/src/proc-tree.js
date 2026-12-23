@@ -2,8 +2,10 @@ import fs from 'node:fs/promises';
 
 // The real `readProcessTree(rootPid)` port: the root and every descendant as
 // `{ pid, ppid, startTime, rssBytes, comm }`, read from /proc. Linux only.
-// A process that exits during the walk (ENOENT, ESRCH) is left out. Any other
-// read error, and an unreadable /proc, throws; a root that is gone gives [].
+// A process that exits during the walk (ENOENT, ESRCH) is left out. In the
+// snapshot an entry that is not readable (EACCES, EPERM) is skipped and counted;
+// for a process inside a pane's tree, and for any other error, the read throws.
+// An unreadable /proc throws; a root that is gone gives [].
 
 // /proc/<pid>/stat: the command name sits in parentheses and may hold spaces
 // and parens itself, so fields are parsed after the LAST ')'.
@@ -41,11 +43,33 @@ async function readOne(pid, procRoot) {
   return stat && { pid, ...stat };
 }
 
-/** Every process as `{ pid, ppid, startTime, comm }`: one readdir and one stat read each. */
-export async function readProcessSnapshot(procRoot = '/proc') {
-  const names = await fs.readdir(procRoot);
-  const all = await Promise.all(names.filter((n) => /^\d+$/.test(n)).map((n) => readOne(Number(n), procRoot)));
-  return all.filter(Boolean);
+const DENIED = new Set(['EACCES', 'EPERM']);
+const SNAPSHOT_CHUNK = 128;
+
+// In the snapshot an entry this process may not read (hidepid, another user) is
+// skipped and counted; it cannot be part of a pane's tree.
+async function readOneOrSkip(pid, procRoot) {
+  try { return await readOne(pid, procRoot); } catch (e) {
+    if (DENIED.has(e && e.code)) return 'denied';
+    throw e;
+  }
+}
+
+/**
+ * Every process as `{ pid, ppid, startTime, comm }`: one readdir and one stat
+ * read each, in chunks of 128. `onSkipped(count)` is called every call with the
+ * number of entries skipped for EACCES or EPERM; other errors throw.
+ */
+export async function readProcessSnapshot(procRoot = '/proc', { onSkipped } = {}) {
+  const pids = (await fs.readdir(procRoot)).filter((n) => /^\d+$/.test(n)).map(Number);
+  const all = [];
+  let skipped = 0;
+  for (let i = 0; i < pids.length; i += SNAPSHOT_CHUNK) {
+    const got = await Promise.all(pids.slice(i, i + SNAPSHOT_CHUNK).map((pid) => readOneOrSkip(pid, procRoot)));
+    for (const g of got) { if (g === 'denied') skipped += 1; else if (g) all.push(g); }
+  }
+  if (onSkipped) onSkipped(skipped);
+  return all;
 }
 
 /** One pane's tree out of a snapshot; `status` is read only for its processes. */

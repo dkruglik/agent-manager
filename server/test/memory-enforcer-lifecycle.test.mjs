@@ -21,11 +21,10 @@ function rig({ settings = {}, readStartTime: rst, signalProcess } = {}) {
   const timers = [];
   const out = { signals: [], stops: [], notes: [], logs: [], tree: resumed(BIG), stopThrows: null, settings: { ...RESOURCE_GUARD_DEFAULTS, ...settings } };
   const sampler = createPaneMemorySampler({
-    ports: { readProcessTree: async () => out.tree, notifyOperator: async (m) => { out.notes.push(m); }, clock: () => now, log: (m) => out.logs.push(m) },
+    ports: { readProcessTree: async (pid) => (out.treeFor ? out.treeFor(pid) : out.tree), notifyOperator: async (m) => { out.notes.push(m); }, clock: () => now, log: (m) => out.logs.push(m) },
     settings: () => out.settings,
   });
-  const enforcer = createMemoryEnforcer({
-    ports: {
+  const enforcerPorts = {
       signalProcess: signalProcess || ((pid, sig) => { out.signals.push([pid, sig]); }),
       stopPane: async (id) => { out.stops.push(id); if (out.stopThrows) throw out.stopThrows; },
       notifyOperator: async (m) => { out.notes.push(m); },
@@ -35,13 +34,11 @@ function rig({ settings = {}, readStartTime: rst, signalProcess } = {}) {
       clearTimer: (t) => { if (t) t.live = false; },
       stopEscalateMs: () => 15_000,
       log: (m) => out.logs.push(m),
-    },
-    settings: () => out.settings,
-    sampler,
-  });
+  };
+  const enforcer = createMemoryEnforcer({ ports: enforcerPorts, settings: () => out.settings, sampler });
   out.session = { id: 'a', cli: 'claude', name: 'a' };
   out.host = { pty: { pid: ROOT } };
-  out.run = async (host = out.host, startedAt = now) => { await sampler.sample(out.session, host); await enforcer.tick(out.session, host, { startedAt }); };
+  out.run = async (host = out.host, startedAt = now) => { await sampler.sample(out.session, host); await out.enforcer.tick(out.session, host, { startedAt }); };
   out.advance = async (ms) => {
     const end = now + ms;
     for (;;) {
@@ -55,6 +52,7 @@ function rig({ settings = {}, readStartTime: rst, signalProcess } = {}) {
   };
   out.now = () => now;
   out.enforcer = enforcer;
+  out.ports = enforcerPorts;
   out.sampler = sampler;
   out.guard = () => out.notes.filter((n) => /Memory guard/.test(n.title));
   return out;
@@ -156,6 +154,106 @@ test('a sample read before the SIGKILL landed does not stop the pane', async () 
   await r.advance(1000);
   await r.run();
   assert.deepEqual(r.stops, ['a']);
+});
+
+test('a stop that throws twice: the pane leaves the stopping phase once it is below the limit, and a regrowth is guarded again', async () => {
+  const r = rig();
+  r.stopThrows = new Error('codex-shared-stop-unsupported');
+  await r.run();
+  await r.advance(KILL_GRACE_MS + 1000);
+  await r.run();
+  await r.advance(15_000 + KILL_GRACE_MS + 1000);
+  await r.run();
+  assert.deepEqual(r.stops, ['a', 'a']);
+  assert.equal(r.logs.filter((l) => /giving up|gave up/i.test(l)).length, 1, 'the give-up is logged once');
+  r.tree = resumed({ 316450: 100 });
+  await r.run();
+  await r.run();
+  r.tree = resumed(BIG);
+  const before = r.signals.length;
+  await r.run();
+  assert.ok(r.signals.length > before, 'stage 1 runs again after the regrowth');
+  assert.equal(r.logs.filter((l) => /giving up|gave up/i.test(l)).length, 1);
+});
+
+test('a pane whose stop tries are used up is not the total target: another pane over its soft limit is', async () => {
+  const OFF = 1_000_000;
+  const shift = (tree) => tree.map((p) => ({ ...p, pid: p.pid + OFF, ppid: p.ppid + OFF }));
+  const treeB = shift(resumed({ 316450: 600 }));
+  const r = rig({
+    settings: { memorySoftBytes: 500 * MIB, memoryTotalBytes: 3500 * MIB },
+    readStartTime: async (pid) => (pid >= OFF ? treeB : resumed(BIG)).find((x) => x.pid === pid)?.startTime ?? null,
+  });
+  r.treeFor = (pid) => (pid >= OFF ? treeB : r.tree);
+  r.stopThrows = new Error('nope');
+  await r.run();
+  await r.advance(KILL_GRACE_MS + 1000);
+  await r.run();
+  await r.advance(15_000 + KILL_GRACE_MS + 1000);
+  await r.run();
+  assert.equal(r.stops.length, 2);
+  const b = { id: 'b', cli: 'claude', name: 'b' };
+  const hostB = { pty: { pid: ROOT + OFF } };
+  await r.sampler.sample(b, hostB);
+  await r.run();
+  const before = r.signals.length;
+  await r.enforcer.tick(b, hostB, { startedAt: r.now() });
+  assert.ok(r.signals.slice(before).some(([pid]) => pid > OFF), 'the other pane becomes the total target');
+});
+
+test('one "stopped" notice and one SIGKILL sweep timer per stage, also across the retry; none when no kill was sent', async () => {
+  const r = rig();
+  const sweeps = [];
+  r.enforcer = createMemoryEnforcer({
+    ports: { ...r.ports, stopPane: async (id) => { r.stops.push(id); return r.kill; }, setTimer: (fn, ms) => { sweeps.push(ms); return r.ports.setTimer(fn, ms); } },
+    settings: () => r.settings, sampler: r.sampler,
+  });
+  r.kill = true;
+  await r.run();
+  await r.advance(KILL_GRACE_MS + 1000);
+  sweeps.length = 0;
+  await r.run();
+  await r.advance(15_000 + KILL_GRACE_MS + 1000);
+  await r.run();
+  assert.equal(r.stops.length, 2);
+  assert.equal(r.guard().filter((n) => /stopped/.test(n.title)).length, 1);
+  assert.equal(sweeps.length, 1);
+});
+
+test('a stop that sent no kill sends no "stopped" notice and arms no sweep', async () => {
+  const r = rig();
+  const sweeps = [];
+  r.enforcer = createMemoryEnforcer({
+    ports: { ...r.ports, stopPane: async (id) => { r.stops.push(id); return false; }, setTimer: (fn, ms) => { sweeps.push(ms); return r.ports.setTimer(fn, ms); } },
+    settings: () => r.settings, sampler: r.sampler,
+  });
+  await r.run();
+  await r.advance(KILL_GRACE_MS + 1000);
+  sweeps.length = 0;
+  await r.run();
+  assert.deepEqual(r.stops, ['a']);
+  assert.equal(r.guard().filter((n) => /stopped/.test(n.title)).length, 0);
+  assert.equal(sweeps.length, 0);
+});
+
+test('the cut back notice counts the children whose signal was sent: 1 of 2 sent names one child', async () => {
+  const starts = new Map();
+  const r = rig({ readStartTime: async (pid) => starts.get(pid) ?? resumed().find((x) => x.pid === pid)?.startTime ?? null });
+  starts.set(316444, 999_999); // one of the two victims is another process now
+  await r.run();
+  assert.deepEqual(r.signals, [[316450, 'SIGTERM']]);
+  assert.equal(r.guard().length, 1);
+  assert.doesNotMatch(r.guard()[0].body, /children/);
+});
+
+test('stage 1 that sends no signal is followed by the pane stop with "is still over its limit"', async () => {
+  const r = rig({ readStartTime: async () => null });
+  await r.run();
+  assert.deepEqual(r.signals, []);
+  await r.advance(KILL_GRACE_MS + 1000);
+  await r.run();
+  assert.deepEqual(r.stops, ['a']);
+  assert.match(r.guard()[0].body, /is still over its limit; the pane is stopped/);
 });
 
 // --- real processes the test starts itself ---

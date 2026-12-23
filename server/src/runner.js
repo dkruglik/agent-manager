@@ -262,9 +262,17 @@ export const spawnGuard = createSpawnGuard({
 export const paneMemoryRead = (id) => paneMemory.read(id);
 export const paneMemoryTotal = () => paneMemory.total();
 
+let skippedProcEntries = 0;
+function logSkippedProcEntries(count) {
+  if (count === skippedProcEntries) return;
+  skippedProcEntries = count;
+  if (count > 0) console.warn(`[resource-guard] ${count} /proc entries are not readable and are skipped`);
+}
+
 const memoryLoop = createSamplingLoop({
   ports: {
-    readSnapshot: () => readProcessSnapshot(),
+    readSnapshot: () => readProcessSnapshot('/proc', { onSkipped: logSkippedProcEntries }),
+    isCurrent: ({ host }) => hosts.get(host.id) === host,
     sliceTree: (snapshot, pid) => sliceTree(snapshot, pid),
     targets: () => {
       const sessions = list();
@@ -276,10 +284,8 @@ const memoryLoop = createSamplingLoop({
     intervalMs: () => instanceGuard().sampleIntervalSecs * 1000,
   },
   sampler: paneMemory,
-  afterSample: async (session, host, { startedAt }) => {
-    await memoryEnforcer.tick(session, host, { startedAt });
-    await spawnGuard.sweep(session);
-  },
+  afterSample: (session, host, { startedAt }) => memoryEnforcer.tick(session, host, { startedAt }),
+  sweep: (session) => spawnGuard.sweep(session),
 });
 
 function startPaneMemorySampling(session, host) {
@@ -3944,20 +3950,25 @@ export async function restart(session, timeoutMs = 15_000) {
   ensureRunning(session);
 }
 
-/** Stop a session entirely (kills the process; viewers get an exit close code). */
+/**
+ * Stop a session entirely (kills the process; viewers get an exit close code).
+ * Returns false when no kill was sent (no running pane, or the kill threw), else true.
+ */
 export function stop(id) {
   const stopTarget = list().find((s) => s.id === id);
   if (stopTarget?.cli === 'codex' && bindingIfKnown(stopTarget)) throw new ApiError(409, 'codex-shared-stop-unsupported',
     'This task runs on the shared server. Close the terminal view or use Codex to interrupt the current turn.');
   const host = hosts.get(id);
-  if (!host) return;
+  if (!host) return false;
   // Last chance to read which chat cursor-agent holds open: a /clear since the
   // last watcher beat would otherwise make the next launch --resume the old one.
   if (stopTarget?.cli === 'cursor') refreshCursorPin(id);
   if (stopTarget?.cli === 'vibe') refreshVibePin(id);
   stopping.add(id);
-  try { host.pty.kill(); } catch {}
+  let killed = true;
+  try { host.pty.kill(); } catch { killed = false; }
   escalateStop(id, host);
+  return killed;
 }
 
 // One SIGHUP is not always enough: a shell still starting up, or one that
