@@ -169,7 +169,17 @@ signal, stops no pane and denies no spawn. It still measures, counts and
 notifies, and the API fields stay. A pane stop already under way is completed.
 A change saved through Settings or `PUT /api/config` applies to running panes
 at the next sample. A hand edit of `am-config.json` applies when Agent Manager
-next reads the file: at start, or when Settings is opened.
+next reads the file: at start, when Settings is opened, when another setting
+is saved, or by the retry every 30 seconds while the file was unreadable.
+
+**Measure-only state.** If the settings file cannot be read at start, or its
+stored `resourceGuard` is not valid, the guard only measures: no cut-back, no
+stop and no spawn limit. `GET /api/config` then returns the text in
+`resourceGuardProblem` (otherwise `null`), and the Settings group shows it with
+the sentence "The guard only measures until this is fixed." The state ends when
+a valid `resourceGuard` is saved or the file reads well again. Agent Manager
+retries the read every 30 seconds. A save of other settings does not write a
+guard that is switched off.
 
 ### Memory limits
 
@@ -181,7 +191,10 @@ number is a guard value, not exact accounting.
 - **Hard limit.** Stage 1: AM sends `SIGTERM` to the heaviest process of the
   pane that is not the agent CLI, with its children, and `SIGKILL` after 5
   seconds. If the pane is still over the limit afterwards, stage 2 stops the
-  pane. A pane that could not be stopped is announced once and retried once.
+  pane. AM tries the stop twice, then gives up on that pane with one
+  notification. It guards the pane again only after the pane has dropped below
+  the limit it crossed. While given up, the pane is not chosen for the total
+  limit.
 - **Failed samples.** A pane whose memory sample failed 3 times in a row leaves
   the total until it samples again, and is never the target for the total
   limit while its figures are stale.
@@ -222,7 +235,8 @@ down nothing is counted. AM keeps the count in memory. A server restart ends
 every local pane, so the count starts at 0 again. A live slot not seen for
 `staleSlotSecs` is dropped, unless it is a Claude subagent whose transcript was
 written since (the slot is renewed) or whose transcript cannot be read (the
-slot is kept until twice `staleSlotSecs`).
+slot is kept until twice `staleSlotSecs`). A session holds at most 256 live
+slots; at that cap every spawn is denied with the normal deny text.
 
 ### Per-agent override
 
@@ -255,9 +269,13 @@ curl -X PUT "http://127.0.0.1:$AM_PORT/api/agents/$ID/resource-guard?from=$ID" \
 `state` is `ok`, `over-soft` or `over-hard`. `memory` is `null` when the pane
 has no local process or has not been sampled yet. `alive` is `null` for CLIs
 whose subagents AM does not count, and for a Claude pane whose hook is not
-installed (`reason` is then `hook-not-installed`). `GET /api/agents` also returns a top-level
-`resourceGuard` with `totalRssBytes`, `totalBytes` and `state` (`ok` or
-`over-total`). The Settings group shows the editable settings. The pane header
+active: `reason` is `hook-not-installed` (the install failed at start) or
+`hook-tools-missing` (`jq` or `curl` is not on the server's `PATH`). The header
+then reads "subagents not counted: the spawn hook is not installed" or
+"subagents not counted: jq or curl is missing". `GET /api/agents` also returns
+a top-level `resourceGuard` with `totalRssBytes`, `totalBytes`, `state` (`ok` or
+`over-total`) and `stale`. `stale` is `true` when a pane has left the sum or no
+pane has a fresh sample. The web shows no total, so it shows no mark for it. The Settings group shows the editable settings. The pane header
 shows that pane's values. The total across panes is in `GET /api/agents` only.
 `memory.stale` is always present. It is `true` when the last memory sample of
 the pane failed, so the figures are old; the header then shows "not updated".
@@ -277,9 +295,15 @@ The Codex started total can be up to 60 seconds old.
 ### Known limits
 
 - The hook is installed once, when Agent Manager starts. If it could not be
-  installed (see the server log), Claude panes show "subagents not counted"
-  until the cause is fixed and Agent Manager is restarted. A relaunch of the
-  pane alone does not change that. Memory is guarded either way.
+  installed (see the server log), Claude panes show "subagents not counted:
+  the spawn hook is not installed" until the cause is fixed and Agent Manager
+  is restarted. The install creates Claude's config directory and
+  `settings.json` when they do not exist.
+- If `jq` or `curl` is missing on the server's `PATH`, Claude panes show
+  "subagents not counted: jq or curl is missing". Install the tool and relaunch
+  the pane. The check runs at each pane launch, with a 60 second cache. It uses
+  the server's `PATH`; a login profile that changes `PATH` inside the pane is
+  not seen. Memory is guarded either way.
 - There is no per-pane cgroup. AM samples `/proc` and sends signals itself, so
   a process can grow past a limit between two samples.
 - AM protects the agent CLI and its ancestors by process name. A CLI that

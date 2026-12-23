@@ -135,10 +135,15 @@ session is at its limit. `PostToolUse`, `PostToolUseFailure`, `SubagentStart`,
 **Install.** `installClaudeRepinHook` in `server/src/runner.js` merges the six
 entries into `$CLAUDE_CONFIG_DIR/settings.json` at start. It appends to the
 existing hook lists, skips an entry whose command already names the script, and
-leaves the file alone if it cannot be read or `hooks` is not an object. It does
+leaves the file alone if it cannot be read or `hooks` is not an object. It
+creates the directory and `settings.json` when they do not exist, and does
 nothing when `CLAUDE_CONFIG_DIR` is unset. If the install failed (see the server
-log), Claude panes show "subagents not counted" until the cause is fixed and
-Agent Manager is restarted. A relaunch of the pane alone does not change that.
+log), Claude panes show "subagents not counted: the spawn hook is not
+installed" until the cause is fixed and Agent Manager is restarted. If `jq` or
+`curl` is missing on the server's `PATH`, they show "subagents not counted: jq
+or curl is missing" instead; install the tool and relaunch the pane (checked at
+each launch, 60 second cache; a `PATH` changed by a login profile in the pane is
+not seen).
 
 **Gates.** The script exits 0 with empty stdout unless all of these hold:
 `AM_ID` and `AM_RUN_ID` are set and contain only letters, digits, `_` and `-`;

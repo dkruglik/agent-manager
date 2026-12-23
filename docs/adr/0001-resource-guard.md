@@ -24,8 +24,7 @@ create a cgroup per pane.
    working.
 3. **AM is the single counter, kept in memory.** Hooks report events and AM
    decides. A server restart ends every local pane, so the count restarts at 0
-   and no file needs to be kept in step. Stale slots are dropped after a
-   timeout. A live slot not seen for `staleSlotSecs` is dropped, unless it is a
+   and no file needs to be kept in step. A live slot not seen for `staleSlotSecs` is dropped, unless it is a
    Claude subagent whose transcript was written since (renewed) or cannot be
    read (kept until twice `staleSlotSecs`).
 4. **Protection by process name.** The agent CLI and its ancestors are never
@@ -41,5 +40,8 @@ create a cgroup per pane.
   the hook's follow-up report reaches AM; with AM down nothing is counted.
 - A CLI that changes its process name can lose its protection.
 - A restart loses the count; panes end at the same time.
+- If the settings file cannot be read at start, or its stored guard is not valid,
+  the guard only measures until a valid guard is saved or the file reads well
+  again. It never completes a save from the placeholder values.
 - Not built yet: the Vibe hook and the Codex native cap. Vibe and Codex panes
   have memory limits only. Cursor has memory limits only, by design.
