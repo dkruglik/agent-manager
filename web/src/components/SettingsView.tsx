@@ -915,7 +915,7 @@ export default function SettingsView({
             {updState.msg && <div className="s-help" style={{ marginTop: 6 }}>{updState.msg}</div>}
 
             {cfg?.resourceGuard && (
-              <ResourceGuardSettings value={cfg.resourceGuard} onChange={(resourceGuard) => setCfg({ ...cfg, resourceGuard })}
+              <ResourceGuardSettings value={cfg.resourceGuard} problem={cfg.resourceGuardProblem} onChange={(resourceGuard) => setCfg({ ...cfg, resourceGuard })}
                 flag={<SaveFlag kind="config" onAdopt={(theirs) => {
                   const taken = theirs as api.AmConfig;
                   cfgAsked.current = JSON.stringify(taken);

@@ -33,12 +33,15 @@ export function reduceResources(state: ResourceState, ev: ResourceEvent): Resour
 export function describeResources(r: AgentResources | null | undefined, pollStale = false): ResourceText | null {
   if (!r) return null;
   const { subagents: s } = r;
-  const subagents = s.alive === null ? ('reason' in s && s.reason === 'hook-not-installed' ? 'subagents not counted: the hook is not installed' : 'subagents not counted') : `${s.alive} of ${s.limit} subagents alive`;
+  const notCounted = 'reason' in s && s.reason === 'hook-not-installed' ? 'subagents not counted: the spawn hook is not installed'
+    : 'reason' in s && s.reason === 'hook-tools-missing' ? 'subagents not counted: jq or curl is missing' : 'subagents not counted';
+  const subagents = s.alive === null ? notCounted : `${s.alive} of ${s.limit} subagents alive`;
   const started = s.total === null ? 'started not counted' : `${s.total} started`;
   const unguarded = s.unguardedAllows ? `${s.unguardedAllows} allowed without the guard` : null;
   const m = r.memory;
   const stale = pollStale || !!m?.stale;
   if (!m) return { subagents, started, memory: null, stale, unguarded, mark: null };
+  if (m.rssBytes === null || m.peakBytes === null) return { subagents, started, memory: 'memory not measured', stale, unguarded, mark: null };
   const mark = m.state === 'over-hard' ? { label: 'over hard memory limit', level: 'hard' as const }
     : m.state === 'over-soft' ? { label: 'over soft memory limit', level: 'soft' as const } : null;
   return { subagents, started, memory: `${formatBytes(m.rssBytes)} now, ${formatBytes(m.peakBytes)} peak`, stale, unguarded, mark };

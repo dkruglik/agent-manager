@@ -15,7 +15,7 @@ const load = async (entry, name) => {
   await build({ entryPoints: [path.join(WEB, entry)], outfile, bundle: true, format: 'esm', platform: 'neutral' });
   return import(pathToFileURL(outfile).href);
 };
-const { draftOf, parseDraft, resyncDraft } = await load('src/resourceGuardSettings.ts', 'rg.mjs');
+const { draftOf, parseDraft, resyncDraft, resyncState } = await load('src/resourceGuardSettings.ts', 'rg.mjs');
 const api = await load('src/api.ts', 'api.mjs');
 fs.rmSync(tmp, { recursive: true, force: true });
 
@@ -72,4 +72,19 @@ test('the form\'s own save keeps the other drafts; a change from outside replace
   assert.deepEqual(resyncDraft(typing, theirs, own), draftOf(theirs));
   // Before the form has committed anything, a new value is outside.
   assert.deepEqual(resyncDraft(typing, theirs, null), draftOf(theirs));
+});
+
+test('a rebuilt draft forgets what the form committed, so the same value coming back from outside is not mistaken for the form\'s own', () => {
+  const five = { ...stored, maxLiveSubagents: 5 };
+  const four = { ...stored, maxLiveSubagents: 4 };
+  // 1. The form commits 5.
+  let s = resyncState(draftOf(five), five, five);
+  assert.equal(s.draft.maxLiveSubagents, '5');
+  // 2. "Take theirs" brings 4: the draft is rebuilt.
+  s = resyncState(s.draft, four, s.committed);
+  assert.equal(s.draft.maxLiveSubagents, '4');
+  assert.equal(s.committed, null);
+  // 3. Another client saved 5 and the page reloads: the draft must follow, not keep 4.
+  s = resyncState(s.draft, five, s.committed);
+  assert.equal(s.draft.maxLiveSubagents, '5');
 });

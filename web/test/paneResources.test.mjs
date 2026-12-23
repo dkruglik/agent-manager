@@ -73,11 +73,22 @@ test('memory marked stale by the server is shown as not updated', () => {
 
 test('a Claude pane without the hook says why its subagents are not counted', () => {
   const d = describeResources(res({ subagents: { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' } }));
-  assert.equal(d.subagents, 'subagents not counted: the hook is not installed');
+  assert.equal(d.subagents, 'subagents not counted: the spawn hook is not installed');
+});
+
+test('a Claude pane with jq or curl missing names that cause', () => {
+  const d = describeResources(res({ subagents: { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-tools-missing' } }));
+  assert.equal(d.subagents, 'subagents not counted: jq or curl is missing');
 });
 
 test('spawns allowed without the guard are shown as a count', () => {
   const d = describeResources(res({ subagents: { alive: 1, total: 2, limit: 3, unguardedAllows: 4 } }));
   assert.equal(d.unguarded, '4 allowed without the guard');
   assert.equal(describeResources(res()).unguarded, null);
+});
+
+test('a first sample that failed shows that memory is not measured, not a figure', () => {
+  const d = describeResources(res({ memory: { ...res().memory, rssBytes: null, peakBytes: null, state: null, sampledAt: null, stale: true } }));
+  assert.equal(d.memory, 'memory not measured');
+  assert.equal(d.mark, null);
 });

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ComponentType, CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { ClipboardAddon, Base64 } from '@xterm/addon-clipboard';
@@ -25,6 +25,7 @@ import { groupLabel, sessionTitle } from '../lib/sessionTitle';
 import { LOCKED_CLOSE_CODE, announceLock, parseCloseReason } from '../lib/lockStatus';
 import { BackGlyph, BoardGlyph, CloseGlyph, RefreshGlyph , SearchGlyph, StopGlyph } from './icons';
 import * as api from '../api';
+import { useLazyModule } from './LazyPanel';
 import { terminalRetryDelay } from '../terminalRetry';
 import { serverReach } from '../lib/serverReach';
 import { captureTerminalAnchor, restoreTerminalAnchor, type TerminalScrollAnchor } from '../lib/terminalScrollAnchor';
@@ -36,16 +37,17 @@ import {
 } from '../lib/attachments';
 
 // Resource figures in the header: not needed for first paint, so kept out of
-// the entry chunk. If the chunk does not load the header has no figures, one console
-// line says why, and the next pane header that mounts tries again (React.lazy would cache the failure).
+// the entry chunk. It loads through `lazyModule`, which retries once under a changed URL
+// (Chromium caches a failed module fetch, so a plain second import() of the same URL fails
+// without a request). If the chunk still does not load the header has no figures and one
+// console line says why; the module's entry keeps the failure until a reload.
+const loadPaneResources = () => import('./PaneResources');
 function PaneResources(props: { id: string; active: boolean }) {
-  const [View, setView] = useState<ComponentType<{ id: string; active: boolean }> | null>(null);
+  const st = useLazyModule(loadPaneResources);
   useEffect(() => {
-    let live = true;
-    import('./PaneResources').then((m) => { if (live) setView(() => m.default); })
-      .catch((e) => console.error('Pane resources failed to load:', e));
-    return () => { live = false; };
-  }, []);
+    if (st.kind === 'failed') console.error('Pane resources failed to load:', st.error);
+  }, [st]);
+  const View = st.kind === 'ready' ? st.module.default : null;
   return View ? <View {...props} /> : null;
 }
 

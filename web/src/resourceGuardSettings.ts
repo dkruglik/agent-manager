@@ -64,3 +64,9 @@ const same = (a: ResourceGuardSettings, b: ResourceGuardSettings): boolean =>
 export function resyncDraft(draft: ResourceGuardDraft, value: ResourceGuardSettings, committed: ResourceGuardSettings | null): ResourceGuardDraft {
   return committed && same(value, committed) ? draft : draftOf(value);
 }
+
+/** `resyncDraft` plus the memory of the form's own save: a rebuilt draft clears it, so the same value arriving later from outside rebuilds the draft again. */
+export function resyncState(draft: ResourceGuardDraft, value: ResourceGuardSettings, committed: ResourceGuardSettings | null): { draft: ResourceGuardDraft; committed: ResourceGuardSettings | null } {
+  const next = resyncDraft(draft, value, committed);
+  return next === draft ? { draft, committed } : { draft: next, committed: null };
+}

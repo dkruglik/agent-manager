@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ResourceGuardSettings as Settings } from '../api';
-import { draftOf, parseDraft, resyncDraft, type ResourceGuardDraft, type TextField } from '../resourceGuardSettings';
+import { draftOf, parseDraft, resyncState, type ResourceGuardDraft, type TextField } from '../resourceGuardSettings';
 
 type Field = { key: TextField; label: string; help: string };
 const FIELDS: Field[] = [
@@ -13,9 +13,9 @@ const FIELDS: Field[] = [
 ];
 
 /** Settings → General → Resource guard. Saves through the page's config save; the server's refusal shows beside the title. */
-type Props = { value: Settings; onChange: (v: Settings) => void; flag: ReactNode };
+type Props = { value: Settings; onChange: (v: Settings) => void; flag: ReactNode; problem?: string | null };
 
-export default function ResourceGuardSettings({ value, onChange: save, flag }: Props) {
+export default function ResourceGuardSettings({ value, onChange: save, flag, problem }: Props) {
   const [draft, setDraft] = useState<ResourceGuardDraft>(() => draftOf(value));
   const [bad, setBad] = useState<{ field: TextField; error: string } | null>(null);
   // The inputs are never remounted: a remount on the form's own save would drop focus. A value
@@ -23,8 +23,9 @@ export default function ResourceGuardSettings({ value, onChange: save, flag }: P
   const committed = useRef<Settings | null>(null);
   const onChange = (v: Settings) => { committed.current = v; save(v); };
   useEffect(() => {
-    const next = resyncDraft(draft, value, committed.current);
-    if (next !== draft) { setDraft(next); setBad(null); }
+    const next = resyncState(draft, value, committed.current);
+    committed.current = next.committed;
+    if (next.draft !== draft) { setDraft(next.draft); setBad(null); }
   }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
   // A field is saved when it loses focus, not on every keystroke.
   const commit = (field: TextField) => {
@@ -39,8 +40,15 @@ export default function ResourceGuardSettings({ value, onChange: save, flag }: P
         Caps the live subagents of a session and the memory of each pane. Over a limit AM refuses the spawn or stops the
         heaviest process. Memory limits stop only Claude, Codex, Cursor and Vibe; other agent CLIs and shell panes are
         sampled and marked, never stopped. Only Claude's subagents are counted and denied. Changes apply to running
-        panes at the next sample. If the hook could not be installed at start (see the server log), Claude panes show "subagents not counted" until the cause is fixed and Agent Manager is restarted.
+        panes at the next sample. A Claude pane shows "subagents not counted" when the spawn hook is not installed (see
+        the server log; fix the cause and restart Agent Manager) or when jq or curl is missing on the server's PATH
+        (install it and relaunch the pane). A login profile that changes PATH inside the pane is not seen.
       </div>
+      {problem && (
+        <div className="s-help cfg-bad-note" role="status">
+          {problem} The guard only measures until this is fixed.
+        </div>
+      )}
       <div className="setting-row">
         <div>
           <label className="s-label" htmlFor="rg-enabled">Guard enabled</label>

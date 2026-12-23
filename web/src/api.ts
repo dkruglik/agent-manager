@@ -317,18 +317,20 @@ export type MemoryState = 'ok' | 'over-soft' | 'over-hard';
 export type SubagentFigures =
   | { alive: number; total: number; limit: number; unguardedAllows: number }
   | { alive: null; total: number; limit: null; unguardedAllows: null }
-  | { alive: null; total: null; limit: null; unguardedAllows: null; reason?: 'hook-not-installed' };
-/** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. `alive: null` also marks a Claude pane whose hook is not installed (`reason`). */
+  | { alive: null; total: null; limit: null; unguardedAllows: null; reason?: 'hook-not-installed' | 'hook-tools-missing' };
+/** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. `alive: null` also marks a Claude pane whose hook is not active (`reason`: not installed at start, or jq or curl missing on the server's PATH). */
 export interface AgentResources {
   subagents: SubagentFigures;
-  /** `stale` is true when the last memory sample of the pane failed, so the figures are old. */
-  memory: { rssBytes: number; peakBytes: number; softBytes: number; hardBytes: number; state: MemoryState; sampledAt: string; stale: boolean } | null;
+  /** `stale` is true when the last memory sample of the pane failed, so the figures are old; the figures are null when no sample ever worked. */
+  memory: { rssBytes: number | null; peakBytes: number | null; softBytes: number; hardBytes: number; state: MemoryState | null; sampledAt: string | null; stale: boolean } | null;
 }
 export const getAgentResources = (id: string): Promise<AgentResources | null> =>
   fetch(`/api/agents/${encodeURIComponent(id)}`).then(json).then((a: { resources?: AgentResources }) => a.resources ?? null);
 
 export interface AmConfig {
   resourceGuard?: ResourceGuardSettings;
+  /** Why the guard only measures (unreadable file or invalid stored guard); null when it enforces. */
+  resourceGuardProblem?: string | null;
   /** Permission rules applied to every agent of each CLI (Settings → General). */
   agentPermissions: { claude: ClaudePermissions; cursor: PermissionLists };
   /** Result of writing the Cursor rules on the last save; null when not written. */
