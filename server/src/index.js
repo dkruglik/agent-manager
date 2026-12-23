@@ -24,6 +24,7 @@ import {
   ensureDirs, cliCatalog, cliById, slugify, workspacePath, cleanRelPath, refreshVersions, PASSIVE_CLIS, isAgentCli, isRemote, launchChoice, chatCredentialValues,
 } from './config.js';
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
+import { agentResources, resourceGuardTotal } from './agent-resources.js';
 import { createResourceGuardKeeper, checkResourceGuard, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
 import { startModelCatalog, launchOptions, refreshModelLists, checkLaunchChoice } from './model-catalog.js';
@@ -1357,6 +1358,13 @@ async function agentEvidence(session, bulk) {
   return {digest,trace:await traceLocation(session),error:digest?.activityError || null};
 }
 
+const resourcePorts = (instance = loadAmConfig().resourceGuard) => ({
+  readMemory: paneMemoryRead,
+  readSpawn: (s) => spawnGuard.read(s),
+  settingsOf: (s) => effectiveResourceGuard(instance, s.resourceGuard),
+  roster: subagentRoster,
+});
+
 api.get('/api/agents', async (req, res) => {
   const options = agentListOptions(req.query, {
     cliExists: (cli) => !!cliById(cli) || store.list().some((s) => s.cli === cli),
@@ -1365,6 +1373,8 @@ api.get('/api/agents', async (req, res) => {
   const digests = await traceDigests({fresh:true});
   const selfId = String(req.query.from || req.query.self || '').trim() || null;
   const mates = folderMates();
+  const instanceGuard = loadAmConfig().resourceGuard;
+  const ports = resourcePorts(instanceGuard);
   const agents = [];
   const sessions = store.list();
   // Bound observation fan-out; one unavailable daemon must not serialize every timeout.
@@ -1376,12 +1386,14 @@ api.get('/api/agents', async (req, res) => {
     if (state !== null) row.state = state;
     row.trace = evidence.trace;
     row.activityError = evidence.error;
+    row.resources = await agentResources(s, ports);
     return row;
     }));
     agents.push(...batch);
   }
   res.json({
     agents: filterAgentRows(agents, options),
+    resourceGuard: resourceGuardTotal(paneMemoryTotal(), instanceGuard),
     activityErrors: agents.filter(row=>row.activityError).map(row=>({id:row.id,code:row.activityError})),
     // Which CLIs a spawn can ask for. `ready` = a credential was found.
     // Remote agents are absent from the spawn list on purpose: creating one
@@ -1405,6 +1417,7 @@ api.get('/api/agents/:id', async (req, res) => {
   row.trace = evidence.trace;
   row.activityError = evidence.error;
   row.digest = evidence.digest;
+  row.resources = await agentResources(s, resourcePorts());
   // Detail only (never agentRow, which the list shares): code and length, no text.
   row.busyLine = busyLine(s.id);
   res.json(row);

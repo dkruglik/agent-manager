@@ -13,6 +13,7 @@ import {
 } from '../lib/settingsSaves';
 import { SunGlyph, MoonGlyph, RefreshGlyph, RefreshOffGlyph, InfoGlyph } from './icons';
 import Logo from './Logo';
+import ResourceGuardSettings from './ResourceGuardSettings';
 import DeprecatedNotice, { deprecationNote } from './DeprecatedNotice';
 import LazyPanel from './LazyPanel';
 import type { SettingsPage as Page } from './SettingsShell';
@@ -912,6 +913,15 @@ export default function SettingsView({
               )}
             </div>
             {updState.msg && <div className="s-help" style={{ marginTop: 6 }}>{updState.msg}</div>}
+
+            {cfg?.resourceGuard && (
+              <ResourceGuardSettings value={cfg.resourceGuard} onChange={(resourceGuard) => setCfg({ ...cfg, resourceGuard })}
+                flag={<SaveFlag kind="config" onAdopt={(theirs) => {
+                  const taken = theirs as api.AmConfig;
+                  cfgAsked.current = JSON.stringify(taken);
+                  setCfg(taken);
+                }} />} />
+            )}
 
             <h3>Agent permissions</h3>
             <div className="s-help">

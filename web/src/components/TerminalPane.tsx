@@ -12,6 +12,7 @@ import { stepsAboveBottom, touchScrollRoute, touchWheelSteps } from '../lib/touc
 import { PROGRAM_COPY_MS, clipboardPreview, clipboardSize } from '../lib/programCopy';
 import { isMacPlatform, terminalKeyAction } from '../lib/terminalKeys';
 import type { Cli, Session } from '../types';
+import PaneResources from './PaneResources';
 import { STATE_LABEL, isRemote } from '../types';
 import StateLogo from './StateLogo';
 import { deliveryMark, deliveryTitle } from '../lib/rowMark';
@@ -1627,6 +1628,7 @@ export default function TerminalPane({
               {[session.model, session.effort].filter(Boolean).join(' · ')}
             </span>
           )}
+          <PaneResources id={session.id} active={session.running} />
         </div>
         {editing ? (
           <input

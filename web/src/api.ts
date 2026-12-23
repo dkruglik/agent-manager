@@ -302,7 +302,27 @@ export interface ClaudePermissions extends PermissionLists {
   blockWritesOutsideWorkingDirectories?: boolean;
 }
 
+/** Resource guard settings (Settings → Resource guard); the server checks every rule. */
+export interface ResourceGuardSettings {
+  enabled: boolean;
+  maxLiveSubagents: number;
+  memorySoftBytes: number;
+  memoryHardBytes: number;
+  memoryTotalBytes: number;
+  sampleIntervalSecs: number;
+  staleSlotSecs: number;
+}
+export type MemoryState = 'ok' | 'over-soft' | 'over-hard';
+/** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. */
+export interface AgentResources {
+  subagents: { alive: number | null; total: number | null; limit: number | null; unguardedAllows: number | null };
+  memory: { rssBytes: number; peakBytes: number; softBytes: number; hardBytes: number; state: MemoryState; sampledAt: string } | null;
+}
+export const getAgentResources = (id: string): Promise<AgentResources | null> =>
+  fetch(`/api/agents/${encodeURIComponent(id)}`).then(json).then((a: { resources?: AgentResources }) => a.resources ?? null);
+
 export interface AmConfig {
+  resourceGuard?: ResourceGuardSettings;
   /** Permission rules applied to every agent of each CLI (Settings → General). */
   agentPermissions: { claude: ClaudePermissions; cursor: PermissionLists };
   /** Result of writing the Cursor rules on the last save; null when not written. */

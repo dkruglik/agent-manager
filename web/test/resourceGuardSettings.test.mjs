@@ -1,0 +1,49 @@
+// Settings, Resource guard group: the draft is checked with the server's rules,
+// valid values reach the config write, and the server's error text is what is shown.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-settings-'));
+const load = async (entry, name) => {
+  const outfile = path.join(tmp, name);
+  await build({ entryPoints: [path.join(WEB, entry)], outfile, bundle: true, format: 'esm', platform: 'neutral' });
+  return import(pathToFileURL(outfile).href);
+};
+const { draftOf, parseDraft } = await load('src/resourceGuardSettings.ts', 'rg.mjs');
+const api = await load('src/api.ts', 'api.mjs');
+fs.rmSync(tmp, { recursive: true, force: true });
+
+const stored = {
+  enabled: true, maxLiveSubagents: 3, memorySoftBytes: 1610612736, memoryHardBytes: 2684354560,
+  memoryTotalBytes: 4831838208, sampleIntervalSecs: 5, staleSlotSecs: 1800,
+};
+
+test('the Settings group saves valid values and shows the server\'s error for invalid ones', async () => {
+  const draft = { ...draftOf(stored), maxLiveSubagents: '5', memorySoftBytes: '2', memoryHardBytes: '3', memoryTotalBytes: '6' };
+  const ok = parseDraft(draft, stored);
+  assert.deepEqual(ok.value, { ...stored, maxLiveSubagents: 5, memorySoftBytes: 2147483648, memoryHardBytes: 3221225472, memoryTotalBytes: 6442450944 });
+
+  // A value that is not a number is refused in the browser, nothing is sent.
+  assert.match(parseDraft({ ...draft, maxLiveSubagents: 'abc' }, stored).error, /maxLiveSubagents/);
+  // A value the browser accepts but the server refuses: the server's text is shown.
+  let sent = null;
+  globalThis.fetch = async (url, init) => {
+    sent = { url: String(url), body: JSON.parse(init.body) };
+    return { ok: false, status: 400, json: async () => ({ code: 'invalid-input', error: 'memoryHardBytes must be an integer greater than memorySoftBytes' }) };
+  };
+  const bad = parseDraft({ ...draft, memorySoftBytes: '3', memoryHardBytes: '2' }, stored);
+  assert.equal(bad.error, undefined);
+  await assert.rejects(api.saveConfig({ resourceGuard: bad.value }, 'rev-1'),
+    /memoryHardBytes must be an integer greater than memorySoftBytes/);
+  assert.equal(sent.body.resourceGuard.memoryHardBytes, 2147483648);
+});
+
+test('the draft round-trips the stored values', () => {
+  assert.deepEqual(parseDraft(draftOf(stored), stored).value, stored);
+});
