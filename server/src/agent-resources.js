@@ -13,9 +13,10 @@ import { PANE_STATE } from './pane-memory.js';
 // object with null figures and `stale: true`.
 // Only Claude has a spawn hook; a Vibe pane must not read as "0 of 3", which
 // would look guarded. The same goes for a Claude pane launched without the hook
-// installed (`spawnInstalled(id)` is false): its counter would read 0 of 3 while
-// nothing is counted (the hook is missing, or `jq` or `curl` is not on the
-// server's PATH); it carries `reason: 'hook-not-installed'` beside the nulls.
+// installed (`spawnInstalled(id)` is false or a reason string): its counter would
+// read 0 of 3 while nothing is counted; it carries `reason` beside the nulls:
+// 'hook-not-installed' (the hook is missing) or 'hook-tools-missing' (`jq` or
+// `curl` is not on the server's PATH).
 // `spawnInstalled` is null when no pane runs.
 //
 // Three shapes share the name `resourceGuard` elsewhere: the instance settings

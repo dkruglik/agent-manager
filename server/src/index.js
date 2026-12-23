@@ -2454,6 +2454,7 @@ api.get('/api/config', (_req, res) => {
     rev: stored.rev || null,
     readError: stored.unreadable || null,
     resourceGuardProblem: resourceGuardKeeper.problem(),
+    resourceGuardEnforcing: resourceGuardKeeper.enforcing(),
     derived: envSkillReport(),
   });
 });
@@ -2535,7 +2536,8 @@ api.put('/api/config', async (req, res) => {
   // /api/config returns — plus the revision to send with the next save.
   res.json({
     ok: true, ...cfg, defaultArtifactsSpace: defaultArtifactsSpace(),
-    rev: commit.rev, resourceGuardProblem: resourceGuardKeeper.problem(), derived: envSkillReport(), skillDistribution, cursorPermissions,
+    rev: commit.rev, resourceGuardProblem: resourceGuardKeeper.problem(), resourceGuardEnforcing: resourceGuardKeeper.enforcing(),
+    derived: envSkillReport(), skillDistribution, cursorPermissions,
   });
 });
 

@@ -41,7 +41,7 @@ test('an unreadable or invalid stored value keeps the last good one and logs onc
   keeper.unreadable('file broken');
   assert.equal(keeper.current().maxLiveSubagents, 5);
   // the good read after the first problem logged that enforcement is back (R3-I1), then one line per change of the problem text
-  assert.match(logs[1], /enforcing again/);
+  assert.match(logs[1], /the guard is enforcing/);
   assert.equal(logs.length, 3, 'one line per change of the problem text');
   assert.match(logs[2], /keeping the last good/);
   assert.equal(keeper.normalize({ maxLiveSubagents: 99 }).maxLiveSubagents, 5);
@@ -127,8 +127,27 @@ test('R3-I1: the keeper reports its problem and whether it enforces, apart from 
   keeper.normalize({ maxLiveSubagents: 4 });
   assert.equal(keeper.problem(), null);
   assert.equal(keeper.enforcing(), true);
-  assert.ok(logs.some((m) => /enforcing again/.test(m)));
+  assert.ok(logs.some((m) => /the guard is enforcing/.test(m)));
   keeper.normalize({ enabled: false });
   assert.equal(keeper.enforcing(), false, 'switched off on purpose: not enforcing, no problem');
   assert.equal(keeper.problem(), null);
+});
+
+test('W-1: a bad read after a good one reports a problem while the guard still enforces', () => {
+  const logs = [];
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
+  keeper.normalize({ maxLiveSubagents: 4 });
+  keeper.normalize({ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB });
+  assert.ok(keeper.problem());
+  assert.equal(keeper.enforcing(), true);
+  assert.equal(keeper.current().maxLiveSubagents, 4);
+});
+
+test('W-7: the recovery line says what happened, also after a good value earlier in this run', () => {
+  const logs = [];
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
+  keeper.normalize({ maxLiveSubagents: 4 });
+  keeper.normalize({ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB });
+  keeper.normalize({ maxLiveSubagents: 5 });
+  assert.ok(logs.some((m) => /a valid resourceGuard is in force; the guard is enforcing/.test(m)), logs.join('\n'));
 });

@@ -87,8 +87,10 @@ export function normalizeResourceGuard(raw) {
  * guard only measures: `current()` is the defaults with `enabled: false`, a
  * placeholder for the runner that nothing which writes settings may use as a
  * base (`hasGood()` tells). `problem()` is null or the text of the last bad
- * read, whether the file could not be read or holds an invalid `resourceGuard`;
- * `enforcing()` is true when a good value is in force and enabled. `retry()`
+ * read, whether the file could not be read or holds an invalid `resourceGuard`.
+ * A problem does not mean the guard only measures: after a good value the
+ * keeper keeps it, and `enforcing()` (a good value in force and enabled) stays
+ * true beside the problem; read both to tell the cases apart. `retry()`
  * reads again through the injected `read` (readSettingsFile's shape:
  * `{ unreadable }` or `{ value }`) until one is good.
  */
@@ -102,7 +104,7 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
     problemText = text;
     if (key !== lastProblem) {
       lastProblem = key;
-      log(`[resource-guard] ${key}; ${everGood ? 'keeping the last good settings' : 'using the defaults with the guard off (measure only) until the file reads well'}`);
+      log(`[resource-guard] ${key}; ${everGood ? 'keeping the last good settings' : 'using the defaults with the guard off (measure only) until the stored settings are valid and readable'}`);
     }
     return { ...lastGood };
   };
@@ -110,12 +112,12 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
   const normalize = (raw) => {
     const problem = checkStoredResourceGuard(raw);
     if (problem) return fail(`stored settings invalid: ${problem}`, `the stored resourceGuard is not valid: ${problem}`);
-    const wasMeasuring = !everGood && lastProblem !== null;
+    const hadProblem = lastProblem !== null;
     lastGood = normalizeResourceGuard(raw);
     everGood = true;
     lastProblem = null;
     problemText = null;
-    if (wasMeasuring && lastGood.enabled) log('[resource-guard] the settings read well; the guard is enforcing again');
+    if (hadProblem && lastGood.enabled) log('[resource-guard] a valid resourceGuard is in force; the guard is enforcing');
     return { ...lastGood };
   };
   const unreadable = (reason) => fail(`settings file unreadable: ${reason}`, 'the settings file could not be read');

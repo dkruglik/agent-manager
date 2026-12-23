@@ -72,7 +72,15 @@ async function boot(t, existingRoot, { withClaude = false } = {}) {
     for (let i = 0; i < 100 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i++) await sleep(100);
     return id;
   };
-  return { root, dataDir, call, config, save, newAgent, newClaude, stop };
+  // The hook's own post: no operator origin, the launch id of the running pane.
+  const hook = async (id, body) => {
+    const runId = fs.readFileSync(path.join(root, `run-${id}`), 'utf8');
+    const r = await fetch(`${api}/api/agents/${id}/spawn-guard?from=${id}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-am-request': '1' }, body: JSON.stringify({ runId, ...body }),
+    });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  return { root, dataDir, call, config, save, newAgent, newClaude, hook, stop };
 }
 const stored = (env) => JSON.parse(fs.readFileSync(path.join(env.dataDir, 'am-config.json'), 'utf8'));
 
@@ -320,7 +328,7 @@ async function bootInvalidGuard(t) {
   return boot(t, root);
 }
 
-test('R3-I1: a save of another setting beside an invalid stored guard leaves the guard as it is', async (t) => {
+test('R3-I1: a save of a body without the resourceGuard key beside an invalid stored guard leaves the guard as it is', async (t) => {
   const env = await bootInvalidGuard(t);
   const got = await env.config();
   assert.equal(got.status, 200);
@@ -364,4 +372,44 @@ test('S13: a file that is not JSON at start measures only and reports readError'
   assert.ok(got.body.readError);
   assert.equal(got.body.resourceGuard.enabled, false);
   assert.ok(got.body.resourceGuardProblem);
+});
+
+test('W-1: GET and PUT answers say whether the guard enforces, beside the problem', async (t) => {
+  const env = await bootInvalidGuard(t);
+  const got = (await env.config()).body;
+  assert.ok(got.resourceGuardProblem);
+  assert.equal(got.resourceGuardEnforcing, false, 'never good: measure only');
+  const put = await env.save({ archive: { after: 'week' } });
+  assert.equal(put.body.resourceGuardEnforcing, false);
+  assert.ok(put.body.resourceGuardProblem, 'the PUT answer carries the problem');
+  const ok = await boot(t);
+  assert.equal((await ok.config()).body.resourceGuardEnforcing, true);
+  assert.equal((await ok.save({ archive: { after: 'week' } })).body.resourceGuardEnforcing, true);
+  fs.writeFileSync(path.join(ok.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
+  const later = (await ok.config()).body;
+  assert.ok(later.resourceGuardProblem);
+  assert.equal(later.resourceGuardEnforcing, true, 'the last good settings stay in force');
+});
+
+test('S10: a partial save is completed from the stored value, not the defaults', async (t) => {
+  const env = await boot(t);
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 4 } }));
+  const r = await env.save({ resourceGuard: { sampleIntervalSecs: 7 } });
+  assert.equal(r.body.resourceGuard.maxLiveSubagents, 4);
+  assert.equal(r.body.resourceGuardProblem, null, 'the key is present in the PUT answer');
+  assert.ok('resourceGuardProblem' in r.body);
+});
+
+test('S12: with the guard in measure-only state a Claude pane starts and its subagent acquires are allowed', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
+  fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'data', 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = await boot(t, root, { withClaude: true });
+  const id = await env.newClaude();
+  assert.ok(id);
+  for (const key of ['toolu_1', 'toolu_2', 'toolu_3', 'toolu_4']) {
+    const r = await env.hook(id, { event: 'acquire', key, parentKey: null });
+    assert.equal(r.body.decision, 'allow', JSON.stringify(r.body));
+  }
 });

@@ -136,6 +136,7 @@ check('failed sample: stale true', failedSample.memory.stale, true);
 check('good sample: stale false', claude.memory.stale, false);
 const firstFailed = await agentResources({ id: 'c', cli: 'claude' }, ports({ readMemory: () => ({ ...sample, sampledAt: null, failed: true }) }));
 check('first sample failed: null figures, stale true', JSON.stringify([firstFailed.memory.rssBytes, firstFailed.memory.peakBytes, firstFailed.memory.stale]), '[null,null,true]');
+check('first sample failed: state and sampledAt null', JSON.stringify([firstFailed.memory.state, firstFailed.memory.sampledAt]), '[null,null]');
 const raised = await agentResources({ id: 'c', cli: 'claude' }, ports({ settingsOf: () => ({ ...settings, memorySoftBytes: 3 * GIB, memoryHardBytes: 4 * GIB }) }));
 check('state follows the limits of this request', raised.memory.state, 'ok');
 console.log('  scenario: a Vibe pane reports all four subagent values as null (no hook yet)');
