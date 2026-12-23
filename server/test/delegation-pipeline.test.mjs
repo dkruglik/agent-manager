@@ -108,3 +108,17 @@ test('a Vibe job with no pinned session ends uncertain with a trace reason inste
   assert.equal(view.outcome, 'uncertain');
   assert.match(view.outcomeReason, /^trace-unavailable-or-changed/);
 });
+
+test("a denied spawn in the child's transcript leaves the delegation completed, not uncertain", async t => {
+  const h = harness(t, 'claude');
+  const {id} = await h.d.create('parent', 'target', {requestId: randomUUID(), text: 'review the diff'});
+  const fixture = fs.readFileSync(new URL('./fixtures/claude-denied-spawn.jsonl', import.meta.url), 'utf8');
+  fs.appendFileSync(h.file, fixture.endsWith('\n') ? fixture : fixture + '\n');
+  await h.d.tick();
+  assert.equal(h.d.get(id, 'parent').outcome, null);
+  for (const r of records.claude.end) fs.appendFileSync(h.file, line(r));
+  await h.d.tick();
+  const view = h.d.get(id, 'parent');
+  assert.equal(view.outcome, 'completed');
+  assert.equal(view.result, 'claude done');
+});

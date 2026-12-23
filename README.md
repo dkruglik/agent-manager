@@ -140,6 +140,130 @@ Restart sessions after a reboot** ([details](docs/session-revive.md)).
 Without a bucket, local files and logins are temporary. For details on what is
 saved, see [state checkpoints](docs/agent-state-checkpoints.md).
 
+## Limit subagents and memory per session
+
+The resource guard keeps one agent pane from using up the host. It does two
+things: it limits how many subagents a session runs at once, and it limits the
+memory a pane uses. It is on by default.
+
+### Settings
+
+Set them under **Settings → Resource guard**, or as `resourceGuard` in
+`am-config.json`.
+
+| Setting | Default | Valid values |
+| --- | --- | --- |
+| `enabled` | `true` | `true` or `false` |
+| `maxLiveSubagents` | `3` | integer, 1 to 32 |
+| `memorySoftBytes` | `1610612736` (1.5 GiB) | integer, at least `268435456` |
+| `memoryHardBytes` | `2684354560` (2.5 GiB) | integer, greater than `memorySoftBytes` |
+| `memoryTotalBytes` | `4831838208` (4.5 GiB) | integer, at least `memoryHardBytes` |
+| `sampleIntervalSecs` | `5` | integer, 2 to 30 |
+| `staleSlotSecs` | `1800` | integer, 900 to 86400 |
+
+`PUT /api/config` answers HTTP 400 for an invalid value. A request without the
+`resourceGuard` key keeps the stored value. With `enabled: false` AM sends no
+signal, stops no pane and denies no spawn. It still measures and counts, and
+the API fields stay.
+
+### Memory limits
+
+AM samples each pane every `sampleIntervalSecs`. Memory is the sum of `VmRSS`
+over the pane's process tree. Shared pages count once per process, so the
+number is a guard value, not exact accounting.
+
+- **Soft limit.** The pane is marked and you get one notification.
+- **Hard limit.** Stage 1: AM sends `SIGTERM` to the heaviest process of the
+  pane that is not the agent CLI, with its children, and `SIGKILL` after 5
+  seconds. If the pane is still over the limit afterwards, stage 2 stops the
+  pane.
+- **Total limit.** When all panes together reach `memoryTotalBytes`, AM denies
+  new subagents and notifies you, at most once in 10 minutes. It also acts on
+  one agent pane: the heaviest one that is at or above its own soft limit. That
+  pane goes through both stages, so it can be stopped while under its own hard
+  limit. An agent pane under its soft limit is never stopped for the total.
+
+Shell panes count toward the total and are marked and notified. AM never
+signals or stops anything in a shell pane. Remote agents have no local process
+and are not guarded.
+
+### Subagent limit
+
+Each session may have `maxLiveSubagents` subagents alive at once, nested ones
+included. When the limit is reached, the next spawn is denied with:
+
+```
+<n> subagents are alive; wait for one to finish, then retry.
+```
+
+While the total memory limit is reached, a spawn is denied with:
+
+```
+Host memory is over its limit; wait, then retry.
+```
+
+The hook fails open. If AM does not answer within 3 seconds, or answers with
+an error, the spawn is allowed and AM counts it as unguarded
+(`unguardedAllows` below). AM keeps the count in memory. A server restart ends
+every local pane, so the count starts at 0 again. A slot with no end event is
+dropped after `staleSlotSecs`.
+
+### Per-agent override
+
+One agent can have its own `maxLiveSubagents`, `memorySoftBytes` and
+`memoryHardBytes`. Keys you leave out use the instance values. The merged
+result must pass the same rules, or the route answers HTTP 400 and stores
+nothing. A `null` body clears the override. If you later change the instance
+values so that an override's memory keys no longer fit, AM ignores those keys
+and logs it.
+
+```bash
+curl -X PUT "http://127.0.0.1:$AM_PORT/api/agents/$ID/resource-guard?from=$ID" \
+  -H 'X-AM-Request: 1' -H 'Content-Type: application/json' \
+  -d '{"maxLiveSubagents": 5, "memorySoftBytes": 2147483648}'
+```
+
+### API fields
+
+`GET /api/agents` and `GET /api/agents/:id` return `resources` for each agent:
+
+```json
+{
+  "subagents": { "alive": 2, "total": 5, "limit": 3, "unguardedAllows": 0 },
+  "memory": { "rssBytes": 0, "peakBytes": 0, "softBytes": 0, "hardBytes": 0,
+              "state": "ok", "sampledAt": "2026-01-01T00:00:00.000Z" }
+}
+```
+
+`state` is `ok`, `over-soft` or `over-hard`. `memory` is `null` when the pane
+has no local process or has not been sampled yet. `alive` is `null` for CLIs
+whose subagents AM does not count. `GET /api/agents` also returns a top-level
+`resourceGuard` with `totalRssBytes`, `totalBytes` and `state` (`ok` or
+`over-total`). The pane header and the Settings group show the same values.
+
+### What each CLI gets
+
+| CLI | Memory limits | Subagent limit |
+| --- | --- | --- |
+| Claude | yes | counted and limited, through a hook |
+| Vibe | yes | not yet: the hook is not built, so its subagents are not counted or limited |
+| Codex | yes | not yet: the native cap is not applied; only the total is shown |
+| Cursor | yes | no, by design |
+| Shell | sampled, marked, notified; never stopped | no |
+
+### Known limits
+
+- A pane that was running before this update has no hook. Relaunch it to guard
+  its subagents. Its memory is guarded without a relaunch.
+- There is no per-pane cgroup. AM samples `/proc` and sends signals itself, so
+  a process can grow past a limit between two samples.
+- AM protects the agent CLI and its ancestors by process name. A CLI that
+  changes its process name may lose that protection.
+- Vibe subagents and the Codex cap are not covered yet (see the table).
+
+See also [ADR 0001](docs/adr/0001-resource-guard.md) and the
+[spawn-guard hook](docs/development.md#spawn-guard-hook).
+
 ## Go further
 
 | Task | Guide |

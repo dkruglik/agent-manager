@@ -1,0 +1,41 @@
+# ADR 0001: Resource guard
+
+Status: accepted, 2026-12-22.
+
+## Context
+
+An unattended Claude run started 12 subagents, up to 4 alive at once, each
+with its own test and lint processes. Host memory was not limited. The project
+rule "one writing subagent at a time" is prompt text, and a model can ignore
+it. AM sees every pane, so the guard belongs in AM.
+
+The container mounts cgroup v2 read-only and has no systemd, so AM cannot
+create a cgroup per pane.
+
+## Decisions
+
+1. **Sample `/proc` and send signals from AM, not a per-pane cgroup.** AM sums
+   `VmRSS` over each pane's process tree every few seconds. At the hard limit
+   it sends `SIGTERM`, then `SIGKILL`, to the heaviest non-CLI descendant, and
+   stops the pane if that is not enough. A per-pane cgroup is the extension
+   point if the container ever allows it.
+2. **Hooks fail open.** When AM cannot be reached, the hook allows the spawn
+   and reports it as unguarded. A broken guard must not stop agents from
+   working.
+3. **AM is the single counter, kept in memory.** Hooks report events and AM
+   decides. A server restart ends every local pane, so the count restarts at 0
+   and no file needs to be kept in step. Stale slots are dropped after a
+   timeout.
+4. **Protection by process name.** The agent CLI and its ancestors are never
+   signalled. They are found by the process names of the CLI catalog entry.
+   Shell panes are never signalled or stopped.
+
+## Consequences
+
+- A process can pass a limit between two samples.
+- `VmRSS` counts shared pages once per process, so the sum can be too high.
+- An unreachable AM lets a spawn through; the `unguardedAllows` count shows it.
+- A CLI that changes its process name can lose its protection.
+- A restart loses the count; panes are restarted at the same time.
+- Not built yet: the Vibe hook and the Codex native cap. Vibe and Codex panes
+  have memory limits only. Cursor has memory limits only, by design.

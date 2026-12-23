@@ -123,6 +123,40 @@ Dockerfile edit. A failed tarball download or checksum leaves the binary out
 (shown unavailable); an unreachable pointer URL fails the build, since `ADD`
 has no optional form.
 
+## Spawn-guard hook
+
+`scripts/am-spawn-guard-hook.sh` is the Claude hook of the
+[resource guard](../README.md#limit-subagents-and-memory-per-session). On
+`PreToolUse` for `Agent` it asks AM for a slot over
+`POST /api/agents/:id/spawn-guard` and prints Claude's deny JSON when the
+session is at its limit. `PostToolUse`, `PostToolUseFailure`, `SubagentStart`,
+`SubagentStop` and `Stop` only report, so AM can count live subagents.
+
+**Install.** `installClaudeRepinHook` in `server/src/runner.js` merges the six
+entries into `$CLAUDE_CONFIG_DIR/settings.json` at start. It appends to the
+existing hook lists, skips an entry whose command already names the script, and
+leaves the file alone if it cannot be read or `hooks` is not an object. It does
+nothing when `CLAUDE_CONFIG_DIR` is unset. A pane started before the install
+has no hook until it is relaunched.
+
+**Gates.** The script exits 0 with no output unless all of these hold:
+`AM_ID` and `AM_RUN_ID` are set and contain only letters, digits, `_` and `-`;
+`AM_PANE_PID` and `AM_PORT` are numbers; `AM_CLI` is `claude`; `jq` and `curl`
+exist; `CLAUDE_CODE_ENTRYPOINT` is `cli`; and `CLAUDE_PID` is the pane's
+process or its direct child. The last two keep a nested `claude` started by a
+tool from taking slots. `AM_HOST` defaults to `127.0.0.1`.
+
+**Fail open.** No answer within the timeout (3 s for an acquire, 2 s for other
+events), a non-200 status or an unreadable body allows the spawn. The script
+writes one line to stderr and, for an acquire, sends one `unguarded` event so
+AM counts it.
+
+**Test.**
+
+```bash
+cd server && node ../scripts/run-suites.mjs claude-spawn-guard-hook
+```
+
 ## Architecture
 
 ```
