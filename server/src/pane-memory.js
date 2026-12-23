@@ -179,6 +179,7 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
   async function sweepFinished(id, deadline) {
     const running = sweeping.get(id);
     if (!running) { slowSweeps.delete(id); return true; }
+    if (slowSweeps.has(id)) return false; // already marked slow and still running: no new wait, no new reaction
     const done = await Promise.race([running.then(() => true), deadline.wait()]);
     if (done) { slowSweeps.delete(id); return true; }
     if (!slowSweeps.has(id)) { slowSweeps.add(id); log(`[resource-guard] the sweep of ${id} runs longer than one interval; its limits are not enforced until it ends`); }

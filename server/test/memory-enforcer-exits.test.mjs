@@ -37,6 +37,8 @@ function rig(settings = {}) {
     settings: () => out.settings, sampler,
   });
   const panes = { a: [{ id: 'a', cli: 'claude', name: 'a' }, { pty: { pid: ROOT } }], b: [{ id: 'b', cli: 'claude', name: 'b' }, { pty: { pid: ROOT + OFF } }] };
+  out.panes = panes;
+  out.enforcer = enforcer;
   out.run = async (ids = ['a', 'b']) => { for (const id of ids) { const [s, h] = panes[id]; await sampler.sample(s, h); await enforcer.tick(s, h, { startedAt: now }); } };
   out.advance = async (ms) => {
     const end = now + ms;
@@ -64,7 +66,7 @@ function rig(settings = {}) {
 
 async function givenUpThroughTotal() {
   const r = rig({ memoryTotalBytes: 2000 * MIB });
-  r.mb.b = 1500; // total 3500 over 3000; a (2000) is the larger pane above its soft limit
+  r.mb.b = 1500; // total 3500 over 2000; a (2000) is the larger pane above its soft limit
   await r.run();
   r.advance(0);
   await r.giveUpA();
@@ -75,7 +77,7 @@ async function givenUpThroughTotal() {
 
 test('given up through the total, pane a is guarded again when its own state is OK although the total is still over', async () => {
   const r = await givenUpThroughTotal();
-  r.mb.b = 2400; r.mb.a = 100; // a is below soft; the total (2500) is over
+  r.mb.b = 2400; r.mb.a = 100; // a is below soft; the total (about 3000) is over
   await r.run();
   r.mb.a = 2500; // the largest pane above its soft limit again
   const before = r.sigA();
@@ -84,25 +86,60 @@ test('given up through the total, pane a is guarded again when its own state is 
   assert.ok(r.logs.some((l) => /a is guarded again/.test(l)));
 });
 
-test('given up through the total, pane a is guarded again when the total is no longer over, while a is still above its soft limit', async () => {
+test('given up through the total, pane a stays given up when the total is no longer over while a is still above its soft limit', async () => {
   const r = await givenUpThroughTotal();
-  r.mb.b = 100; r.mb.a = 1300; // a stays above soft and below hard; each pane also holds about 240 MiB of other processes, so the total (about 1900) is under 2000
+  r.mb.b = 100; r.mb.a = 1300; // each pane also holds about 240 MiB of other processes, so the total (about 1900) is under 2000
   await r.run(['b', 'a']);
-  r.mb.a = 2000; r.mb.b = 1500; // total over again: a is a target again
+  r.mb.a = 2000; r.mb.b = 1500; // total over again
   await r.run(['b']);
   const before = r.sigA();
   await r.run(['a']);
-  assert.ok(r.sigA() > before, 'stage 1 runs again');
+  assert.equal(r.sigA(), before, 'no stage 1: only the pane\'s own OK state ends the phase');
+  assert.ok(!r.logs.some((l) => /a is guarded again/.test(l)));
 });
 
-test('given up through the total, pane a stays given up while it is above soft and the total is over; one over its hard limit is not guarded again by a falling total', async () => {
+test('given up through the total, pane a above its hard limit while the total stays over is not guarded again', async () => {
   const r = await givenUpThroughTotal();
-  r.mb.b = 1600;
-  await r.run(['b']); await r.run(['a']);
   const before = r.sigA();
-  r.mb.a = 2600; r.mb.b = 100; // above hard, total not over
+  const stops = r.stops.length;
+  r.mb.a = 4000; r.mb.b = 1500; // above hard, total about 5700 over 2000
   await r.run(['b']); await r.run(['a']);
-  assert.equal(r.sigA(), before, 'above the hard limit the pane leaves the phase only through its own limit');
+  assert.equal(r.sigA(), before);
+  assert.equal(r.stops.length, stops);
+  assert.ok(!r.logs.some((l) => /a is guarded again/.test(l)));
+});
+
+test('given up through hard, a pane below hard that is still the total target stays given up; its cause switches to total and only its own OK state ends the phase', async () => {
+  const r = rig({ memoryTotalBytes: 2000 * MIB });
+  r.mb.a = 3000; r.mb.b = 1500; // a above hard (2500), total over
+  await r.run(); r.advance(0);
+  await r.giveUpA();
+  assert.equal(r.stops.filter((s) => s === 'a').length, 2);
+  r.stopThrows = null;
+  const before = r.sigA(); const stops = r.stops.length;
+  r.mb.a = 2000; // below hard, above soft, still the total target
+  await r.run(['b']); await r.run(['a']);
+  assert.equal(r.sigA(), before); assert.equal(r.stops.length, stops);
+  assert.ok(!r.logs.some((l) => /a is guarded again/.test(l)));
+  r.mb.a = 3000; r.mb.b = 100; r.mb.b = 100; // above hard again, total still over: stays given up through the total cause
+  await r.run(['b']); await r.run(['a']);
+  assert.equal(r.sigA(), before);
+  r.mb.a = 100; // own state OK
+  await r.run(['b']); await r.run(['a']);
+  assert.equal(r.logs.filter((l) => /a is guarded again/.test(l)).length, 1);
+});
+
+test('given up through hard, a pane below hard that is not the total target is guarded again', async () => {
+  const r = rig();
+  r.mb.a = 3000;
+  r.stopThrows = new Error('boom');
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']); await r.advance(WAIT);
+  await r.run(['a']); await r.advance(WAIT);
+  await r.run(['a']);
+  r.mb.a = 1000; // below hard, above soft, the total (3000) is not over
+  await r.run(['a']);
+  assert.equal(r.logs.filter((l) => /a is guarded again/.test(l)).length, 1);
 });
 
 test('the give-up comes on the first sample after the second stop\'s wait, with one notice that says the guard leaves the pane alone', async () => {
@@ -117,7 +154,7 @@ test('the give-up comes on the first sample after the second stop\'s wait, with 
   await r.advance(WAIT); await r.run(['a']);
   assert.equal(r.logs.filter((l) => /giving up/.test(l)).length, 1);
   assert.equal(r.couldNot().length, 1);
-  assert.match(r.couldNot()[0].body, /did not end it\. The guard leaves it alone until it is below its hard limit\.$/);
+  assert.match(r.couldNot()[0].body, /did not end it\. The guard leaves it alone until it is below its hard limit and is not the total target\.$/);
   r.mb.a = 100;
   await r.run(['a']);
   assert.equal(r.logs.filter((l) => /a is guarded again/.test(l)).length, 1);
@@ -166,4 +203,94 @@ test('a stop that was sent and is within its escalation wait keeps its stage whe
   assert.equal(r.signals.length, before, 'no second stage 1');
   assert.equal(r.stops.length, 1, 'no second stop within the wait');
   assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
+});
+
+// S1: the "stopped" notice is one per pane launch, and never follows a "could not stop" of the launch.
+test('a first stop that throws and a second that is sent give no "stopped" notice after the "could not stop" one', async () => {
+  const r = rig();
+  r.mb.a = 3000; r.stopThrows = new Error('boom');
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  r.stopThrows = null;
+  await r.advance(WAIT); await r.run(['a']);
+  assert.equal(r.stops.length, 2);
+  assert.equal(r.couldNot().length, 1);
+  assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 0);
+  await r.advance(WAIT); await r.run(['a']); // give-up: only logged
+  assert.equal(r.notes.at(-1).title, r.couldNot()[0].title);
+});
+
+test('a surviving pane that crosses its limit again and again gets one "stopped" notice per launch', async () => {
+  const r = rig();
+  r.mb.a = 3000;
+  for (let i = 0; i < 3; i++) {
+    r.mb.a = 3000;
+    await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+    await r.run(['a']); await r.advance(WAIT);
+    r.mb.a = 100; await r.run(['a']); await r.advance(60_000);
+  }
+  assert.equal(r.stops.length, 3);
+  assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
+});
+
+test('a launch whose last notice said "stopped" gets the give-up notice', async () => {
+  const r = rig();
+  r.mb.a = 3000;
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']); await r.advance(WAIT);
+  await r.run(['a']); await r.advance(WAIT);
+  await r.run(['a']);
+  assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
+  assert.equal(r.couldNot().length, 1);
+  assert.match(r.couldNot()[0].body, /did not end it\. The guard leaves it alone until it is below its hard limit and is not the total target\.$/);
+});
+
+test('the "could not stop" notice is per pane launch: a new host object and a clear() each get one again', async () => {
+  const r = rig();
+  r.mb.a = 3000; r.stopThrows = new Error('boom');
+  const fail = async () => { await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000); await r.run(['a']); };
+  await fail();
+  assert.equal(r.couldNot().length, 1);
+  r.panes.a = [r.panes.a[0], { pty: { pid: ROOT } }]; // a relaunch
+  await fail();
+  assert.equal(r.couldNot().length, 2);
+  r.enforcer.clear('a');
+  await fail();
+  assert.equal(r.couldNot().length, 3);
+});
+
+test('a stop sent and waited out, then a dip below the limit and a regrowth, starts at stage 1 again', async () => {
+  const r = rig();
+  r.mb.a = 3000;
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']); await r.advance(WAIT);
+  r.mb.a = 100; await r.run(['a']);
+  const before = r.signals.length;
+  r.mb.a = 3000; await r.run(['a']);
+  assert.ok(r.signals.length > before, 'a new stage 1');
+});
+
+// S5
+test('an unexpected stop outcome is logged with its value, and the give-up says the pane could not be stopped', async () => {
+  const r = rig();
+  r.mb.a = 3000; r.stopReturns = 'queued';
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  assert.ok(r.logs.some((l) => /sent no kill.*queued/.test(l)));
+  await r.advance(WAIT); await r.run(['a']); await r.advance(WAIT); await r.run(['a']);
+  assert.equal(r.couldNot().length, 1);
+  assert.match(r.couldNot()[0].body, /the pane could not be stopped\. The guard leaves it alone/);
+  assert.doesNotMatch(r.couldNot()[0].body, /did not end it/);
+});
+
+test('a stop that throws with status 409 gives up at once with one notice that says the guard leaves the pane alone', async () => {
+  const r = rig();
+  r.mb.a = 3000; r.stopThrows = Object.assign(new Error('session is not running'), { statusCode: 409 });
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  assert.equal(r.stops.length, 1);
+  assert.equal(r.couldNot().length, 1);
+  assert.match(r.couldNot()[0].body, /session is not running\. The guard leaves it alone until it is below its hard limit and is not the total target\.$/);
+  await r.advance(WAIT); await r.run(['a']);
+  assert.equal(r.stops.length, 1, 'no second stop');
 });

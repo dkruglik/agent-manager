@@ -212,7 +212,7 @@ test('one "stopped" notice and one SIGKILL sweep timer per stage, also across th
     ports: { ...r.ports, stopPane: async (id) => { r.stops.push(id); return r.kill; }, setTimer: (fn, ms) => { sweeps.push(ms); return r.ports.setTimer(fn, ms); } },
     settings: () => r.settings, sampler: r.sampler,
   });
-  r.kill = true;
+  r.kill = 'sent';
   await r.run();
   await r.advance(KILL_GRACE_MS + 1000);
   sweeps.length = 0;

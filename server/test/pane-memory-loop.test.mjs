@@ -182,3 +182,17 @@ test('a pane that exits during its own sample is not enforced and leaves no swee
   assert.deepEqual(r.after, []);
   assert.deepEqual(r.sweeps, []);
 });
+
+test('a pane already marked slow whose sweep still runs is skipped at once: no new wait', async () => {
+  const r = rig({ panes: ['a'] });
+  r.gates = { a: new Promise(() => {}) };
+  r.loop.start();
+  await r.fire(); // the sweep starts and never ends
+  const before = r.timers.length;
+  const round = r.fire();
+  for (let i = 0; i < 5; i++) { await new Promise((res) => setImmediate(res)); r.timers.slice(before).filter((t) => t.live && !t.rearm).forEach((t) => { t.live = false; t.fn(); }); }
+  await round; // marks the pane slow
+  const mark = r.timers.length;
+  await Promise.race([r.fire(), new Promise((_, rej) => setTimeout(() => rej(new Error('the round waited for the stuck sweep')), 500).unref())]);
+  assert.equal(r.timers.slice(mark).filter((t) => !t.rearm).length, 0, 'no wait timer');
+});

@@ -16,8 +16,9 @@ export const KILL_GRACE_MS = 5000;
 // Phases of a pane's stage: SIGTERM sent and the kill timer pending; the grace is
 // over and a later sample may stop the pane; a stop was tried (it may have failed);
 // the stop tries are used up and the guard leaves the pane alone until it is below
-// the limit that made it a target: its hard limit (st.cause 'hard'), or for 'total'
-// its own soft limit, or the total no longer over while it is below its hard limit.
+// the limit that made it a target. Cause 'hard': it is below its hard limit and is not
+// the total target at that moment (if it is, its cause switches to 'total' in place).
+// Cause 'total': its own state is OK. The total falling under its limit does not end it.
 export const STAGE = Object.freeze({ GRACE: 'grace', READY: 'ready', STOPPING: 'stopping', GIVEN_UP: 'given-up' });
 const MAX_STOP_RETRIES = 1;
 const reason = (e) => (e && e.message) || String(e);
@@ -31,10 +32,11 @@ const processNames = (session) => {
 export function createMemoryEnforcer({ ports, settings, sampler }) {
   const { signalProcess, stopPane, readStartTime, clock, setTimer, clearTimer } = ports;
   const log = ports.log || ((line) => console.warn(line));
-  // id -> { host, session, phase, graceDoneAt, timer, victims, stopTries, retryAt, stoppedNoted, stopSent, sweepArmed, cause }
+  // id -> { host, session, phase, graceDoneAt, timer, victims, stopTries, retryAt, stopSent, cause }
   const stages = new Map();
   const notified = new Map(); // id -> host that already got the stage 1 notification
   const stopNoted = new Map(); // id -> host that already got a "could not stop" notification
+  const stoppedNoted = new Map(); // id -> host that already got a "stopped" notification
   const note = createNotifier(ports.notifyOperator, log);
 
   // Each pid is re-read just before its signal; a changed start time means
@@ -60,13 +62,13 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
 
   // The one pane the total limit acts on: the largest agent pane at or above its own soft limit.
   // A failed pane and a pane the guard gave up on are left out.
-  function totalTargetId() {
+  function totalTargetId(includeGivenUp = null) {
     if (sampler.total().state !== TOTAL_STATE.OVER) return null;
     let best = null;
     for (const e of sampler.entries()) {
       if (!e.session || e.failed || !processNames(e.session) || e.state === PANE_STATE.OK) continue;
       const st = stages.get(e.id);
-      if (st && st.phase === STAGE.GIVEN_UP) continue;
+      if (st && st.phase === STAGE.GIVEN_UP && e.id !== includeGivenUp) continue;
       if (best === null || e.rssBytes > best.rssBytes) best = e;
     }
     return best && best.id;
@@ -109,7 +111,7 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     const prot = protectedPids(entry.tree, root, processNames(session), host.exactAgentPid);
     const choice = heaviestSubtree(entry.tree, prot, root);
     const cause = entry.state === PANE_STATE.OVER_HARD ? 'hard' : 'total';
-    const st = { host, session, phase: choice ? STAGE.GRACE : STAGE.READY, graceDoneAt: clock(), timer: null, victims: choice ? choice.members : [], stopTries: 0, retryAt: 0, stoppedNoted: false, stopSent: false, sweepArmed: false, cause };
+    const st = { host, session, phase: choice ? STAGE.GRACE : STAGE.READY, graceDoneAt: clock(), timer: null, victims: choice ? choice.members : [], stopTries: 0, retryAt: 0, stopSent: false, cause };
     stages.set(session.id, st);
     if (!choice) return;
     st.graceDoneAt = null;
@@ -127,31 +129,33 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     note({ title: `Memory guard could not stop ${label(session)}`, body: text + tail });
   }
 
-  // One notice and one SIGKILL sweep per stage, however many stops were tried.
-  function stopSent(session, entry, st, rest) {
+  // One "stopped" notice per pane launch, and none once the launch's "could not stop" went out
+  // (the give-up then speaks last). One SIGKILL sweep per stage, however many stops were tried.
+  function onStopSent(session, entry, st, rest) {
+    const first = !st.stopSent;
     st.stopSent = true;
-    if (!st.stoppedNoted) {
-      st.stoppedNoted = true;
+    if (stoppedNoted.get(session.id) !== entry.host && stopNoted.get(session.id) !== entry.host) {
+      stoppedNoted.set(session.id, entry.host);
       note({ title: `Memory guard stopped ${label(session)}`, body: `${label(session)} (${session.id}) is at ${mib(entry.rssBytes)} and is still over its limit; the pane is stopped.` });
     }
-    if (st.sweepArmed) return;
-    st.sweepArmed = true;
+    if (!first) return;
     // Completed even if the guard is switched off meanwhile: the pane is gone.
     setTimer(() => { signalAll(rest, 'SIGKILL').catch((e) => log(`[resource-guard] kill after the stop of ${session.id} failed: ${reason(e)}`)); }, ports.stopEscalateMs());
   }
 
-  // The stop port answers 'sent', 'not-running' or 'kill-failed' (the unit tests' ports may answer
-  // true); only 'sent' counts as a kill sent, anything else is "no kill sent".
-  const killSent = (outcome) => outcome === 'sent' || outcome === true;
+  // The stop port answers 'sent', 'not-running' or 'kill-failed'; only 'sent' counts as a kill
+  // sent, anything else is "no kill sent" (logged with its value).
+  const exitText = (st) => (st.cause === 'hard' ? 'it is below its hard limit and is not the total target' : 'it is below its soft limit');
 
-  const exitText = (st) => (st.cause === 'hard' ? 'it is below its hard limit' : 'it is below its soft limit, or the total is no longer over and it is below its hard limit');
-
-  // The stop tries are used up: one log line, and the one notice per launch unless a failed stop already sent it.
-  function giveUp(session, entry, st) {
+  // The stop tries are used up, or a stop cannot succeed. The "could not stop" notice is one per launch;
+  // when a failed stop already sent it, the give-up is only logged (two log lines).
+  function giveUp(session, entry, st, why) {
     st.phase = STAGE.GIVEN_UP;
     log(`[resource-guard] giving up on stopping ${session.id}; it is guarded again once ${exitText(st)}`);
-    couldNotStop(session, entry, st, 'stopping the pane did not end it', true);
+    couldNotStop(session, entry, st, why || (st.stopSent ? 'stopping the pane did not end it' : 'the pane could not be stopped'), true);
   }
+
+  const cannotSucceed = (e) => e && (e.statusCode === 409 || e.status === 409);
 
   async function stageTwo(session, host, entry, st) {
     const rest = entry.tree.filter((p) => p.pid !== host.pty.pid);
@@ -161,17 +165,24 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     try {
       const outcome = await stopPane(session.id);
       if (outcome === 'kill-failed') couldNotStop(session, entry, st, 'stopping the pane failed: the kill failed (see the server log)', false);
-      else if (!killSent(outcome)) log(`[resource-guard] stopping ${session.id} sent no kill`);
-      else stopSent(session, entry, st, rest);
+      else if (outcome !== 'sent') log(`[resource-guard] stopping ${session.id} sent no kill (the stop answered ${String(outcome)})`);
+      else onStopSent(session, entry, st, rest);
     } catch (e) {
-      couldNotStop(session, entry, st, `stopping the pane failed: ${reason(e)}`, false);
+      if (cannotSucceed(e)) giveUp(session, entry, st, `stopping the pane failed: ${reason(e)}`);
+      else couldNotStop(session, entry, st, `stopping the pane failed: ${reason(e)}`, false);
     }
   }
 
-  // A given-up pane is guarded again below the limit that made it a target.
-  const recovered = (st, entry) => (st.cause === 'hard'
-    ? entry.state !== PANE_STATE.OVER_HARD
-    : entry.state === PANE_STATE.OK || (sampler.total().state !== TOTAL_STATE.OVER && entry.state !== PANE_STATE.OVER_HARD));
+  // A given-up pane is guarded again below the limit that made it a target. Cause 'hard': below
+  // its hard limit and not the total target (a total target switches its cause to 'total' in place,
+  // with no new cycle). Cause 'total': its own state is OK.
+  function recovered(st, entry) {
+    if (st.cause === 'total') return entry.state === PANE_STATE.OK;
+    if (entry.state === PANE_STATE.OVER_HARD) return false;
+    if (totalTargetId(entry.id) !== entry.id) return true;
+    st.cause = 'total';
+    return false;
+  }
 
   async function run(session, host, startedAt) {
     const entry = sampler.entries().find((e) => e.id === session.id);
@@ -204,6 +215,6 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     async tick(session, host, { startedAt = clock() } = {}) {
       try { await run(session, host, startedAt); } catch (e) { log(`[resource-guard] enforcing ${session && session.id} failed: ${reason(e)}`); }
     },
-    clear(id) { clearStage(id); notified.delete(id); stopNoted.delete(id); },
+    clear(id) { clearStage(id); notified.delete(id); stopNoted.delete(id); stoppedNoted.delete(id); },
   };
 }

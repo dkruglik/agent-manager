@@ -267,7 +267,7 @@ let skippedProcEntries = 0;
 function logSkippedProcEntries(count) {
   const was = skippedProcEntries;
   skippedProcEntries = count;
-  if (was === 0 && count > 0) console.warn(`[resource-guard] ${count} /proc entries are not readable and are skipped`);
+  if (was === 0 && count > 0) console.warn(`[resource-guard] ${count} /proc entries are not readable and are skipped; memory of such processes inside a pane is not counted`);
   else if (was > 0 && count === 0) console.warn('[resource-guard] every /proc entry is readable again');
 }
 

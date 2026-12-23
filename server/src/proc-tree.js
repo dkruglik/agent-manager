@@ -3,11 +3,10 @@ import fs from 'node:fs/promises';
 // The real `readProcessTree(rootPid)` port: the root and every descendant as
 // `{ pid, ppid, startTime, rssBytes, comm }`, read from /proc. Linux only.
 // A process that exits during the walk (ENOENT, ESRCH) is left out. In the
-// snapshot an entry whose stat is not readable (EACCES, EPERM) is skipped and its
-// pid is kept in `snapshot.denied`; any other error throws. A slice throws EACCES
-// when a process that started after the pane's root has a denied pid as its
-// parent (the denied process may be part of the tree), and when a status read fails
-// for a reason other than a missing file. An unreadable /proc throws; a root that
+// snapshot an entry whose stat is not readable (EACCES, EPERM) is skipped and only
+// counted; its memory, and that of everything below it, is missing from the pane's
+// sum. Any other error throws. A slice throws when a status read fails for a reason
+// other than a missing file. An unreadable /proc throws; a root that
 // is gone gives [].
 
 // /proc/<pid>/stat: the command name sits in parentheses and may hold spaces
