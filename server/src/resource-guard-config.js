@@ -29,19 +29,42 @@ function checkComplete(v) {
   return null;
 }
 
+// The first broken rule of the keys a partial object names, each on its own
+// (type and range); the rules between fields need the whole object.
+function checkKeys(v) {
+  if ('enabled' in v && typeof v.enabled !== 'boolean') return 'enabled must be true or false';
+  for (const [key, [lo, hi]] of Object.entries(RANGES)) {
+    if (key in v && (!isInt(v[key]) || v[key] < lo || v[key] > hi)) return `${key} must be an integer between ${lo} and ${hi}`;
+  }
+  if ('memorySoftBytes' in v && (!isInt(v.memorySoftBytes) || v.memorySoftBytes < MIN_SOFT)) return `memorySoftBytes must be an integer of at least ${MIN_SOFT}`;
+  for (const key of ['memoryHardBytes', 'memoryTotalBytes']) {
+    if (key in v && !isInt(v[key])) return `${key} must be an integer`;
+  }
+  return null;
+}
+
 const complete = (raw) => {
   const out = { ...RESOURCE_GUARD_DEFAULTS };
   for (const key of Object.keys(RESOURCE_GUARD_DEFAULTS)) if (raw[key] !== undefined) out[key] = raw[key];
   return out;
 };
 
-/** Strict check of a request value: an object of known keys; missing keys take the defaults. */
-export function checkResourceGuard(raw) {
+/**
+ * The shape of a request value, before it is merged with the stored one: an
+ * object of known own keys, each of the right type and range. The rules
+ * between keys are not checked here (see checkResourceGuard on the merge).
+ */
+export function checkResourceGuardShape(raw) {
   if (raw === undefined) return null;
   if (!isObject(raw)) return 'resourceGuard must be an object';
-  const unknown = Object.keys(raw).find((k) => !(k in RESOURCE_GUARD_DEFAULTS));
+  const unknown = Object.keys(raw).find((k) => !Object.hasOwn(RESOURCE_GUARD_DEFAULTS, k));
   if (unknown) return `${unknown} is not a resourceGuard setting`;
-  return checkComplete(complete(raw));
+  return checkKeys(raw);
+}
+
+/** Strict check of a whole value: the shape, then the rules between keys; missing keys take the defaults. */
+export function checkResourceGuard(raw) {
+  return checkResourceGuardShape(raw) || (raw === undefined ? null : checkComplete(complete(raw)));
 }
 
 // Stored data is read leniently: unknown keys are ignored, so a hand edit with a
@@ -56,16 +79,21 @@ export function normalizeResourceGuard(raw) {
 
 /**
  * Remembers the last good settings so a damaged file never resets the guard.
- * Each problem is logged once, until the problem text changes.
+ * Each problem is logged once, until the problem text changes. Until a read
+ * has been good (a file that is absent counts: it holds no settings), the
+ * guard only measures: the defaults with `enabled: false`. `retry()` reads
+ * again through the injected `read` (readSettingsFile's shape: `{ unreadable }`
+ * or `{ value }`) until one is good.
  */
-export function createResourceGuardKeeper({ log = console.error } = {}) {
-  let lastGood = { ...RESOURCE_GUARD_DEFAULTS };
+export function createResourceGuardKeeper({ log = console.error, read = null } = {}) {
+  const measureOnly = () => ({ ...RESOURCE_GUARD_DEFAULTS, enabled: false });
+  let lastGood = measureOnly();
   let everGood = false;
   let lastProblem = null;
   const fail = (problem) => {
     if (problem !== lastProblem) {
       lastProblem = problem;
-      log(`[resource-guard] ${problem}; ${everGood ? 'keeping the last good settings' : 'using the defaults'}`);
+      log(`[resource-guard] ${problem}; ${everGood ? 'keeping the last good settings' : 'using the defaults with the guard off (measure only) until the file reads well'}`);
     }
     return { ...lastGood };
   };
@@ -79,7 +107,14 @@ export function createResourceGuardKeeper({ log = console.error } = {}) {
     return { ...lastGood };
   };
   const unreadable = (reason) => fail(`settings file unreadable: ${reason}`);
-  return { normalize, unreadable, current: () => ({ ...lastGood }) };
+  const retry = () => {
+    if (everGood || !read) return everGood;
+    const stored = read();
+    if (stored.unreadable) unreadable(stored.unreadable);
+    else normalize(stored.value?.resourceGuard);
+    return everGood;
+  };
+  return { normalize, unreadable, retry, current: () => ({ ...lastGood }) };
 }
 
 /** First broken rule of an override body against the instance values, or null. */

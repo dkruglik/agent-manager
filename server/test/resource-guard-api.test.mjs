@@ -13,23 +13,37 @@ const { SPACE_ID, AM_DISTRIBUTE_SKILLS, ...BASE_ENV } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const GIB = 1024 ** 3;
 
-// `root` boots a second server on a data folder an earlier boot left (the earlier boot owns the cleanup).
-async function boot(t, existingRoot) {
+// A fake `claude` that reports its launch id and sleeps, so a pane is really running (as spawn-guard-http does).
+function fakeClaudeDir(root, home) {
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nprintf '%s' "$AM_RUN_ID" > "${root}/run-$AM_ID"\nexec sleep 600\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(home, '.profile'), `export PATH="${bin}:$PATH"\n`);
+  return bin;
+}
+
+// `existingRoot` boots a second server on a data folder an earlier boot left (the earlier boot owns the cleanup).
+async function boot(t, existingRoot, { withClaude = false } = {}) {
   const root = existingRoot || fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
   fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
-  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true }); // the hook install writes settings.json there
   const port = await freePort();
+  const bin = withClaude ? fakeClaudeDir(root, home) : null;
   const server = spawn('node', ['src/index.js'], {
-    env: { ...BASE_ENV, PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent' },
+    env: { ...BASE_ENV, ...(bin ? { PATH: `${bin}:${BASE_ENV.PATH || ''}` } : {}), PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});
   server.stderr.on('data', () => {});
-  t.after(async () => {
+  const stop = async () => {
+    if (server.exitCode !== null || server.signalCode) return;
     server.kill('SIGTERM');
     await Promise.race([new Promise((r) => server.once('exit', r)), sleep(3000)]);
+  };
+  t.after(async () => {
+    await stop();
     if (existingRoot) return;
     for (let i = 0; i < 5; i++) { try { fs.rmSync(root, { recursive: true, force: true }); break; } catch { await sleep(100); } }
   });
@@ -51,7 +65,14 @@ async function boot(t, existingRoot) {
     return call(`/api/config?base=${encodeURIComponent(base ?? cur.body.rev ?? '')}`, 'PUT', extra);
   };
   const newAgent = async () => (await call('/api/sessions', 'POST', { cli: 'files', path: '.', name: 'guard' })).body.id;
-  return { root, dataDir, call, config, save, newAgent };
+  // A running Claude pane: a prompt starts it, the fake claude writes its launch id.
+  const newClaude = async () => {
+    const id = (await call('/api/sessions', 'POST', { cli: 'claude', name: 'guard', prompt: 'hello' })).body.id;
+    const file = path.join(root, `run-${id}`);
+    for (let i = 0; i < 100 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i++) await sleep(100);
+    return id;
+  };
+  return { root, dataDir, call, config, save, newAgent, newClaude, stop };
 }
 const stored = (env) => JSON.parse(fs.readFileSync(path.join(env.dataDir, 'am-config.json'), 'utf8'));
 
@@ -59,11 +80,16 @@ test('PUT /api/config with an invalid resourceGuard answers 400 and stores nothi
   const env = await boot(t);
   const before = await env.config();
   assert.equal(before.body.resourceGuard.maxLiveSubagents, 3);
-  for (const bad of [{ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, { memoryHardBytes: 3 * GIB, memoryTotalBytes: 2 * GIB }, { maxLiveSubagents: 0 }, 'x']) {
+  for (const [bad, cause] of [
+    [{ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, /memoryHardBytes must be an integer greater than memorySoftBytes/],
+    [{ memoryHardBytes: 3 * GIB, memoryTotalBytes: 2 * GIB }, /memoryTotalBytes must be an integer, at least memoryHardBytes/],
+    [{ maxLiveSubagents: 0 }, /maxLiveSubagents must be an integer between 1 and 32/],
+    ['x', /resourceGuard must be an object/],
+  ]) {
     const r = await env.save({ resourceGuard: bad });
     assert.equal(r.status, 400, JSON.stringify(r.body));
     assert.equal(r.body.code, 'invalid-input');
-    assert.match(r.body.error, /resourceGuard|memory|maxLive/);
+    assert.match(r.body.error, cause);
   }
   assert.equal(fs.existsSync(path.join(env.dataDir, 'am-config.json')), false);
   assert.deepEqual((await env.config()).body.resourceGuard, before.body.resourceGuard);
@@ -110,11 +136,18 @@ test('the override route stores a valid override, refuses an invalid one with 40
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.deepEqual(ok.body.resourceGuard, { maxLiveSubagents: 1 });
   assert.equal(ok.body.effective.maxLiveSubagents, 1);
-  for (const bad of [{ maxLiveSubagents: 0 }, { maxLiveSubagents: 'a' }, { memorySoftBytes: 1 }, { memoryHardBytes: 1 * GIB }, [], 5]) {
+  for (const [bad, cause] of [
+    [{ maxLiveSubagents: 0 }, /maxLiveSubagents must be an integer/],
+    [{ maxLiveSubagents: 'a' }, /maxLiveSubagents must be an integer/],
+    [{ memorySoftBytes: 1 }, /memorySoftBytes must be an integer of at least/],
+    [{ memoryHardBytes: 1 * GIB }, /memoryHardBytes must be an integer greater than memorySoftBytes/],
+    [[], /override must be an object or null/],
+    [5, /override must be an object or null/],
+  ]) {
     const r = await env.call(route, 'PUT', bad);
     assert.equal(r.status, 400, JSON.stringify([bad, r.body]));
     assert.equal(r.body.code, 'invalid-input');
-    assert.match(r.body.error, /maxLiveSubagents|memorySoftBytes|memoryHardBytes|object/);
+    assert.match(r.body.error, cause);
   }
   const sessions = fs.readFileSync(path.join(env.dataDir, 'sessions.json'), 'utf8');
   assert.match(sessions, /"maxLiveSubagents": ?1/);
@@ -157,19 +190,35 @@ test('an instance change that makes a stored override invalid is accepted, and t
 });
 
 test('the agent list and one agent report resources through the real routes', async (t) => {
-  const env = await boot(t);
-  const id = await env.newAgent();
-  const list = await env.call('/api/agents');
+  const env = await boot(t, undefined, { withClaude: true });
+  const files = await env.newAgent();
+  const id = await env.newClaude();
+  let list;
+  let row;
+  for (let i = 0; i < 80; i++) { // the first sample comes with the first round
+    list = await env.call('/api/agents');
+    row = list.body.agents.find((a) => a.id === id);
+    if (row?.resources.memory) break;
+    await sleep(250);
+  }
   assert.equal(list.status, 200, JSON.stringify(list.body));
-  assert.deepEqual(Object.keys(list.body.resourceGuard).sort(), ['state', 'totalBytes', 'totalRssBytes']);
+  assert.deepEqual(Object.keys(list.body.resourceGuard).sort(), ['stale', 'state', 'totalBytes', 'totalRssBytes']);
+  assert.equal(list.body.resourceGuard.stale, false);
   assert.equal(list.body.resourceGuard.state, 'ok');
-  const row = list.body.agents.find((a) => a.id === id);
+  assert.ok(list.body.resourceGuard.totalRssBytes > 0, JSON.stringify(list.body.resourceGuard));
+  // a running Claude pane: counted subagents and a real sample
+  assert.deepEqual(row.resources.subagents, { alive: 0, total: 0, limit: 3, unguardedAllows: 0 });
+  assert.ok(row.resources.memory.rssBytes > 0, JSON.stringify(row.resources.memory));
+  assert.equal(row.resources.memory.softBytes, 1610612736);
+  assert.equal(row.resources.memory.stale, false);
   // a files pane: not an agent CLI, so nothing is counted and nothing is sampled
-  assert.deepEqual(row.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null });
-  assert.equal(row.resources.memory, null);
+  const filesRow = list.body.agents.find((a) => a.id === files);
+  assert.deepEqual(filesRow.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null });
+  assert.equal(filesRow.resources.memory, null);
   const one = await env.call(`/api/agents/${id}`);
   assert.equal(one.status, 200, JSON.stringify(one.body));
-  assert.deepEqual(one.body.resources, row.resources);
+  assert.deepEqual(one.body.resources.subagents, row.resources.subagents);
+  assert.equal(one.body.resources.memory.hardBytes, row.resources.memory.hardBytes);
 });
 
 test('an unreadable am-config.json keeps the guard values the operator saved', async (t) => {
@@ -186,11 +235,27 @@ test('an unreadable am-config.json keeps the guard values the operator saved', a
   assert.equal(one.status, 200);
 });
 
+test('N-I6: opening Settings on an unreadable file keeps the saved guard values', async (t) => {
+  const env = await boot(t);
+  const id = await env.newAgent();
+  assert.equal((await env.save({ resourceGuard: { enabled: false, maxLiveSubagents: 5 } })).status, 200);
+  const route = `/api/agents/${id}/resource-guard?from=operator`;
+  const before = (await env.call(route, 'PUT', null)).body.effective;
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), '{ not json');
+  const got = await env.config();
+  assert.equal(got.status, 200, JSON.stringify(got.body));
+  assert.ok(got.body.readError, 'the unreadable file is reported');
+  assert.equal(got.body.resourceGuard.maxLiveSubagents, 5);
+  assert.equal(got.body.resourceGuard.enabled, false);
+  assert.deepEqual((await env.call(route, 'PUT', null)).body.effective, before);
+});
+
 test('a restarted server runs with the stored guard values on its first request', async (t) => {
   const first = await boot(t);
   assert.equal((await first.save({ resourceGuard: { maxLiveSubagents: 5 } })).status, 200);
   const id = await first.newAgent();
-  const second = await boot(t, first.root); // same data folder; the first server keeps running but is not asked
+  await first.stop(); // the first server must not run beside the second on one data folder
+  const second = await boot(t, first.root);
   const r = await second.call(`/api/agents/${id}/resource-guard?from=operator`, 'PUT', null);
   assert.equal(r.body.effective.maxLiveSubagents, 5);
 });
@@ -217,4 +282,31 @@ test('a partial resourceGuard is completed from the stored value, not the defaul
   assert.equal(ok.body.resourceGuard.memorySoftBytes, 3 * GIB);
   assert.equal(stored(env).resourceGuard.memorySoftBytes, 3 * GIB);
   assert.equal(stored(env).resourceGuard.maxLiveSubagents, 4);
+});
+
+test('N-I1: a partial resourceGuard is checked against the stored values, not the defaults', async (t) => {
+  const env = await boot(t);
+  assert.equal((await env.save({ resourceGuard: { memorySoftBytes: 3 * GIB, memoryHardBytes: 4 * GIB, memoryTotalBytes: 6 * GIB } })).status, 200);
+  // valid against the stored hard limit (4 GiB), but not against the default one (2.5 GiB)
+  const ok = await env.save({ resourceGuard: { memorySoftBytes: Math.round(3.5 * GIB) } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.resourceGuard.memoryHardBytes, 4 * GIB);
+  assert.equal(stored(env).resourceGuard.memorySoftBytes, Math.round(3.5 * GIB));
+  const high = await env.save({ resourceGuard: { memoryHardBytes: 5 * GIB } }); // valid against the stored total
+  assert.equal(high.status, 200, JSON.stringify(high.body));
+  // breaks a cross-field rule against the stored values
+  const bad = await env.save({ resourceGuard: { memorySoftBytes: 5 * GIB } });
+  assert.equal(bad.status, 400, JSON.stringify(bad.body));
+  assert.match(bad.body.error, /memoryHardBytes/);
+  assert.equal(stored(env).resourceGuard.memorySoftBytes, Math.round(3.5 * GIB));
+});
+
+test('S15: a partial save is checked against a stored value that has a typo key; the typo is not kept', async (t) => {
+  const env = await boot(t);
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 4, memoryHardBytess: 1 } }));
+  const r = await env.save({ resourceGuard: { sampleIntervalSecs: 7 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.resourceGuard.maxLiveSubagents, 4);
+  assert.equal(r.body.resourceGuard.sampleIntervalSecs, 7);
+  assert.equal('memoryHardBytess' in stored(env).resourceGuard, false);
 });

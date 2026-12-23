@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   RESOURCE_GUARD_DEFAULTS, normalizeResourceGuard, checkResourceGuard,
-  createResourceGuardKeeper, checkOverride, effectiveResourceGuard,
+  createResourceGuardKeeper, checkResourceGuardShape, checkOverride, effectiveResourceGuard,
 } from '../src/resource-guard-config.js';
 
 const GIB = 1024 ** 3;
@@ -33,7 +33,8 @@ test('a total limit below the hard limit is refused', () => {
 test('an unreadable or invalid stored value keeps the last good one and logs once per problem', () => {
   const logs = [];
   const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
-  assert.deepEqual(keeper.unreadable('file broken'), RESOURCE_GUARD_DEFAULTS);
+  // no good read yet: the defaults, with the guard off (measure only)
+  assert.deepEqual(keeper.unreadable('file broken'), { ...RESOURCE_GUARD_DEFAULTS, enabled: false });
   assert.match(logs[0], /using the defaults/);
   assert.equal(keeper.normalize({ maxLiveSubagents: 5 }).maxLiveSubagents, 5);
   keeper.unreadable('file broken');
@@ -65,4 +66,48 @@ test('a per-agent override replaces only the keys it names', () => {
   const kept = effectiveResourceGuard(moved, { maxLiveSubagents: 2, memoryHardBytes: 2 * GIB });
   assert.equal(kept.maxLiveSubagents, 2);
   assert.equal(kept.memoryHardBytes, moved.memoryHardBytes);
+});
+
+test('S1: until a good read happened the keeper measures only, logs that once, and retries the read', () => {
+  const logs = [];
+  const reads = [];
+  let file = { unreadable: 'EIO' };
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m), read: () => { reads.push(1); return file; } });
+  assert.equal(keeper.current().enabled, false, 'no read yet: measure only');
+  keeper.unreadable('EIO');
+  assert.equal(keeper.current().enabled, false);
+  assert.equal(keeper.retry(), false);
+  assert.equal(keeper.retry(), false);
+  assert.equal(logs.length, 1, 'logged once for the same problem');
+  assert.match(logs[0], /measure only/);
+  file = { value: { resourceGuard: { maxLiveSubagents: 5 } } };
+  assert.equal(keeper.retry(), true);
+  assert.equal(keeper.current().maxLiveSubagents, 5);
+  assert.equal(keeper.current().enabled, true);
+  const n = reads.length;
+  assert.equal(keeper.retry(), true);
+  assert.equal(reads.length, n, 'no read once there was a good one');
+});
+
+test('S1: a file that is absent is a good read of no settings', () => {
+  const keeper = createResourceGuardKeeper({ log: () => {}, read: () => ({ value: null }) });
+  assert.equal(keeper.retry(), true);
+  assert.deepEqual(keeper.current(), RESOURCE_GUARD_DEFAULTS);
+});
+
+test('S10: names inherited from Object are not settings', () => {
+  for (const k of ['constructor', 'toString', '__proto__']) {
+    assert.match(checkResourceGuard(JSON.parse(`{"${k}": 1}`)), /not a resourceGuard setting/);
+  }
+});
+
+test('N-I1: the shape check alone does not apply the cross-field rules', () => {
+  assert.equal(checkResourceGuardShape({ memorySoftBytes: 3.5 * GIB }), null);
+  assert.equal(checkResourceGuardShape({ memoryHardBytes: 10 * GIB }), null);
+  assert.match(checkResourceGuardShape({ memorySoftBytes: 'x' }), /memorySoftBytes/);
+  assert.match(checkResourceGuardShape({ maxLiveSubagents: 99 }), /maxLiveSubagents/);
+  assert.match(checkResourceGuardShape({ enabled: 1 }), /enabled/);
+  assert.match(checkResourceGuardShape({ nope: 1 }), /nope/);
+  assert.match(checkResourceGuardShape(null), /object/);
+  assert.equal(checkResourceGuardShape(undefined), null);
 });

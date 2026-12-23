@@ -13,7 +13,8 @@ import { PANE_STATE } from './pane-memory.js';
 // Only Claude has a spawn hook; a Vibe pane must not read as "0 of 3", which
 // would look guarded. The same goes for a Claude pane launched without the hook
 // installed (`spawnInstalled(id)` is false): its counter would read 0 of 3 while
-// nothing is counted. `spawnInstalled` is null when no pane runs.
+// nothing is counted; it carries `reason: 'hook-not-installed'` beside the nulls.
+// `spawnInstalled` is null when no pane runs.
 //
 // Three shapes share the name `resourceGuard` elsewhere: the instance settings
 // (am-config.json), a session's override (3 keys of them), and the list total
@@ -26,8 +27,8 @@ const CODEX_TOTAL_TTL_MS = 60_000;
  * null) is returned. A roster error gives null and is logged once per session.
  */
 export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TOTAL_TTL_MS, log = console.warn }) {
-  const entries = new Map(); // session id -> { at, total, errorLogged }
-  return async (session, running) => {
+  const entries = new Map(); // session id -> { at, total, errorLogged, shapeLogged }
+  const read = async (session, running) => {
     const e = entries.get(session.id) || { at: -Infinity, total: null, errorLogged: false };
     entries.set(session.id, e);
     if (!running || now() - e.at < ttlMs) return e.total;
@@ -35,6 +36,8 @@ export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TO
     try {
       const r = await roster(session);
       e.total = r && Array.isArray(r.agents) ? r.agents.length : null;
+      if (e.total === null && !e.shapeLogged) log(`[resource-guard] subagent roster of ${session.id} has an unexpected shape`);
+      e.shapeLogged = e.total === null;
       e.errorLogged = false;
     } catch (err) {
       e.total = null;
@@ -43,13 +46,20 @@ export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TO
     }
     return e.total;
   };
+  // Forget the sessions that no longer exist.
+  read.prune = (liveIds) => { for (const id of entries.keys()) if (!liveIds.has(id)) entries.delete(id); };
+  return read;
 }
 
 export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal, spawnInstalled = () => null }) {
   const cfg = settingsOf(session);
   let subagents = { alive: null, total: null, limit: null, unguardedAllows: null };
+  const hookMissing = session.cli === 'claude' && spawnInstalled(session.id) === false;
   const m = isAgentCli(session.cli) || session.cli === 'shell' ? readMemory(session.id) : null;
-  if (session.cli === 'claude' && spawnInstalled(session.id) !== false) {
+  if (hookMissing) {
+    // The same nulls as an uncounted CLI, plus the reason, so the client can say why.
+    subagents.reason = 'hook-not-installed';
+  } else if (session.cli === 'claude') {
     const s = readSpawn(session);
     subagents = { alive: s.alive, total: s.total, limit: s.limit, unguardedAllows: s.unguardedAllows };
   } else if (session.cli === 'codex') {
@@ -69,8 +79,19 @@ export async function agentResources(session, { readMemory, readSpawn, settingsO
   return { subagents, memory };
 }
 
-export const resourceGuardTotal = (total, instance) => ({
+/**
+ * The list total (`resourceGuard` of GET /api/agents).
+ * @typedef {{ totalRssBytes: number, totalBytes: number, state: string, stale: boolean }} ResourceGuardTotal
+ * `stale` is true when panes run and none has a fresh sample (every last
+ * snapshot failed, or none was taken yet), so the sum cannot be trusted.
+ * @param {{ rssBytes: number, state: string }} total
+ * @param {{ memoryTotalBytes: number }} instance
+ * @param {{ sampledAt: number|null, failed: boolean }[]} panes one reading per running pane
+ * @returns {ResourceGuardTotal}
+ */
+export const resourceGuardTotal = (total, instance, panes = []) => ({
   totalRssBytes: total.rssBytes,
   totalBytes: instance.memoryTotalBytes,
   state: total.state,
+  stale: panes.length > 0 && !panes.some((p) => p.sampledAt != null && !p.failed),
 });

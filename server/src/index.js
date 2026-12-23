@@ -25,7 +25,7 @@ import {
 } from './config.js';
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
 import { agentResources, resourceGuardTotal, createCodexTotalCache } from './agent-resources.js';
-import { createResourceGuardKeeper, checkResourceGuard, normalizeResourceGuard, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
+import { createResourceGuardKeeper, checkResourceGuard, checkResourceGuardShape, normalizeResourceGuard, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
 import { startModelCatalog, launchOptions, refreshModelLists, checkLaunchChoice } from './model-catalog.js';
 import { createSkillsService, skillTargetDirs, retiredSkillTargetDirs } from './skills.js';
@@ -1359,7 +1359,8 @@ async function agentEvidence(session, bulk) {
 }
 
 // The instance settings come from the keeper (loaded at start, refreshed on
-// save): these GET paths do no file read.
+// save and on GET /api/config, which re-reads the file, so a hand edit applies
+// when AM starts or Settings is opened): these GET paths do no file read.
 const codexTotal = createCodexTotalCache({ roster: subagentRoster });
 const resourcePorts = (instance = resourceGuardKeeper.current()) => ({
   readMemory: paneMemoryRead,
@@ -1381,6 +1382,7 @@ api.get('/api/agents', async (req, res) => {
   const ports = resourcePorts(instanceGuard);
   const agents = [];
   const sessions = store.list();
+  codexTotal.prune(new Set(sessions.map((s) => s.id)));
   // Bound observation fan-out; one unavailable daemon must not serialize every timeout.
   for (let offset = 0; offset < sessions.length; offset += 4) {
     const batch = await Promise.all(sessions.slice(offset,offset+4).map(async s => {
@@ -1397,7 +1399,7 @@ api.get('/api/agents', async (req, res) => {
   }
   res.json({
     agents: filterAgentRows(agents, options),
-    resourceGuard: resourceGuardTotal(paneMemoryTotal(), instanceGuard),
+    resourceGuard: resourceGuardTotal(paneMemoryTotal(), instanceGuard, sessions.map((s) => paneMemoryRead(s.id)).filter(Boolean)),
     activityErrors: agents.filter(row=>row.activityError).map(row=>({id:row.id,code:row.activityError})),
     // Which CLIs a spawn can ask for. `ready` = a credential was found.
     // Remote agents are absent from the spawn list on purpose: creating one
@@ -2352,7 +2354,7 @@ function loadSecretNotes() {
 const AM_CONFIG_FILE = AM_CONFIG_PATH;
 const spaceNamespace = () => (process.env.SPACE_ID || '').split('/')[0] || '';
 const defaultArtifactsSpace = () => (spaceNamespace() ? `${spaceNamespace()}/agent-artifacts` : '');
-const resourceGuardKeeper = createResourceGuardKeeper();
+const resourceGuardKeeper = createResourceGuardKeeper({ read: () => readSettingsFile(AM_CONFIG_FILE) });
 setResourceGuardSource(() => resourceGuardKeeper.current());
 // The guard settings of a file read: an unreadable or invalid file keeps the
 // last good values (the keeper logs the problem once).
@@ -2367,6 +2369,12 @@ function loadAmConfig() {
 }
 // The keeper holds the stored settings from the first request on.
 guardOfFile(readSettingsFile(AM_CONFIG_FILE));
+// A file unreadable at start leaves the guard measuring only: read it again
+// every 30 s until one read is good.
+if (!resourceGuardKeeper.retry()) {
+  const retryGuardRead = setInterval(() => { if (resourceGuardKeeper.retry()) clearInterval(retryGuardRead); }, 30_000);
+  retryGuardRead.unref();
+}
 function normalizeAmConfig(saved, guard = resourceGuardKeeper.current()) {
   return {
     artifacts: {
@@ -2450,7 +2458,8 @@ api.put('/api/config', async (req, res) => {
   const permissionProblem = checkAgentPermissions(b.agentPermissions);
   if (permissionProblem) return res.status(400).json({ code: 'invalid-input', error: permissionProblem });
   // null is refused like any non-object: omit the key to keep the stored value.
-  const guardProblem = checkResourceGuard(b.resourceGuard);
+  // Only the shape here: the rules between fields run on the merged object in the commit.
+  const guardProblem = checkResourceGuardShape(b.resourceGuard);
   if (guardProblem) return res.status(400).json({ code: 'invalid-input', error: guardProblem });
   const cfg = {
     artifacts: {
