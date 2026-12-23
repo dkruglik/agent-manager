@@ -163,16 +163,17 @@ Set them under **Settings → General → Resource guard**, or as `resourceGuard
 
 `PUT /api/config` answers HTTP 400 for an invalid value, for a `resourceGuard`
 key it does not know and for `null`. A request without the `resourceGuard` key
-keeps the stored value. A partial `resourceGuard` body is completed from the
-stored values and then checked. When the stored values are not valid, it is
-completed from the last good values, or from the defaults with the guard on. With `enabled: false` AM sends no
+keeps the stored value; when the stored value is not valid and Agent Manager
+holds good settings from before, it stores those last good values. A partial
+`resourceGuard` body is completed from the stored values and then checked. When
+the stored values are not valid, it is completed from the last good values, or
+from the defaults with the guard on. With `enabled: false` AM sends no
 signal, stops no pane and denies no spawn. It still measures, counts and
 notifies, and the API fields stay. A pane stop already under way is completed.
 A change saved through Settings or `PUT /api/config` applies to running panes
 at the next sample. A hand edit of `am-config.json` applies when Agent Manager
 next reads the file: at start, when Settings is opened, when another setting
-is saved, or by the retry every 30 seconds while the file is unreadable or its
-stored `resourceGuard` is not valid.
+is saved, or, while the guard only measures, by the retry every 30 seconds.
 
 **Settings problem.** If the settings file cannot be read, or its stored
 `resourceGuard` is not valid, `GET /api/config` and the `PUT /api/config`
@@ -182,8 +183,10 @@ measures: no cut-back, no stop and no spawn limit. On a running instance that
 had good settings, it keeps enforcing them. The Settings group shows the
 problem with "The guard only measures until this is fixed." or, when it
 enforces, "The guard keeps its last good settings until this is fixed." The
-state ends when valid settings are read or saved. Agent Manager retries the
-read every 30 seconds, in both cases. A request that leaves `resourceGuard`
+state ends when valid settings are read or saved. While the guard only
+measures, Agent Manager retries the read every 30 seconds. When it keeps its
+last good settings there is no timed retry: the file is read again when
+Settings is opened or a setting is saved. A request that leaves `resourceGuard`
 out does not store a guard that is switched off.
 
 ### Memory limits
@@ -196,13 +199,15 @@ number is a guard value, not exact accounting.
 - **Hard limit.** Stage 1: AM sends `SIGTERM` to the heaviest process of the
   pane that is not the agent CLI, with its children, and `SIGKILL` after 5
   seconds. If the pane is still over the limit afterwards, stage 2 stops the
-  pane. AM tries the stop twice, then gives up on that pane with one
-  notification per pane launch. If the stops were sent but the pane stayed, a
-  "stopped" notification can come before the "could not stop" one. A pane over
-  its own hard limit is guarded again once it is below that limit. A pane
-  chosen through the total limit is guarded again once it is below its own soft
-  limit, or once the total is no longer over and the pane is below its hard
-  limit. While given up, the pane is not chosen for the total limit.
+  pane. AM tries the stop twice, then gives up on that pane; a stop that is
+  refused outright (a Codex pane on the shared server) ends in a give-up at
+  once. You get at most one "stopped" and one "could not stop" notification
+  per pane launch, and no "stopped" after a "could not stop"; a later failure
+  in the same launch is only logged. A pane given up at its own hard limit is
+  guarded again once it is below that limit and is not the pane chosen for the
+  total limit. A pane given up through the total limit is guarded again once
+  it is below its own soft limit. While given up, the pane is not chosen for
+  the total limit.
 - **Failed samples.** A pane whose memory sample failed 3 times in a row leaves
   the total until it samples again, and is never the target for the total
   limit while its figures are stale.
@@ -289,7 +294,8 @@ a top-level `resourceGuard` with `totalRssBytes`, `totalBytes`, `state` (`ok` or
 `over-total`) and `stale`. `stale` is `true` as soon as any pane's last
 sample failed, or when panes run and none has a sample. The web shows no
 total, so it shows no mark for it. The Settings group shows the editable
-settings. The pane header shows that pane's values. The total across panes is in `GET /api/agents` only.
+settings. The pane header shows that pane's values. The total across panes is
+in `GET /api/agents` only.
 `memory.stale` is always present. It is `true` when the last memory sample of
 the pane failed, so the figures are old; the header then shows "not updated".
 The Codex started total can be up to 60 seconds old.
@@ -321,12 +327,14 @@ The Codex started total can be up to 60 seconds old.
   a process can grow past a limit between two samples.
 - AM protects the agent CLI and its ancestors by process name. A CLI that
   changes its process name may lose that protection.
-- In the measure-only state, a save from the Settings page stores the guard
-  switched off, because the page sends the whole configuration. After fixing
-  the stored values, check "Guard enabled". A request that leaves
-  `resourceGuard` out does not do this.
+- If the stored `resourceGuard` is not valid when Agent Manager starts, any
+  save from the Settings page replaces it with the default values and the guard
+  switched off; the problem note then disappears. Afterwards tick "Guard
+  enabled" and enter your limits again. If the settings file cannot be read,
+  the save is refused. A request that leaves `resourceGuard` out does not do
+  this.
 - On a host that hides `/proc` entries from the server's user, the memory of a
-  hidden process inside a pane (for example one started with `sudo`) is not
+  hidden process and everything it starts (for example `sudo`) is not
   counted, and nothing marks the pane.
 - Vibe subagents and the Codex cap are not covered yet (see the table).
 
