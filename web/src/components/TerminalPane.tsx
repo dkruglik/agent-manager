@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -12,7 +12,6 @@ import { stepsAboveBottom, touchScrollRoute, touchWheelSteps } from '../lib/touc
 import { PROGRAM_COPY_MS, clipboardPreview, clipboardSize } from '../lib/programCopy';
 import { isMacPlatform, terminalKeyAction } from '../lib/terminalKeys';
 import type { Cli, Session } from '../types';
-import PaneResources from './PaneResources';
 import { STATE_LABEL, isRemote } from '../types';
 import StateLogo from './StateLogo';
 import { deliveryMark, deliveryTitle } from '../lib/rowMark';
@@ -35,6 +34,10 @@ import {
   attachmentFileError, filesFromClipboardItems, filesFromTransfer,
   transferMayContainFile,
 } from '../lib/attachments';
+
+// Resource figures in the header: not needed for first paint, so kept out of
+// the entry chunk. If the chunk does not load the header simply has no figures.
+const PaneResources = lazy(() => import('./PaneResources').catch(() => ({ default: () => null })));
 
 export const THEMES: Record<'light' | 'dark', ITheme> = {
   dark: {
@@ -1628,7 +1631,7 @@ export default function TerminalPane({
               {[session.model, session.effort].filter(Boolean).join(' · ')}
             </span>
           )}
-          <PaneResources id={session.id} active={session.running} />
+          {session.running && <Suspense><PaneResources id={session.id} active /></Suspense>}
         </div>
         {editing ? (
           <input
