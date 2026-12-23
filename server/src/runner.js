@@ -31,6 +31,7 @@ import { withCpuHints } from './resources.js';
 import { createPaneMemorySampler } from './pane-memory.js';
 import { readProcessTree, readStartTime } from './proc-tree.js';
 import { createMemoryEnforcer } from './memory-enforcer.js';
+import { createSpawnGuard } from './spawn-guard.js';
 import { sendToAll } from './push.js';
 import { RESOURCE_GUARD_DEFAULTS, effectiveResourceGuard } from './resource-guard-config.js';
 
@@ -243,6 +244,16 @@ const memoryEnforcer = createMemoryEnforcer({
   settings: guardSettings,
   sampler: paneMemory,
 });
+// Subagent slots per session (spawn-guard.js). The sidecar and transcript ports
+// are read-only file reads that arrive with the Claude hook (it-6); until then
+// a start binds the oldest pending slot and the sweep treats a transcript as unreadable.
+export const spawnGuard = createSpawnGuard({
+  settings: guardSettings,
+  clock: Date.now,
+  isOverTotal: () => paneMemory.total().state === 'over-total',
+  readSidecar: async () => null,
+  readLastWrote: async () => null,
+});
 export const paneMemoryRead = (id) => paneMemory.read(id);
 export const paneMemoryTotal = () => paneMemory.total();
 
@@ -255,6 +266,7 @@ function startPaneMemorySampling(session, host) {
       const startedAt = Date.now();
       await paneMemory.sample(current, host);
       await memoryEnforcer.tick(current, host, { startedAt });
+      await spawnGuard.sweep(current);
     } catch (e) { console.warn(`[resource-guard] sample of ${session.id} failed: ${(e && e.message) || e}`); }
     if (hosts.get(session.id) !== host) return;
     host.memTimer = setTimeout(tick, instanceGuard().sampleIntervalSecs * 1000);
@@ -2674,6 +2686,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     if (host.memTimer) { clearTimeout(host.memTimer); host.memTimer = null; }
     paneMemory.clear(session.id);
     memoryEnforcer.clear(session.id);
+    spawnGuard.clear(session.id);
     guardIgnoredLogged.delete(session.id);
     if (host.resizeCapture) {
       clearCaptureTimers(host.resizeCapture);

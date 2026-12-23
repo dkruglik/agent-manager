@@ -133,6 +133,12 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
       if (b.jobs) optional(b.jobs, 'askAboveUsd', number, 0, Number.MAX_SAFE_INTEGER, false);
       if (b.archive) optional(b.archive, 'after', oneOf, ['week', 'month', 'never']);
       if (b.revive) { optional(b.revive, 'enabled', boolean); optional(b.revive, 'days', oneOf, [1, 3, 7]); }
+    } else if (route === '/api/agents/:id/spawn-guard') {
+      oneOf(b.event, 'event', ['acquire', 'start', 'stop', 'settled', 'seen', 'reconcile', 'unguarded']);
+      text(b.runId, 'runId', { max: 200 });
+      if (b.event === 'reconcile') { strings(b.aliveKeys, 'aliveKeys'); b.aliveKeys.forEach((k) => text(k, 'aliveKeys', { max: 200 })); }
+      else text(b.key, 'key', { max: 200 });
+      if (b.parentKey !== undefined && b.parentKey !== null) text(b.parentKey, 'parentKey', { max: 200 });
     } else if (route === '/api/secrets') {
       optional(b, 'notes', object);
       for (const value of Object.values(b.notes || {})) text(value, 'notes entry', { empty: true });

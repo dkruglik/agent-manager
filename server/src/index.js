@@ -46,7 +46,7 @@ import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js'
 import {
   attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
-  promptReady, hasPromptDetector, runIdOf, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
+  promptReady, hasPromptDetector, runIdOf, spawnGuard, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession, setResourceGuardSource,
 } from './runner.js';
@@ -4014,6 +4014,17 @@ api.put('/api/agents/:id/resource-guard', (req, res) => {
   if (problem) return res.status(400).json({ code: 'invalid-input', error: problem });
   store.update(s.id, { resourceGuard: body === null ? undefined : body });
   res.json({ resourceGuard: body, effective: effectiveResourceGuard(instance, body) });
+});
+
+// Slot events from the Claude and Vibe spawn hooks. Only `acquire` is a decision;
+// every other event answers allow and the hook ignores the answer. The hook sends
+// from=$AM_ID, which must be this agent; a stale run id is allowed and not counted.
+api.post('/api/agents/:id/spawn-guard', async (req, res) => {
+  if (req.query.from !== req.params.id) {
+    return res.status(403).json({ code: 'forbidden', error: 'from must be the agent in the path' });
+  }
+  const s = store.get(req.params.id);
+  res.json(await spawnGuard.handle(s || null, s ? runIdOf(s.id) : null, req.body));
 });
 
 // ---------- archiving ----------
