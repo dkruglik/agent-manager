@@ -14,8 +14,10 @@ import { PANE_STATE, TOTAL_STATE, mib, createNotifier } from './pane-memory.js';
 
 export const KILL_GRACE_MS = 5000;
 // Phases of a pane's stage: SIGTERM sent and the kill timer pending; the grace is
-// over and a later sample may stop the pane; a stop was tried (it may have failed).
-export const STAGE = Object.freeze({ GRACE: 'grace', READY: 'ready', STOPPING: 'stopping' });
+// over and a later sample may stop the pane; a stop was tried (it may have failed);
+// the stop tries are used up and the guard leaves the pane alone until it is below
+// the limit that made it a target (st.givenUpFor: 'hard' or 'total').
+export const STAGE = Object.freeze({ GRACE: 'grace', READY: 'ready', STOPPING: 'stopping', GIVEN_UP: 'given-up' });
 const MAX_STOP_RETRIES = 1;
 const reason = (e) => (e && e.message) || String(e);
 const label = (session) => session.name || session.id;
@@ -28,7 +30,7 @@ const processNames = (session) => {
 export function createMemoryEnforcer({ ports, settings, sampler }) {
   const { signalProcess, stopPane, readStartTime, clock, setTimer, clearTimer } = ports;
   const log = ports.log || ((line) => console.warn(line));
-  // id -> { host, session, phase, graceDoneAt, timer, victims, stopTries, retryAt, stopFailNoted, stoppedNoted, sweepArmed, gaveUp }
+  // id -> { host, session, phase, graceDoneAt, timer, victims, stopTries, retryAt, stopFailNoted, stoppedNoted, sweepArmed, givenUpFor }
   const stages = new Map();
   const notified = new Map(); // id -> host that already got the stage 1 notification
   const note = createNotifier(ports.notifyOperator, log);
@@ -54,9 +56,6 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     return sent;
   }
 
-  // A pane whose stop was tried more often than allowed: the guard has given up on it.
-  const exhausted = (st) => st.phase === STAGE.STOPPING && st.stopTries > MAX_STOP_RETRIES;
-
   // The one pane the total limit acts on: the largest agent pane at or above its own soft limit.
   // A failed pane and a pane the guard gave up on are left out.
   function totalTargetId() {
@@ -65,7 +64,7 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     for (const e of sampler.entries()) {
       if (!e.session || e.failed || !processNames(e.session) || e.state === PANE_STATE.OK) continue;
       const st = stages.get(e.id);
-      if (st && exhausted(st)) continue;
+      if (st && st.phase === STAGE.GIVEN_UP) continue;
       if (best === null || e.rssBytes > best.rssBytes) best = e;
     }
     return best && best.id;
@@ -90,7 +89,9 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     }
   }
 
-  // `sent` are the records whose signal went out, children before parents.
+  // `sent` are the records whose signal went out, children before parents. The
+  // notice names the last one; when the pane's heaviest process itself was not
+  // signalled (its start time changed), that is its highest signalled descendant.
   function announceCutBack(session, entry, sent) {
     if (sent.length === 0 || notified.get(session.id) === entry.host) return;
     notified.set(session.id, entry.host);
@@ -105,7 +106,7 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     const root = host.pty.pid;
     const prot = protectedPids(entry.tree, root, processNames(session), host.exactAgentPid);
     const choice = heaviestSubtree(entry.tree, prot, root);
-    const st = { host, session, phase: choice ? STAGE.GRACE : STAGE.READY, graceDoneAt: clock(), timer: null, victims: choice ? choice.members : [], stopTries: 0, retryAt: 0, stopFailNoted: false, stoppedNoted: false, sweepArmed: false, gaveUp: false };
+    const st = { host, session, phase: choice ? STAGE.GRACE : STAGE.READY, graceDoneAt: clock(), timer: null, victims: choice ? choice.members : [], stopTries: 0, retryAt: 0, stopFailNoted: false, stoppedNoted: false, sweepArmed: false, givenUpFor: null };
     stages.set(session.id, st);
     if (!choice) return;
     st.graceDoneAt = null;
@@ -132,24 +133,40 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     setTimer(() => { signalAll(rest, 'SIGKILL').catch((e) => log(`[resource-guard] kill after the stop of ${session.id} failed: ${reason(e)}`)); }, ports.stopEscalateMs());
   }
 
+  // The stop port answers 'sent', 'not-running' or 'kill-failed'; false means no kill was sent.
+  const killSent = (outcome) => outcome !== false && outcome !== 'not-running' && outcome !== 'kill-failed';
+
+  // The stop tries are used up: one log line and one notice (unless a failed stop already sent one).
+  function giveUp(session, entry, st) {
+    st.phase = STAGE.GIVEN_UP;
+    st.givenUpFor = entry.state === PANE_STATE.OVER_HARD ? 'hard' : 'total';
+    log(`[resource-guard] giving up on stopping ${session.id}; it is guarded again once it is below its ${st.givenUpFor === 'hard' ? 'hard limit' : 'soft limit or the total is no longer over'}`);
+    if (st.stopFailNoted) return;
+    st.stopFailNoted = true;
+    note({ title: `Memory guard could not stop ${label(session)}`, body: `${label(session)} (${session.id}) is at ${mib(entry.rssBytes)} and is still over its limit; stopping the pane did not end it. The guard leaves it alone until it is below its limit.` });
+  }
+
   async function stageTwo(session, host, entry, st) {
     const rest = entry.tree.filter((p) => p.pid !== host.pty.pid);
     st.phase = STAGE.STOPPING;
     st.stopTries += 1;
     st.retryAt = clock() + ports.stopEscalateMs() + KILL_GRACE_MS;
     try {
-      const sent = await stopPane(session.id); // false: the port sent no kill
-      if (sent === false) log(`[resource-guard] stopping ${session.id} sent no kill`);
+      const outcome = await stopPane(session.id);
+      if (outcome === 'kill-failed') stopFailed(session, entry, st, new Error('the kill failed'));
+      else if (!killSent(outcome)) log(`[resource-guard] stopping ${session.id} sent no kill`);
       else stopSent(session, entry, st, rest);
     } catch (e) {
       stopFailed(session, entry, st, e);
     } finally {
-      if (exhausted(st) && !st.gaveUp) {
-        st.gaveUp = true;
-        log(`[resource-guard] giving up on stopping ${session.id}; it is guarded again once it is below its limit`);
-      }
+      if (st.stopTries > MAX_STOP_RETRIES && stages.get(session.id) === st) giveUp(session, entry, st);
     }
   }
+
+  // A given-up pane is guarded again below the limit that made it a target.
+  const recovered = (st, entry) => (st.givenUpFor === 'hard'
+    ? entry.state !== PANE_STATE.OVER_HARD
+    : entry.state === PANE_STATE.OK || sampler.total().state !== TOTAL_STATE.OVER);
 
   // A stop that returned while the pane is still sampled is tried once more
   // after the escalation time plus the grace; a failed stop is retried the same way.
@@ -161,7 +178,7 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     let st = stages.get(session.id);
     if (st && st.host !== host) { clearStage(session.id); st = undefined; }
     if (!settings(session).enabled) {
-      if (st && (st.phase !== STAGE.STOPPING || exhausted(st))) clearStage(session.id);
+      if (st && st.phase !== STAGE.STOPPING) clearStage(session.id);
       return;
     }
     if (entry.failed) return;
@@ -171,9 +188,9 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     }
     if (st.phase === STAGE.GRACE) return;
     if (st.phase === STAGE.READY && startedAt < st.graceDoneAt) return; // sampled before the SIGKILL landed
-    if (exhausted(st)) { if (!isTarget(entry)) clearStage(session.id); return; }
-    if (st.phase === STAGE.STOPPING && !(mayRetryStop(st, startedAt) && isTarget(entry))) return;
-    if (st.phase === STAGE.READY && !isTarget(entry)) { clearStage(session.id); return; }
+    if (st.phase === STAGE.GIVEN_UP) { if (recovered(st, entry)) clearStage(session.id); return; }
+    if (!isTarget(entry)) { clearStage(session.id); return; } // READY or STOPPING: the next excursion starts at stage 1
+    if (st.phase === STAGE.STOPPING && !mayRetryStop(st, startedAt)) return;
     await stageTwo(session, host, entry, st);
   }
 

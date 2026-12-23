@@ -156,7 +156,7 @@ test('a sample read before the SIGKILL landed does not stop the pane', async () 
   assert.deepEqual(r.stops, ['a']);
 });
 
-test('a stop that throws twice: the pane leaves the stopping phase once it is below the limit, and a regrowth is guarded again', async () => {
+test('a stop that throws twice: the pane is given up, leaves that phase once it is below the limit, and a regrowth is guarded again', async () => {
   const r = rig();
   r.stopThrows = new Error('codex-shared-stop-unsupported');
   await r.run();
@@ -201,7 +201,7 @@ test('a pane whose stop tries are used up is not the total target: another pane 
   assert.ok(r.signals.slice(before).some(([pid]) => pid > OFF), 'the other pane becomes the total target');
 });
 
-test('one "stopped" notice and one SIGKILL sweep timer per stage, also across the retry; none when no kill was sent', async () => {
+test('one "stopped" notice and one SIGKILL sweep timer per stage, also across the retry', async () => {
   const r = rig();
   const sweeps = [];
   r.enforcer = createMemoryEnforcer({
@@ -236,7 +236,7 @@ test('a stop that sent no kill sends no "stopped" notice and arms no sweep', asy
   assert.equal(sweeps.length, 0);
 });
 
-test('the cut back notice counts the children whose signal was sent: 1 of 2 sent names one child', async () => {
+test('the cut back notice counts the children whose signal was sent: 1 of 2 sent names no children', async () => {
   const starts = new Map();
   const r = rig({ readStartTime: async (pid) => starts.get(pid) ?? resumed().find((x) => x.pid === pid)?.startTime ?? null });
   starts.set(316444, 999_999); // one of the two victims is another process now

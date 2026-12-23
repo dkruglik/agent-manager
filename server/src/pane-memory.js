@@ -142,6 +142,8 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
   let running = false;
   let launchedDuringRound = false;
   const sweeping = new Map(); // session id -> promise of its running sweep
+  const slowSweeps = new Set(); // panes whose tick was skipped for a sweep that outlasts an interval (logged once)
+  let failedRounds = 0; // rounds in a row that could not read the process list
 
   const arm = (ms) => {
     dueAt = clock() + ms;
@@ -157,6 +159,24 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
     sweeping.set(session.id, done);
   }
 
+  // Waits for the pane's previous sweep for at most one interval; false: it is still running,
+  // the pane's tick is skipped this round (logged once per pane until the sweep ends).
+  async function sweepFinished(id) {
+    const running = sweeping.get(id);
+    if (!running) { slowSweeps.delete(id); return true; }
+    let handle;
+    const late = new Promise((res) => { handle = setTimer(() => res(false), Math.max(1, intervalOrDefault())); });
+    const done = await Promise.race([running.then(() => true), late]);
+    if (handle) clearTimer(handle);
+    if (done) { slowSweeps.delete(id); return true; }
+    if (!slowSweeps.has(id)) { slowSweeps.add(id); log(`[resource-guard] the sweep of ${id} runs longer than one interval; its limits are not enforced until it ends`); }
+    return false;
+  }
+
+  function intervalOrDefault() {
+    try { return intervalMs(); } catch { return 5000; }
+  }
+
   async function samplePane(target, snapshot, snapshotError) {
     const { session, host } = target;
     try {
@@ -165,16 +185,25 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
       const readTree = snapshotError ? async () => { throw snapshotError; } : (pid) => ports.sliceTree(snapshot, pid);
       await sampler.sample(session, host, readTree);
       if (!isCurrent(target)) return;
-      await sweeping.get(session.id);
+      if (!(await sweepFinished(session.id))) return;
       await afterSample(session, host, { startedAt });
       startSweep(target);
     } catch (e) { log(`[resource-guard] sample of ${session && session.id} failed: ${reason(e)}`); }
   }
 
+  // Logged on the first failed round, on the third (the limits are no longer enforced) and on recovery.
   async function readRound(list) {
-    try { return { snapshot: await readSnapshot(), snapshotError: null }; } catch (e) {
-      log(`[resource-guard] cannot read the process list, ${list.length} pane(s) not sampled: ${reason(e)}`);
-      return { snapshot: null, snapshotError: Object.assign(new Error(reason(e)), { loggedForRound: true }) };
+    try {
+      const snapshot = await readSnapshot();
+      if (failedRounds > 0) log('[resource-guard] the process list can be read again');
+      failedRounds = 0;
+      return { snapshot, snapshotError: null };
+    } catch (e) {
+      failedRounds += 1;
+      const why = `${e && e.code ? `${e.code}: ` : ''}${reason(e)}`;
+      if (failedRounds === 1) log(`[resource-guard] cannot read the process list, ${list.length} pane(s) not sampled: ${why}`);
+      if (failedRounds === FAILED_SAMPLES_LEFT_OUT) log(`[resource-guard] cannot read the process list for ${failedRounds} rounds in a row: panes are left out of the total, the limits are not enforced (${why})`);
+      return { snapshot: null, snapshotError: Object.assign(new Error(reason(e)), { loggedForRound: true, code: e && e.code }) };
     }
   }
 

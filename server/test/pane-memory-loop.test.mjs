@@ -109,7 +109,7 @@ test('a sweep that throws is logged and the loop goes on', async () => {
   assert.equal(r.live().length, 1);
 });
 
-test('rounds never overlap: a timer firing while a round runs does not start a second one', async () => {
+test('a launch during a round arms no second timer while it runs; the follow-up round is armed at once when it ends', async () => {
   const r = rig({ panes: ['a'] });
   let release;
   r.onAfter = () => new Promise((res) => { release = res; });
@@ -124,4 +124,47 @@ test('rounds never overlap: a timer firing while a round runs does not start a s
   assert.equal(r.live().length, 1);
   assert.equal(stray.ms, 0);
   assert.equal(r.live()[0].ms, 0, 'the launch is sampled right after the round');
+});
+
+test('a sweep that outlasts an interval skips that pane\'s tick, other panes go on, and the skip is logged once', async () => {
+  const r = rig({ panes: ['a', 'b'] });
+  r.sweepGate = new Promise(() => {}); // never ends
+  r.loop.start();
+  await r.fire(); // first round: sweeps start
+  r.after.length = 0;
+  const before = r.timers.length;
+  let settled = false;
+  const round = r.fire().then(() => { settled = true; });
+  for (let i = 0; i < 20 && !settled; i++) { // the wait timers run out one pane after the other
+    await new Promise((res) => setImmediate(res));
+    if (!settled) r.timers.slice(before).filter((t) => t.live && t.ms === 30_000 && !t.rearm).forEach((t) => { t.live = false; t.fn(); });
+  }
+  await round;
+  assert.deepEqual(r.after, [], 'both panes wait on their sweep and are skipped');
+  assert.equal(r.logs.filter((l) => /sweep of a runs longer/.test(l)).length, 1);
+});
+
+test('the process list failing: logged on the first round, on the third, and once on recovery, with the error code', async () => {
+  const r = rig({ panes: ['a'] });
+  r.snapshotFails = true;
+  r.loop.start();
+  for (let i = 0; i < 5; i++) await r.fire();
+  const failing = r.logs.filter((l) => /process list/.test(l));
+  assert.equal(failing.length, 2);
+  assert.match(failing[1], /limits are not enforced/);
+  r.snapshotFails = false;
+  await r.fire();
+  await r.fire();
+  assert.equal(r.logs.filter((l) => /can be read again/.test(l)).length, 1);
+});
+
+test('a pane that exits during its own sample is not enforced and leaves no sweep', async () => {
+  const r = rig({ panes: ['a'] });
+  r.onSlice = true;
+  const hosts = r.hosts;
+  r.sampler.sample = ((orig) => async (...a) => { await orig(...a); hosts.delete('a'); })(r.sampler.sample);
+  r.loop.start();
+  await r.fire();
+  assert.deepEqual(r.after, []);
+  assert.deepEqual(r.sweeps, []);
 });

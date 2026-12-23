@@ -95,3 +95,27 @@ test('the snapshot reads in chunks of at most 128 at a time', async () => {
     assert.ok(peak <= 128, `peak ${peak}`);
   } finally { fs.promises.readFile = orig; }
 });
+
+test('a denied entry whose pid is the parent of a younger process makes that slice throw EACCES; an unrelated slice and an EPERM entry are fine', async () => {
+  const dir = fakeProc({
+    10: { stat: statLine(10, 'root', 1, 5), status: status(100) }, 20: { stat: 'dir' }, 21: { stat: statLine(21, 'kid', 20, 9), status: status(50) },
+    30: { stat: statLine(30, 'other', 1, 50), status: status(70) }, 40: { stat: 'dir' },
+  });
+  const orig = fs.promises.readFile;
+  const code = { [path.join(dir, '20', 'stat')]: 'EACCES', [path.join(dir, '40', 'stat')]: 'EPERM' };
+  fs.promises.readFile = async (f, ...a) => { if (code[f]) throw Object.assign(new Error(code[f]), { code: code[f] }); return orig.call(fs.promises, f, ...a); };
+  try {
+    const seen = [];
+    const snap = await readProcessSnapshot(dir, { onSkipped: (n) => seen.push(n) });
+    assert.deepEqual(seen, [2]);
+    await assert.rejects(sliceTree(snap, 10, dir), { code: 'EACCES' });
+    assert.deepEqual((await sliceTree(snap, 30, dir)).map((p) => p.pid), [30]); // 21 started before it
+  } finally { fs.promises.readFile = orig; }
+});
+
+test('a snapshot read that fails for another reason (EIO) fails the whole snapshot', async () => {
+  const dir = fakeProc({ 10: { stat: statLine(10, 'root', 1, 5), status: status(100) } });
+  const orig = fs.promises.readFile;
+  fs.promises.readFile = async (f, ...a) => { if (f === path.join(dir, '10', 'stat')) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return orig.call(fs.promises, f, ...a); };
+  try { await assert.rejects(readProcessSnapshot(dir), { code: 'EIO' }); } finally { fs.promises.readFile = orig; }
+});

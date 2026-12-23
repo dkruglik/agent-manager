@@ -265,9 +265,10 @@ export const paneMemoryTotal = () => paneMemory.total();
 
 let skippedProcEntries = 0;
 function logSkippedProcEntries(count) {
-  if (count === skippedProcEntries) return;
+  const was = skippedProcEntries;
   skippedProcEntries = count;
-  if (count > 0) console.warn(`[resource-guard] ${count} /proc entries are not readable and are skipped`);
+  if (was === 0 && count > 0) console.warn(`[resource-guard] ${count} /proc entries are not readable and are skipped`);
+  else if (was > 0 && count === 0) console.warn('[resource-guard] every /proc entry is readable again');
 }
 
 const memoryLoop = createSamplingLoop({
@@ -3959,23 +3960,27 @@ export async function restart(session, timeoutMs = 15_000) {
 
 /**
  * Stop a session entirely (kills the process; viewers get an exit close code).
- * Returns false when no kill was sent (no running pane, or the kill threw), else true.
+ * Returns 'sent', 'not-running' (no running pane) or 'kill-failed' (the kill threw; logged).
+ * Its other callers (index.js, the restart helper above) ignore the return value.
  */
 export function stop(id) {
   const stopTarget = list().find((s) => s.id === id);
   if (stopTarget?.cli === 'codex' && bindingIfKnown(stopTarget)) throw new ApiError(409, 'codex-shared-stop-unsupported',
     'This task runs on the shared server. Close the terminal view or use Codex to interrupt the current turn.');
   const host = hosts.get(id);
-  if (!host) return false;
+  if (!host) return 'not-running';
   // Last chance to read which chat cursor-agent holds open: a /clear since the
   // last watcher beat would otherwise make the next launch --resume the old one.
   if (stopTarget?.cli === 'cursor') refreshCursorPin(id);
   if (stopTarget?.cli === 'vibe') refreshVibePin(id);
   stopping.add(id);
-  let killed = true;
-  try { host.pty.kill(); } catch { killed = false; }
+  let outcome = 'sent';
+  try { host.pty.kill(); } catch (e) {
+    outcome = 'kill-failed';
+    console.warn(`[resource-guard] killing the pane ${id} failed: ${e && e.message ? e.message : e}`);
+  }
   escalateStop(id, host);
-  return killed;
+  return outcome;
 }
 
 // One SIGHUP is not always enough: a shell still starting up, or one that
