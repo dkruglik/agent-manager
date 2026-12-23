@@ -9,28 +9,59 @@ import { isAgentCli } from './config.js';
 // length for Codex, null otherwise. `limit` and `unguardedAllows` exist where
 // AM counts live subagents (alive is a number). `memory` is null with no local
 // PTY host or before the first sample.
-// Vibe joins this set with its hook (plan it-7); until then a Vibe pane must
-// not read as "0 of 3", which would look guarded.
-const COUNTED = new Set(['claude']);
+// Only Claude has a spawn hook; a Vibe pane must not read as "0 of 3", which
+// would look guarded.
+//
+// Three shapes share the name `resourceGuard` elsewhere: the instance settings
+// (am-config.json), a session's override (3 keys of them), and the list total
+// built by resourceGuardTotal below.
+const CODEX_TOTAL_TTL_MS = 60_000;
 
-export async function agentResources(session, { readMemory, readSpawn, settingsOf, roster }) {
+/**
+ * The Codex subagent total per session, read from the roster at most once per
+ * `ttlMs`. A session with no running host is not read: its last value (or
+ * null) is returned. A roster error gives null and is logged once per session.
+ */
+export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TOTAL_TTL_MS, log = console.warn }) {
+  const entries = new Map(); // session id -> { at, total, errorLogged }
+  return async (session, running) => {
+    const e = entries.get(session.id) || { at: -Infinity, total: null, errorLogged: false };
+    entries.set(session.id, e);
+    if (!running || now() - e.at < ttlMs) return e.total;
+    e.at = now();
+    try {
+      const r = await roster(session);
+      e.total = r && Array.isArray(r.agents) ? r.agents.length : null;
+      e.errorLogged = false;
+    } catch (err) {
+      e.total = null;
+      if (!e.errorLogged) log(`[resource-guard] subagent roster of ${session.id} could not be read: ${(err && err.message) || err}`);
+      e.errorLogged = true;
+    }
+    return e.total;
+  };
+}
+
+export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal }) {
   const cfg = settingsOf(session);
   let subagents = { alive: null, total: null, limit: null, unguardedAllows: null };
-  if (COUNTED.has(session.cli)) {
+  const m = isAgentCli(session.cli) || session.cli === 'shell' ? readMemory(session.id) : null;
+  if (session.cli === 'claude') {
     const s = readSpawn(session);
     subagents = { alive: s.alive, total: s.total, limit: s.limit, unguardedAllows: s.unguardedAllows };
   } else if (session.cli === 'codex') {
-    const r = await roster(session).catch(() => null);
-    if (r && Array.isArray(r.agents)) subagents.total = r.agents.length;
+    subagents.total = await codexTotal(session, m != null);
   }
-  const m = isAgentCli(session.cli) || session.cli === 'shell' ? readMemory(session.id) : null;
   const memory = !m || m.sampledAt == null ? null : {
     rssBytes: m.rssBytes,
     peakBytes: m.peakBytes,
     softBytes: cfg.memorySoftBytes,
     hardBytes: cfg.memoryHardBytes,
-    state: m.state,
+    // From the limits of this request, so a changed limit shows at once.
+    state: m.rssBytes >= cfg.memoryHardBytes ? 'over-hard' : m.rssBytes >= cfg.memorySoftBytes ? 'over-soft' : 'ok',
     sampledAt: new Date(m.sampledAt).toISOString(),
+    // The last sample failed, so these figures are old.
+    stale: m.failed === true,
   };
   return { subagents, memory };
 }

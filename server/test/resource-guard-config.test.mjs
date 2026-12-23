@@ -2,9 +2,6 @@
 // Run with: node test/resource-guard-config.test.mjs  (from server/)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import {
   RESOURCE_GUARD_DEFAULTS, normalizeResourceGuard, checkResourceGuard,
   createResourceGuardKeeper, checkOverride, effectiveResourceGuard,
@@ -33,20 +30,26 @@ test('a total limit below the hard limit is refused', () => {
   assert.match(checkResourceGuard({ enabled: 'yes' }), /enabled/);
 });
 
-test('an unreadable settings file keeps the last good values', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-cfg-'));
-  const file = path.join(dir, 'am-config.json');
+test('an unreadable or invalid stored value keeps the last good one and logs once per problem', () => {
   const logs = [];
   const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
-  assert.deepEqual(keeper.load(file), RESOURCE_GUARD_DEFAULTS); // missing file
-  fs.writeFileSync(file, JSON.stringify({ resourceGuard: { maxLiveSubagents: 5 } }));
-  assert.equal(keeper.load(file).maxLiveSubagents, 5);
-  fs.writeFileSync(file, '{ not json');
-  assert.equal(keeper.load(file).maxLiveSubagents, 5);
-  fs.writeFileSync(file, JSON.stringify({ resourceGuard: { maxLiveSubagents: 99 } }));
-  assert.equal(keeper.load(file).maxLiveSubagents, 5);
-  assert.ok(logs.length >= 2);
-  fs.rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(keeper.unreadable('file broken'), RESOURCE_GUARD_DEFAULTS);
+  assert.match(logs[0], /using the defaults/);
+  assert.equal(keeper.normalize({ maxLiveSubagents: 5 }).maxLiveSubagents, 5);
+  keeper.unreadable('file broken');
+  keeper.unreadable('file broken');
+  assert.equal(keeper.current().maxLiveSubagents, 5);
+  assert.equal(logs.length, 2, 'one line per change of the problem text');
+  assert.match(logs[1], /keeping the last good/);
+  assert.equal(keeper.normalize({ maxLiveSubagents: 99 }).maxLiveSubagents, 5);
+  assert.equal(logs.length, 3);
+  assert.equal(keeper.normalize(undefined).maxLiveSubagents, 3); // a missing key is a deliberate default
+});
+
+test('a request with an unknown key or a non-object is refused', () => {
+  assert.match(checkResourceGuard({ maxLiveSubagent: 1 }), /maxLiveSubagent/);
+  assert.match(checkResourceGuard(null), /object/);
+  assert.equal(checkResourceGuard({ maxLiveSubagents: 2 }), null);
 });
 
 test('a per-agent override replaces only the keys it names', () => {

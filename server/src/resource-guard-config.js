@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-
 // Resource guard settings: `resourceGuard` in am-config.json, and the optional
 // per-agent override on the session record. Pure functions plus a keeper that
 // remembers the last good value, as loadAgentPermissions does (config.js).
@@ -37,41 +35,51 @@ const complete = (raw) => {
   return out;
 };
 
-/** Strict check of a request value (missing keys take the defaults). */
+/** Strict check of a request value: an object of known keys; missing keys take the defaults. */
 export function checkResourceGuard(raw) {
   if (raw === undefined) return null;
   if (!isObject(raw)) return 'resourceGuard must be an object';
+  const unknown = Object.keys(raw).find((k) => !(k in RESOURCE_GUARD_DEFAULTS));
+  if (unknown) return `${unknown} is not a resourceGuard setting`;
   return checkComplete(complete(raw));
 }
 
-/** Complete settings from stored data; an invalid value gives `fallback`. */
-export function normalizeResourceGuard(raw, fallback = RESOURCE_GUARD_DEFAULTS) {
-  if (raw === undefined || raw === null) return { ...RESOURCE_GUARD_DEFAULTS };
-  if (checkResourceGuard(raw)) return { ...fallback };
+// Stored data is read leniently: unknown keys are ignored, so a hand edit with a
+// typo does not throw the other settings away.
+const storedProblem = (raw) => (isObject(raw) ? checkComplete(complete(raw)) : 'resourceGuard must be an object');
+
+/** Complete settings from stored data; missing or invalid gives the defaults. */
+export function normalizeResourceGuard(raw) {
+  if (raw === undefined || raw === null || storedProblem(raw)) return { ...RESOURCE_GUARD_DEFAULTS };
   return complete(raw);
 }
 
-/** Remembers the last good settings so a damaged file never resets the guard. */
+/**
+ * Remembers the last good settings so a damaged file never resets the guard.
+ * Each problem is logged once, until the problem text changes.
+ */
 export function createResourceGuardKeeper({ log = console.error } = {}) {
   let lastGood = { ...RESOURCE_GUARD_DEFAULTS };
-  const normalize = (raw) => {
-    const problem = checkResourceGuard(raw === null ? undefined : raw);
-    if (problem) { log(`[resource-guard] stored settings invalid, keeping the last good ones: ${problem}`); return { ...lastGood }; }
-    lastGood = normalizeResourceGuard(raw);
+  let everGood = false;
+  let lastProblem = null;
+  const fail = (problem) => {
+    if (problem !== lastProblem) {
+      lastProblem = problem;
+      log(`[resource-guard] ${problem}; ${everGood ? 'keeping the last good settings' : 'using the defaults'}`);
+    }
     return { ...lastGood };
   };
-  const load = (file) => {
-    let data;
-    try {
-      data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch (e) {
-      if (e && e.code === 'ENOENT') return normalize(undefined);
-      log(`[resource-guard] settings unreadable, keeping the last good ones: ${(e && e.message) || e}`);
-      return { ...lastGood };
-    }
-    return normalize(isObject(data) ? data.resourceGuard : undefined);
+  // raw is the stored `resourceGuard` value; undefined or null means "not set".
+  const normalize = (raw) => {
+    const problem = raw === undefined || raw === null ? null : storedProblem(raw);
+    if (problem) return fail(`stored settings invalid: ${problem}`);
+    lastGood = normalizeResourceGuard(raw);
+    everGood = true;
+    lastProblem = null;
+    return { ...lastGood };
   };
-  return { normalize, load, current: () => ({ ...lastGood }) };
+  const unreadable = (reason) => fail(`settings file unreadable: ${reason}`);
+  return { normalize, unreadable, current: () => ({ ...lastGood }) };
 }
 
 /** First broken rule of an override body against the instance values, or null. */
@@ -85,15 +93,17 @@ export function checkOverride(override, instance) {
 /**
  * The values one session runs with. An override whose memory keys no longer
  * fit the instance values (the instance changed) loses those keys; its
- * subagent count is kept. `onIgnored()` is called when that happens.
+ * subagent count is kept. `onIgnored(what)` is called when that happens, with
+ * 'memory' (the memory keys were dropped) or 'all' (the whole override).
  */
 export function effectiveResourceGuard(instance, override, { onIgnored } = {}) {
   if (!isObject(override)) return { ...instance };
   const merged = { ...instance };
   for (const key of OVERRIDE_KEYS) if (override[key] !== undefined) merged[key] = override[key];
   if (!checkComplete(merged)) return merged;
-  onIgnored?.();
   const kept = { ...instance };
   if (override.maxLiveSubagents !== undefined) kept.maxLiveSubagents = override.maxLiveSubagents;
-  return checkComplete(kept) ? { ...instance } : kept;
+  const dropAll = !!checkComplete(kept);
+  onIgnored?.(dropAll ? 'all' : 'memory');
+  return dropAll ? { ...instance } : kept;
 }

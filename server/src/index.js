@@ -24,8 +24,8 @@ import {
   ensureDirs, cliCatalog, cliById, slugify, workspacePath, cleanRelPath, refreshVersions, PASSIVE_CLIS, isAgentCli, isRemote, launchChoice, chatCredentialValues,
 } from './config.js';
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
-import { agentResources, resourceGuardTotal } from './agent-resources.js';
-import { createResourceGuardKeeper, checkResourceGuard, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
+import { agentResources, resourceGuardTotal, createCodexTotalCache } from './agent-resources.js';
+import { createResourceGuardKeeper, checkResourceGuard, normalizeResourceGuard, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
 import { startModelCatalog, launchOptions, refreshModelLists, checkLaunchChoice } from './model-catalog.js';
 import { createSkillsService, skillTargetDirs, retiredSkillTargetDirs } from './skills.js';
@@ -1358,11 +1358,14 @@ async function agentEvidence(session, bulk) {
   return {digest,trace:await traceLocation(session),error:digest?.activityError || null};
 }
 
-const resourcePorts = (instance = loadAmConfig().resourceGuard) => ({
+// The instance settings come from the keeper (loaded at start, refreshed on
+// save): these GET paths do no file read.
+const codexTotal = createCodexTotalCache({ roster: subagentRoster });
+const resourcePorts = (instance = resourceGuardKeeper.current()) => ({
   readMemory: paneMemoryRead,
   readSpawn: (s) => spawnGuard.read(s),
   settingsOf: (s) => effectiveResourceGuard(instance, s.resourceGuard),
-  roster: subagentRoster,
+  codexTotal,
 });
 
 api.get('/api/agents', async (req, res) => {
@@ -1373,7 +1376,7 @@ api.get('/api/agents', async (req, res) => {
   const digests = await traceDigests({fresh:true});
   const selfId = String(req.query.from || req.query.self || '').trim() || null;
   const mates = folderMates();
-  const instanceGuard = loadAmConfig().resourceGuard;
+  const instanceGuard = resourceGuardKeeper.current();
   const ports = resourcePorts(instanceGuard);
   const agents = [];
   const sessions = store.list();
@@ -2267,6 +2270,8 @@ const revisionOf = (raw) => crypto.createHash('sha1').update(raw).digest('hex').
 // A settings write is read-check-write, and it has to be all three or nothing.
 // It runs synchronously from the read to the rename inside one request handler,
 // so no other request can land between the precondition and the commit.
+// `finalize(storedValue)` completes the value from what is stored, inside the
+// revision check; it may return `{ refused }` to refuse the write.
 function commitSettings(file, value, base, finalize) {
   const stored = readSettingsFile(file);
   if (stored.unreadable) {
@@ -2290,7 +2295,10 @@ function commitSettings(file, value, base, finalize) {
       },
     };
   }
-  if (finalize) value = finalize(stored.value);
+  if (finalize) {
+    value = finalize(stored.value);
+    if (value.refused) return value;
+  }
   const raw = `${JSON.stringify(value, null, 2)}\n`;
   writeJsonAtomic(file, raw);
   return { rev: revisionOf(raw) };
@@ -2345,13 +2353,20 @@ const spaceNamespace = () => (process.env.SPACE_ID || '').split('/')[0] || '';
 const defaultArtifactsSpace = () => (spaceNamespace() ? `${spaceNamespace()}/agent-artifacts` : '');
 const resourceGuardKeeper = createResourceGuardKeeper();
 setResourceGuardSource(() => resourceGuardKeeper.current());
+// The guard settings of a file read: an unreadable or invalid file keeps the
+// last good values (the keeper logs the problem once).
+const guardOfFile = (stored) => (stored.unreadable
+  ? resourceGuardKeeper.unreadable(stored.unreadable)
+  : resourceGuardKeeper.normalize(stored.value?.resourceGuard));
+// A stored value read without touching the keeper; an invalid one gives its last good values.
+const guardOfStored = (stored) => (checkResourceGuard(stored?.resourceGuard) ? resourceGuardKeeper.current() : normalizeResourceGuard(stored?.resourceGuard));
 function loadAmConfig() {
   const stored = readSettingsFile(AM_CONFIG_FILE);
-  if (!stored.unreadable) return normalizeAmConfig(stored.value || {});
-  // An unreadable file must not reset the guard to its defaults.
-  return { ...normalizeAmConfig({}), resourceGuard: resourceGuardKeeper.current() };
+  return normalizeAmConfig(stored.unreadable ? {} : (stored.value || {}), guardOfFile(stored));
 }
-function normalizeAmConfig(saved) {
+// The keeper holds the stored settings from the first request on.
+guardOfFile(readSettingsFile(AM_CONFIG_FILE));
+function normalizeAmConfig(saved, guard = resourceGuardKeeper.current()) {
   return {
     artifacts: {
       enabled: saved.artifacts?.enabled !== false,
@@ -2380,9 +2395,9 @@ function normalizeAmConfig(saved) {
     // Rules for every agent of a CLI, per CLI (agent-permissions.js). Claude
     // reads them on each launch; Cursor has them written to its own file.
     agentPermissions: normalizeAgentPermissions(saved.agentPermissions),
-    // Subagent and memory limits (resource-guard-config.js). An invalid stored
-    // value keeps the last good one and logs.
-    resourceGuard: resourceGuardKeeper.normalize(saved.resourceGuard),
+    // Subagent and memory limits (resource-guard-config.js), already resolved by
+    // the caller (guardOfFile), so a damaged file never reaches the keeper here.
+    resourceGuard: guard,
   };
 }
 // Cursor reads its permissions from its own file, so they are written there on
@@ -2415,7 +2430,7 @@ try {
 api.get('/api/config', (_req, res) => {
   const stored = readSettingsFile(AM_CONFIG_FILE);
   res.json({
-    ...normalizeAmConfig(stored.unreadable ? {} : (stored.value || {})),
+    ...normalizeAmConfig(stored.unreadable ? {} : (stored.value || {}), guardOfFile(stored)),
     defaultArtifactsSpace: defaultArtifactsSpace(),
     cursorPermissions: cursorPermissionsStatus,
     rev: stored.rev || null,
@@ -2433,7 +2448,8 @@ api.put('/api/config', async (req, res) => {
   }
   const permissionProblem = checkAgentPermissions(b.agentPermissions);
   if (permissionProblem) return res.status(400).json({ code: 'invalid-input', error: permissionProblem });
-  const guardProblem = checkResourceGuard(b.resourceGuard === null ? {} : b.resourceGuard);
+  // null is refused like any non-object: omit the key to keep the stored value.
+  const guardProblem = checkResourceGuard(b.resourceGuard);
   if (guardProblem) return res.status(400).json({ code: 'invalid-input', error: guardProblem });
   const cfg = {
     artifacts: {
@@ -2457,12 +2473,17 @@ api.put('/api/config', async (req, res) => {
   // result — and is refused if the ground moved under it.
   let commit;
   try {
-    // An omitted resourceGuard keeps the stored one: a client that does not know
-    // the key must not reset the guard. Read inside the revision-guarded commit.
+    // A partial resourceGuard is completed from the STORED one, and an omitted
+    // one keeps it: a client must not reset what it did not send. The stored
+    // value is read inside the revision-guarded commit, then the whole is checked.
     commit = commitSettings(AM_CONFIG_FILE, cfg, baseOf(req), (stored) => {
-      cfg.resourceGuard = b.resourceGuard === undefined ? resourceGuardKeeper.normalize(stored?.resourceGuard) : resourceGuardKeeper.normalize(b.resourceGuard);
+      const merged = { ...guardOfStored(stored), ...b.resourceGuard };
+      const problem = checkResourceGuard(merged);
+      if (problem) return { refused: { status: 400, body: { code: 'invalid-input', error: problem } } };
+      cfg.resourceGuard = normalizeResourceGuard(merged);
       return cfg;
     });
+    if (!commit.refused) resourceGuardKeeper.normalize(cfg.resourceGuard);
   } catch (e) {
     // Saying ok here is how a setting silently goes back to what it was on the
     // next load. The client keeps the change and offers Retry instead.
@@ -2472,7 +2493,7 @@ api.put('/api/config', async (req, res) => {
     const body = commit.refused.body;
     // A refusal answers with what is actually stored, so the client can show the
     // difference instead of guessing.
-    if (body.value) body.value = { ...normalizeAmConfig(body.value), defaultArtifactsSpace: defaultArtifactsSpace() };
+    if (body.value) body.value = { ...normalizeAmConfig(body.value, guardOfStored(body.value)), defaultArtifactsSpace: defaultArtifactsSpace() };
     return res.status(commit.refused.status).json(body);
   }
   // The regeneration is coalesced and reported through `derived` (#123); the
@@ -4022,14 +4043,14 @@ api.put('/api/agents/:id/resource-guard', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
   const body = req.body === undefined ? null : req.body;
-  const instance = loadAmConfig().resourceGuard;
+  const instance = resourceGuardKeeper.current();
   const problem = body === null ? null : checkOverride(body, instance);
   if (problem) return res.status(400).json({ code: 'invalid-input', error: problem });
   store.update(s.id, { resourceGuard: body === null ? undefined : body });
   res.json({ resourceGuard: body, effective: effectiveResourceGuard(instance, body) });
 });
 
-// Slot events from the Claude and Vibe spawn hooks. Only `acquire` is a decision;
+// Slot events from the Claude spawn hook (the only one built). Only `acquire` is a decision;
 // every other event answers allow and the hook ignores the answer. The hook sends
 // from=$AM_ID, which must be this agent; a stale run id is allowed and not counted.
 api.post('/api/agents/:id/spawn-guard', async (req, res) => {

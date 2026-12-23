@@ -13,8 +13,9 @@ const { SPACE_ID, AM_DISTRIBUTE_SKILLS, ...BASE_ENV } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const GIB = 1024 ** 3;
 
-async function boot(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
+// `root` boots a second server on a data folder an earlier boot left (the earlier boot owns the cleanup).
+async function boot(t, existingRoot) {
+  const root = existingRoot || fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
   fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
@@ -29,6 +30,7 @@ async function boot(t) {
   t.after(async () => {
     server.kill('SIGTERM');
     await Promise.race([new Promise((r) => server.once('exit', r)), sleep(3000)]);
+    if (existingRoot) return;
     for (let i = 0; i < 5; i++) { try { fs.rmSync(root, { recursive: true, force: true }); break; } catch { await sleep(100); } }
   });
   const api = `http://127.0.0.1:${port}`;
@@ -49,7 +51,7 @@ async function boot(t) {
     return call(`/api/config?base=${encodeURIComponent(base ?? cur.body.rev ?? '')}`, 'PUT', extra);
   };
   const newAgent = async () => (await call('/api/sessions', 'POST', { cli: 'files', path: '.', name: 'guard' })).body.id;
-  return { dataDir, call, config, save, newAgent };
+  return { root, dataDir, call, config, save, newAgent };
 }
 const stored = (env) => JSON.parse(fs.readFileSync(path.join(env.dataDir, 'am-config.json'), 'utf8'));
 
@@ -60,6 +62,8 @@ test('PUT /api/config with an invalid resourceGuard answers 400 and stores nothi
   for (const bad of [{ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, { memoryHardBytes: 3 * GIB, memoryTotalBytes: 2 * GIB }, { maxLiveSubagents: 0 }, 'x']) {
     const r = await env.save({ resourceGuard: bad });
     assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'invalid-input');
+    assert.match(r.body.error, /resourceGuard|memory|maxLive/);
   }
   assert.equal(fs.existsSync(path.join(env.dataDir, 'am-config.json')), false);
   assert.deepEqual((await env.config()).body.resourceGuard, before.body.resourceGuard);
@@ -109,6 +113,8 @@ test('the override route stores a valid override, refuses an invalid one with 40
   for (const bad of [{ maxLiveSubagents: 0 }, { maxLiveSubagents: 'a' }, { memorySoftBytes: 1 }, { memoryHardBytes: 1 * GIB }, [], 5]) {
     const r = await env.call(route, 'PUT', bad);
     assert.equal(r.status, 400, JSON.stringify([bad, r.body]));
+    assert.equal(r.body.code, 'invalid-input');
+    assert.match(r.body.error, /maxLiveSubagents|memorySoftBytes|memoryHardBytes|object/);
   }
   const sessions = fs.readFileSync(path.join(env.dataDir, 'sessions.json'), 'utf8');
   assert.match(sessions, /"maxLiveSubagents": ?1/);
@@ -164,4 +170,51 @@ test('the agent list and one agent report resources through the real routes', as
   const one = await env.call(`/api/agents/${id}`);
   assert.equal(one.status, 200, JSON.stringify(one.body));
   assert.deepEqual(one.body.resources, row.resources);
+});
+
+test('an unreadable am-config.json keeps the guard values the operator saved', async (t) => {
+  const env = await boot(t);
+  const id = await env.newAgent();
+  assert.equal((await env.save({ resourceGuard: { enabled: false, maxLiveSubagents: 5 } })).status, 200);
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), '{ not json');
+  const route = `/api/agents/${id}/resource-guard?from=operator`;
+  const r = await env.call(route, 'PUT', null);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.effective.maxLiveSubagents, 5);
+  assert.equal(r.body.effective.enabled, false);
+  const one = await env.call(`/api/agents/${id}`);
+  assert.equal(one.status, 200);
+});
+
+test('a restarted server runs with the stored guard values on its first request', async (t) => {
+  const first = await boot(t);
+  assert.equal((await first.save({ resourceGuard: { maxLiveSubagents: 5 } })).status, 200);
+  const id = await first.newAgent();
+  const second = await boot(t, first.root); // same data folder; the first server keeps running but is not asked
+  const r = await second.call(`/api/agents/${id}/resource-guard?from=operator`, 'PUT', null);
+  assert.equal(r.body.effective.maxLiveSubagents, 5);
+});
+
+test('PUT /api/config refuses an unknown resourceGuard key and a null resourceGuard', async (t) => {
+  const env = await boot(t);
+  const typo = await env.save({ resourceGuard: { maxLiveSubagent: 1 } });
+  assert.equal(typo.status, 400, JSON.stringify(typo.body));
+  assert.match(typo.body.error, /maxLiveSubagent/);
+  const nul = await env.save({ resourceGuard: null });
+  assert.equal(nul.status, 400, JSON.stringify(nul.body));
+  assert.equal(fs.existsSync(path.join(env.dataDir, 'am-config.json')), false);
+});
+
+test('a partial resourceGuard is completed from the stored value, not the defaults', async (t) => {
+  const env = await boot(t);
+  assert.equal((await env.save({ resourceGuard: { memorySoftBytes: 3 * GIB, memoryHardBytes: 4 * GIB, memoryTotalBytes: 6 * GIB } })).status, 200);
+  // against the default soft limit (1.5 GiB) 2 GiB would pass; against the stored 3 GiB it must not
+  const bad = await env.save({ resourceGuard: { memoryHardBytes: 2 * GIB } });
+  assert.equal(bad.status, 400, JSON.stringify(bad.body));
+  assert.match(bad.body.error, /memoryHardBytes/);
+  const ok = await env.save({ resourceGuard: { maxLiveSubagents: 4 } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.resourceGuard.memorySoftBytes, 3 * GIB);
+  assert.equal(stored(env).resourceGuard.memorySoftBytes, 3 * GIB);
+  assert.equal(stored(env).resourceGuard.maxLiveSubagents, 4);
 });
