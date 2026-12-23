@@ -49,7 +49,7 @@ import {
   waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, runIdOf, spawnGuard, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
-  refreshVibePin, adoptVibeSession, setResourceGuardSource,
+  refreshVibePin, adoptVibeSession, setResourceGuardSource, paneMemoryRead, paneMemoryTotal,
 } from './runner.js';
 import { vibeTranscriptPath, vibeTranscriptWithMarker } from './vibe-conversation.js';
 

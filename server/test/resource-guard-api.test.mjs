@@ -149,3 +149,19 @@ test('an instance change that makes a stored override invalid is accepted, and t
   const sessions = fs.readFileSync(path.join(env.dataDir, 'sessions.json'), 'utf8');
   assert.match(sessions, /"maxLiveSubagents": ?2/);
 });
+
+test('the agent list and one agent report resources through the real routes', async (t) => {
+  const env = await boot(t);
+  const id = await env.newAgent();
+  const list = await env.call('/api/agents');
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.deepEqual(Object.keys(list.body.resourceGuard).sort(), ['state', 'totalBytes', 'totalRssBytes']);
+  assert.equal(list.body.resourceGuard.state, 'ok');
+  const row = list.body.agents.find((a) => a.id === id);
+  // a files pane: not an agent CLI, so nothing is counted and nothing is sampled
+  assert.deepEqual(row.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null });
+  assert.equal(row.resources.memory, null);
+  const one = await env.call(`/api/agents/${id}`);
+  assert.equal(one.status, 200, JSON.stringify(one.body));
+  assert.deepEqual(one.body.resources, row.resources);
+});
