@@ -26,7 +26,7 @@ function rig({ settings = {}, readStartTime: rst, signalProcess } = {}) {
   });
   const enforcerPorts = {
       signalProcess: signalProcess || ((pid, sig) => { out.signals.push([pid, sig]); }),
-      stopPane: async (id) => { out.stops.push(id); if (out.stopThrows) throw out.stopThrows; },
+      stopPane: async (id) => { out.stops.push(id); if (out.stopThrows) throw out.stopThrows; return 'sent'; },
       notifyOperator: async (m) => { out.notes.push(m); },
       readStartTime: rst || (async (pid) => out.tree.find((x) => x.pid === pid)?.startTime ?? null),
       clock: () => now,
@@ -164,6 +164,8 @@ test('a stop that throws twice: the pane is given up, leaves that phase once it 
   await r.run();
   await r.advance(15_000 + KILL_GRACE_MS + 1000);
   await r.run();
+  await r.advance(15_000 + KILL_GRACE_MS + 1000);
+  await r.run(); // the first sample after the second stop's wait: the give-up
   assert.deepEqual(r.stops, ['a', 'a']);
   assert.equal(r.logs.filter((l) => /giving up|gave up/i.test(l)).length, 1, 'the give-up is logged once');
   r.tree = resumed({ 316450: 100 });
@@ -191,6 +193,8 @@ test('a pane whose stop tries are used up is not the total target: another pane 
   await r.run();
   await r.advance(15_000 + KILL_GRACE_MS + 1000);
   await r.run();
+  await r.advance(15_000 + KILL_GRACE_MS + 1000);
+  await r.run(); // gives up
   assert.equal(r.stops.length, 2);
   const b = { id: 'b', cli: 'claude', name: 'b' };
   const hostB = { pty: { pid: ROOT + OFF } };
@@ -278,7 +282,7 @@ test('with the real kill and the real start-time reader the heaviest unprotected
   const enforcer = createMemoryEnforcer({
     ports: {
       signalProcess: (pid, signal) => { sent.push(pid); process.kill(pid, signal); },
-      stopPane: async (id) => { stops.push(id); },
+      stopPane: async (id) => { stops.push(id); return 'sent'; },
       notifyOperator: async () => {}, readStartTime, clock: Date.now,
       setTimer: () => ({}), clearTimer: () => {}, stopEscalateMs: () => 15_000, log: () => {},
     },

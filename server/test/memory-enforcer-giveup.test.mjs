@@ -17,7 +17,7 @@ const ESCALATE = 15_000;
 function rig(settings = {}) {
   let now = 1_000_000;
   const timers = [];
-  const out = { signals: [], stops: [], notes: [], logs: [], tree: resumed({ 316450: 2000 }), stopReturns: undefined, stopThrows: null };
+  const out = { signals: [], stops: [], notes: [], logs: [], tree: resumed({ 316450: 2000 }), stopReturns: 'sent', stopThrows: null };
   out.settings = { ...RESOURCE_GUARD_DEFAULTS, ...settings };
   const sampler = createPaneMemorySampler({
     ports: { readProcessTree: async () => out.tree, notifyOperator: async () => {}, clock: () => now, log: (m) => out.logs.push(m) },
@@ -100,7 +100,7 @@ test('stops that send no kill: one notice when the guard gives up, none after', 
   assert.equal(r.logs.filter((l) => /giving up/.test(l)).length, 1);
 });
 
-test('a given-up pane over its hard limit is guarded again below it; one given up through the total, below its soft limit', async () => {
+test('a pane given up through the total is guarded again when it is below its soft limit (the total case; the hard case is in the lifecycle suite)', async () => {
   const r = rig({ memoryTotalBytes: 1800 * MIB });
   r.stopThrows = new Error('boom');
   for (let t = 0; t < 120_000; t += 5000) { await r.run(); await r.advance(5000); }

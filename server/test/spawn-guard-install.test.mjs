@@ -61,3 +61,7 @@ test('a pane that is not running has no spawn-guard status', async () => {
 });
 
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+test('stop() of a session with no running pane answers not-running', () => {
+  assert.equal(runner.stop('nothing-running'), 'not-running');
+});

@@ -3968,7 +3968,8 @@ export async function restart(session, timeoutMs = 15_000) {
 
 /**
  * Stop a session entirely (kills the process; viewers get an exit close code).
- * Returns 'sent', 'not-running' (no running pane) or 'kill-failed' (the kill threw; logged).
+ * Returns 'sent', 'not-running' (no running pane) or 'kill-failed' (the kill threw; logged once here).
+ * Throws a 409 ApiError for a Codex pane on the shared server.
  * Its other callers (index.js, the restart helper above) ignore the return value.
  */
 export function stop(id) {
@@ -3985,7 +3986,7 @@ export function stop(id) {
   let outcome = 'sent';
   try { host.pty.kill(); } catch (e) {
     outcome = 'kill-failed';
-    console.warn(`[resource-guard] killing the pane ${id} failed: ${e && e.message ? e.message : e}`);
+    console.warn(`killing the pane ${id} failed: ${e && e.message ? e.message : e}`);
   }
   escalateStop(id, host);
   return outcome;

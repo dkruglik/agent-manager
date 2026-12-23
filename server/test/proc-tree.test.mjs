@@ -70,7 +70,7 @@ test('one snapshot serves every pane: slices hold only that pane\'s tree and rea
   assert.deepEqual(await readProcessTree(10, dir), a);
 });
 
-test('the snapshot skips and counts an entry it may not read; a pane tree member that fails still throws', async () => {
+test('the snapshot skips and counts an entry it may not read', async () => {
   const dir = fakeProc({ 10: { stat: statLine(10, 'root', 1, 5), status: status(100) }, 11: { stat: 'dir' } });
   const orig = fs.promises.readFile;
   const denied = path.join(dir, '11', 'stat');
@@ -96,7 +96,7 @@ test('the snapshot reads in chunks of at most 128 at a time', async () => {
   } finally { fs.promises.readFile = orig; }
 });
 
-test('a denied entry whose pid is the parent of a younger process makes that slice throw EACCES; an unrelated slice and an EPERM entry are fine', async () => {
+test('a denied entry (EACCES or EPERM) is only skipped and counted; its readable child is not part of a slice whose tree does not hold it', async () => {
   const dir = fakeProc({
     10: { stat: statLine(10, 'root', 1, 5), status: status(100) }, 20: { stat: 'dir' }, 21: { stat: statLine(21, 'kid', 20, 9), status: status(50) },
     30: { stat: statLine(30, 'other', 1, 50), status: status(70) }, 40: { stat: 'dir' },
@@ -108,9 +108,17 @@ test('a denied entry whose pid is the parent of a younger process makes that sli
     const seen = [];
     const snap = await readProcessSnapshot(dir, { onSkipped: (n) => seen.push(n) });
     assert.deepEqual(seen, [2]);
-    await assert.rejects(sliceTree(snap, 10, dir), { code: 'EACCES' });
-    assert.deepEqual((await sliceTree(snap, 30, dir)).map((p) => p.pid), [30]); // 21 started before it
+    assert.deepEqual((await sliceTree(snap, 10, dir)).map((p) => p.pid), [10]);
+    assert.deepEqual((await sliceTree(snap, 30, dir)).map((p) => p.pid), [30]);
   } finally { fs.promises.readFile = orig; }
+});
+
+test('a status file of a pane tree member that cannot be read (EACCES) still fails the slice', async () => {
+  const dir = fakeProc({ 10: { stat: statLine(10, 'root', 1, 5), status: status(100) }, 11: { stat: statLine(11, 'kid', 10, 6), status: status(5) } });
+  const snap = await readProcessSnapshot(dir);
+  const orig = fs.promises.readFile;
+  fs.promises.readFile = async (f, ...a) => { if (f === path.join(dir, '11', 'status')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); return orig.call(fs.promises, f, ...a); };
+  try { await assert.rejects(sliceTree(snap, 10, dir), { code: 'EACCES' }); } finally { fs.promises.readFile = orig; }
 });
 
 test('a snapshot read that fails for another reason (EIO) fails the whole snapshot', async () => {
@@ -118,4 +126,20 @@ test('a snapshot read that fails for another reason (EIO) fails the whole snapsh
   const orig = fs.promises.readFile;
   fs.promises.readFile = async (f, ...a) => { if (f === path.join(dir, '10', 'stat')) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return orig.call(fs.promises, f, ...a); };
   try { await assert.rejects(readProcessSnapshot(dir), { code: 'EIO' }); } finally { fs.promises.readFile = orig; }
+});
+
+test('a denied pid 1 and a daemon re-parented to it after both panes started do not fail either slice', async () => {
+  const dir = fakeProc({
+    1: { stat: 'dir' },
+    100: { stat: statLine(100, 'paneA', 5, 10), status: status(100) },
+    200: { stat: statLine(200, 'paneB', 5, 20), status: status(200) },
+    300: { stat: statLine(300, 'daemon', 1, 30), status: status(300) },
+  });
+  const orig = fs.promises.readFile;
+  fs.promises.readFile = async (f, ...a) => { if (f === path.join(dir, '1', 'stat')) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); return orig.call(fs.promises, f, ...a); };
+  try {
+    const snap = await readProcessSnapshot(dir);
+    assert.deepEqual((await sliceTree(snap, 100, dir)).map((p) => p.pid), [100]);
+    assert.deepEqual((await sliceTree(snap, 200, dir)).map((p) => p.pid), [200]);
+  } finally { fs.promises.readFile = orig; }
 });

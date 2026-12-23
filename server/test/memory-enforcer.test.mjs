@@ -47,7 +47,7 @@ function rig({ settings = {}, perSession = {} } = {}) {
   const enforcer = createMemoryEnforcer({
     ports: {
       signalProcess: (pid, sig) => { out.signals.push([pid, sig]); },
-      stopPane: async (id) => { out.stops.push(id); if (out.stopThrows) throw out.stopThrows; },
+      stopPane: async (id) => { out.stops.push(id); if (out.stopThrows) throw out.stopThrows; return 'sent'; },
       notifyOperator: async (m) => { out.notes.push(m); },
       readStartTime: async (pid) => {
         if (out.dead.has(pid)) return null;

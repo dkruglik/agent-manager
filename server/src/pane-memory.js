@@ -159,15 +159,27 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
     sweeping.set(session.id, done);
   }
 
-  // Waits for the pane's previous sweep for at most one interval; false: it is still running,
-  // the pane's tick is skipped this round (logged once per pane until the sweep ends).
-  async function sweepFinished(id) {
+  // One deadline for the whole round's sweep waits: one interval in total, however many
+  // panes still sweep. The timer starts at the first wait and is unref'd when the injected timer allows.
+  function roundDeadline() {
+    const d = { handle: null, expired: Promise.resolve(false) };
+    d.wait = () => {
+      if (!d.handle) {
+        d.expired = new Promise((res) => { d.handle = setTimer(() => res(false), Math.max(1, intervalOrDefault())); });
+        d.handle?.unref?.();
+      }
+      return d.expired;
+    };
+    d.close = () => { if (d.handle) clearTimer(d.handle); };
+    return d;
+  }
+
+  // Waits for the pane's previous sweep until the round's deadline; false: it is still running,
+  // the pane's tick is skipped this round (logged once per pane until its sweep has ended).
+  async function sweepFinished(id, deadline) {
     const running = sweeping.get(id);
     if (!running) { slowSweeps.delete(id); return true; }
-    let handle;
-    const late = new Promise((res) => { handle = setTimer(() => res(false), Math.max(1, intervalOrDefault())); });
-    const done = await Promise.race([running.then(() => true), late]);
-    if (handle) clearTimer(handle);
+    const done = await Promise.race([running.then(() => true), deadline.wait()]);
     if (done) { slowSweeps.delete(id); return true; }
     if (!slowSweeps.has(id)) { slowSweeps.add(id); log(`[resource-guard] the sweep of ${id} runs longer than one interval; its limits are not enforced until it ends`); }
     return false;
@@ -177,7 +189,7 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
     try { return intervalMs(); } catch { return 5000; }
   }
 
-  async function samplePane(target, snapshot, snapshotError) {
+  async function samplePane(target, snapshot, snapshotError, deadline) {
     const { session, host } = target;
     try {
       if (!isCurrent(target)) return; // exited or relaunched since the round began
@@ -185,7 +197,7 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
       const readTree = snapshotError ? async () => { throw snapshotError; } : (pid) => ports.sliceTree(snapshot, pid);
       await sampler.sample(session, host, readTree);
       if (!isCurrent(target)) return;
-      if (!(await sweepFinished(session.id))) return;
+      if (!(await sweepFinished(session.id, deadline))) return;
       await afterSample(session, host, { startedAt });
       startSweep(target);
     } catch (e) { log(`[resource-guard] sample of ${session && session.id} failed: ${reason(e)}`); }
@@ -210,13 +222,15 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
   async function round() {
     timer = null;
     running = true;
+    const deadline = roundDeadline();
     try {
       const list = targets();
       if (list.length) {
         const { snapshot, snapshotError } = await readRound(list);
-        for (const target of list) await samplePane(target, snapshot, snapshotError);
+        for (const target of list) await samplePane(target, snapshot, snapshotError, deadline);
       }
     } catch (e) { log(`[resource-guard] sampling round failed: ${reason(e)}`); }
+    deadline.close();
     running = false;
     let ms = 5000;
     try { ms = intervalMs(); } catch (e) { log(`[resource-guard] interval unreadable: ${reason(e)}`); }

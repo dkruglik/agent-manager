@@ -1,0 +1,169 @@
+// Memory enforcer, several panes: the exits of the "given up" phase, the one notice per launch, the stop outcomes.
+// Run with: node test/memory-enforcer-exits.test.mjs  (from server/)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createMemoryEnforcer, KILL_GRACE_MS } from '../src/memory-enforcer.js';
+import { createPaneMemorySampler } from '../src/pane-memory.js';
+import { RESOURCE_GUARD_DEFAULTS } from '../src/resource-guard-config.js';
+
+const MIB = 1024 * 1024;
+const OFF = 1_000_000;
+const fixtures = JSON.parse(fs.readFileSync(new URL('./fixtures/pane-process-trees.json', import.meta.url), 'utf8'));
+const ROOT = fixtures['claude-resumed'].root;
+const ESCALATE = 15_000;
+const WAIT = ESCALATE + KILL_GRACE_MS + 1000;
+const treeOf = (offset, mb) => fixtures['claude-resumed'].tree.map((p) => ({ ...p, pid: p.pid + offset, ppid: p.ppid + offset, rssBytes: p.pid === 316450 ? mb * MIB : p.rssBytes }));
+
+// Panes 'a' (pids as in the fixture) and 'b' (pids + OFF); `mb` are the MiB of each pane's heaviest process.
+function rig(settings = {}) {
+  let now = 1_000_000;
+  const timers = [];
+  const out = { signals: [], stops: [], notes: [], logs: [], mb: { a: 2000, b: 100 }, stopThrows: null, stopReturns: 'sent', settings: { ...RESOURCE_GUARD_DEFAULTS, memorySoftBytes: 500 * MIB, memoryTotalBytes: 3000 * MIB, ...settings } };
+  const tree = (pid) => (pid >= OFF ? treeOf(OFF, out.mb.b) : treeOf(0, out.mb.a));
+  const sampler = createPaneMemorySampler({ ports: { readProcessTree: async (pid) => tree(pid), notifyOperator: async () => {}, clock: () => now, log: (m) => out.logs.push(m) }, settings: () => out.settings });
+  const enforcer = createMemoryEnforcer({
+    ports: {
+      signalProcess: (pid, sig) => { out.signals.push([pid, sig]); },
+      stopPane: async (id) => { out.stops.push(id); if (out.stopThrows) throw out.stopThrows; return out.stopReturns; },
+      notifyOperator: async (m) => { out.notes.push(m); },
+      readStartTime: async (pid) => tree(pid).find((x) => x.pid === pid)?.startTime ?? null,
+      clock: () => now,
+      setTimer: (fn, ms) => { const t = { at: now + ms, fn, live: true }; timers.push(t); return t; },
+      clearTimer: (t) => { if (t) t.live = false; },
+      stopEscalateMs: () => ESCALATE,
+      log: (m) => out.logs.push(m),
+    },
+    settings: () => out.settings, sampler,
+  });
+  const panes = { a: [{ id: 'a', cli: 'claude', name: 'a' }, { pty: { pid: ROOT } }], b: [{ id: 'b', cli: 'claude', name: 'b' }, { pty: { pid: ROOT + OFF } }] };
+  out.run = async (ids = ['a', 'b']) => { for (const id of ids) { const [s, h] = panes[id]; await sampler.sample(s, h); await enforcer.tick(s, h, { startedAt: now }); } };
+  out.advance = async (ms) => {
+    const end = now + ms;
+    for (;;) {
+      const due = timers.filter((t) => t.live && t.at <= end).sort((x, y) => x.at - y.at)[0];
+      if (!due) break;
+      due.live = false; now = Math.max(now, due.at);
+      await due.fn();
+      await new Promise((r) => setImmediate(r));
+    }
+    now = end;
+  };
+  out.couldNot = () => out.notes.filter((n) => /could not stop/i.test(n.title));
+  out.sigA = () => out.signals.filter(([pid]) => pid < OFF).length;
+  // Pane a is the total target and its stop tries run out: stage 1, stop, stop, then the first sample after the wait.
+  out.giveUpA = async () => {
+    out.stopThrows = new Error('boom');
+    await out.run(['a']); await out.advance(KILL_GRACE_MS + 1000);
+    await out.run(['a']); await out.advance(WAIT);
+    await out.run(['a']); await out.advance(WAIT);
+    await out.run(['a']);
+  };
+  return out;
+}
+
+async function givenUpThroughTotal() {
+  const r = rig({ memoryTotalBytes: 2000 * MIB });
+  r.mb.b = 1500; // total 3500 over 3000; a (2000) is the larger pane above its soft limit
+  await r.run();
+  r.advance(0);
+  await r.giveUpA();
+  assert.equal(r.stops.filter((s) => s === 'a').length, 2);
+  r.stopThrows = null;
+  return r;
+}
+
+test('given up through the total, pane a is guarded again when its own state is OK although the total is still over', async () => {
+  const r = await givenUpThroughTotal();
+  r.mb.b = 2400; r.mb.a = 100; // a is below soft; the total (2500) is over
+  await r.run();
+  r.mb.a = 2500; // the largest pane above its soft limit again
+  const before = r.sigA();
+  await r.run(['a']);
+  assert.ok(r.sigA() > before, 'stage 1 runs again');
+  assert.ok(r.logs.some((l) => /a is guarded again/.test(l)));
+});
+
+test('given up through the total, pane a is guarded again when the total is no longer over, while a is still above its soft limit', async () => {
+  const r = await givenUpThroughTotal();
+  r.mb.b = 100; r.mb.a = 1300; // a stays above soft and below hard; each pane also holds about 240 MiB of other processes, so the total (about 1900) is under 2000
+  await r.run(['b', 'a']);
+  r.mb.a = 2000; r.mb.b = 1500; // total over again: a is a target again
+  await r.run(['b']);
+  const before = r.sigA();
+  await r.run(['a']);
+  assert.ok(r.sigA() > before, 'stage 1 runs again');
+});
+
+test('given up through the total, pane a stays given up while it is above soft and the total is over; one over its hard limit is not guarded again by a falling total', async () => {
+  const r = await givenUpThroughTotal();
+  r.mb.b = 1600;
+  await r.run(['b']); await r.run(['a']);
+  const before = r.sigA();
+  r.mb.a = 2600; r.mb.b = 100; // above hard, total not over
+  await r.run(['b']); await r.run(['a']);
+  assert.equal(r.sigA(), before, 'above the hard limit the pane leaves the phase only through its own limit');
+});
+
+test('the give-up comes on the first sample after the second stop\'s wait, with one notice that says the guard leaves the pane alone', async () => {
+  const r = rig();
+  r.mb.a = 3000;
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  await r.advance(WAIT); await r.run(['a']); // second stop
+  assert.equal(r.stops.length, 2);
+  assert.equal(r.logs.filter((l) => /giving up/.test(l)).length, 0, 'not yet: the second stop is still awaited');
+  assert.equal(r.couldNot().length, 0);
+  await r.advance(WAIT); await r.run(['a']);
+  assert.equal(r.logs.filter((l) => /giving up/.test(l)).length, 1);
+  assert.equal(r.couldNot().length, 1);
+  assert.match(r.couldNot()[0].body, /did not end it\. The guard leaves it alone until it is below its hard limit\.$/);
+  r.mb.a = 100;
+  await r.run(['a']);
+  assert.equal(r.logs.filter((l) => /a is guarded again/.test(l)).length, 1);
+});
+
+test('the "could not stop" notice goes out once per pane launch, not once per stage', async () => {
+  const r = rig();
+  r.mb.a = 3000; r.stopThrows = new Error('boom');
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  assert.equal(r.couldNot().length, 1);
+  assert.doesNotMatch(r.couldNot()[0].body, /leaves it alone/, 'a failed stop is not the give-up notice');
+  r.mb.a = 100; await r.run(['a']); await r.advance(60_000);
+  r.mb.a = 3000; await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  assert.equal(r.stops.length, 2, 'a second stage stopped again');
+  assert.equal(r.couldNot().length, 1);
+});
+
+test('only the outcome sent counts as a kill sent: a stop that answers nothing or not-running is logged as no kill and gives no "stopped" notice', async () => {
+  for (const answer of [undefined, 'not-running']) {
+    const r = rig();
+    r.mb.a = 3000; r.stopReturns = answer;
+    await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+    await r.run(['a']);
+    assert.equal(r.stops.length, 1);
+    assert.ok(r.logs.some((l) => /sent no kill/.test(l)), String(answer));
+    assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 0, String(answer));
+  }
+  const r = rig();
+  r.mb.a = 3000; r.stopReturns = 'kill-failed';
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  assert.match(r.couldNot()[0].body, /the kill failed/);
+});
+
+test('a stop that was sent and is within its escalation wait keeps its stage when the pane dips below its limit and regrows', async () => {
+  const r = rig();
+  r.mb.a = 3000;
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  assert.equal(r.stops.length, 1);
+  const before = r.signals.length;
+  r.mb.a = 100; await r.run(['a']);
+  r.mb.a = 3000; await r.run(['a']);
+  assert.equal(r.signals.length, before, 'no second stage 1');
+  assert.equal(r.stops.length, 1, 'no second stop within the wait');
+  assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
+});

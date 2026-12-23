@@ -25,7 +25,7 @@ function rig({ panes = ['a', 'b'], total = 4 * GIB, rss = 3 * GIB, extra = {} } 
       sliceTree: async (snap, pid) => [{ pid, ppid: 1, startTime: pid, rssBytes: rss, comm: 'x' }],
       targets: () => [...out.hosts.values()].map((h) => ({ session: sess(h.id), host: h })),
       isCurrent: ({ host }) => out.hosts.get(host.id) === host,
-      setTimer: (fn, ms) => { const t = { fn, ms, at: now + ms, live: true }; out.timers.push(t); return t; },
+      setTimer: (fn, ms) => { const t = { fn, ms, at: now + ms, live: true, rearm: fn.name === 'round' }; out.timers.push(t); return t; },
       clearTimer: (t) => { t.live = false; },
       intervalMs: () => 30_000,
       clock: () => now,
@@ -34,7 +34,7 @@ function rig({ panes = ['a', 'b'], total = 4 * GIB, rss = 3 * GIB, extra = {} } 
     },
     sampler,
     afterSample: async (session) => { out.after.push(session.id); if (out.onAfter) await out.onAfter(session.id); },
-    sweep: async (session) => { out.sweeps.push(session.id); if (out.sweepGate) await out.sweepGate; },
+    sweep: async (session) => { out.sweeps.push(session.id); const gate = out.gates?.[session.id] ?? out.sweepGate; if (gate) await gate; },
   });
   out.live = () => out.timers.filter((t) => t.live);
   out.fire = async () => { const t = out.live().pop(); t.live = false; await t.fn(); };
@@ -126,25 +126,40 @@ test('a launch during a round arms no second timer while it runs; the follow-up 
   assert.equal(r.live()[0].ms, 0, 'the launch is sampled right after the round');
 });
 
-test('a sweep that outlasts an interval skips that pane\'s tick, other panes go on, and the skip is logged once', async () => {
+test('sweeps that outlast an interval skip their panes\' ticks; the round waits one interval in total; the line is logged once per pane and again after a recovery', async () => {
   const r = rig({ panes: ['a', 'b'] });
-  r.sweepGate = new Promise(() => {}); // never ends
+  const release = {};
+  r.gates = {};
+  for (const id of ['a', 'b']) r.gates[id] = new Promise((res) => { release[id] = res; });
+  const waitTimers = (from) => r.timers.slice(from).filter((t) => t.ms === 30_000 && !t.rearm);
+  const runRound = async () => { // fires a round and expires every wait timer it arms
+    const before = r.timers.length;
+    let settled = false;
+    const round = r.fire().then(() => { settled = true; });
+    for (let i = 0; i < 20 && !settled; i++) {
+      await new Promise((res) => setImmediate(res));
+      waitTimers(before).filter((t) => t.live).forEach((t) => { t.live = false; t.fn(); });
+    }
+    await round;
+    return waitTimers(before).length;
+  };
   r.loop.start();
-  await r.fire(); // first round: sweeps start
+  await r.fire(); // first round: both sweeps start and wait on their gates
   r.after.length = 0;
-  const before = r.timers.length;
-  let settled = false;
-  const round = r.fire().then(() => { settled = true; });
-  for (let i = 0; i < 20 && !settled; i++) { // the wait timers run out one pane after the other
-    await new Promise((res) => setImmediate(res));
-    if (!settled) r.timers.slice(before).filter((t) => t.live && t.ms === 30_000 && !t.rearm).forEach((t) => { t.live = false; t.fn(); });
-  }
-  await round;
+  const waits = await runRound();
   assert.deepEqual(r.after, [], 'both panes wait on their sweep and are skipped');
+  assert.equal(waits, 1, 'one deadline for the round, not one per pane');
   assert.equal(r.logs.filter((l) => /sweep of a runs longer/.test(l)).length, 1);
+  release.a(); release.b();
+  await r.fire(); // both sweeps ended: both panes decide again
+  assert.deepEqual(r.after, ['a', 'b']);
+  r.gates.a = new Promise(() => {}); // the new sweep of a never ends
+  await r.fire();
+  await runRound();
+  assert.equal(r.logs.filter((l) => /sweep of a runs longer/.test(l)).length, 2, 'logged again after the recovery');
 });
 
-test('the process list failing: logged on the first round, on the third, and once on recovery, with the error code', async () => {
+test('the process list failing: logged on the first round, on the third, and once on recovery', async () => {
   const r = rig({ panes: ['a'] });
   r.snapshotFails = true;
   r.loop.start();
@@ -160,7 +175,6 @@ test('the process list failing: logged on the first round, on the third, and onc
 
 test('a pane that exits during its own sample is not enforced and leaves no sweep', async () => {
   const r = rig({ panes: ['a'] });
-  r.onSlice = true;
   const hosts = r.hosts;
   r.sampler.sample = ((orig) => async (...a) => { await orig(...a); hosts.delete('a'); })(r.sampler.sample);
   r.loop.start();

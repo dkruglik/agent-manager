@@ -159,7 +159,7 @@ test('a stored maxLiveSubagents reaches the runner decision at boot: limit 1, th
   assert.deepEqual([second.body.decision, second.body.limit], ['deny', 1], JSON.stringify(second.body));
 });
 
-test('a hook that could not be installed shows as hook-not-installed in the agent DTO, and the spawn is still allowed', async (t) => {
+test('a hook that could not be installed shows as hook-not-installed in the agent DTO, and an acquire is answered with allow', async (t) => {
   const env = await boot(t, { withClaude: true, blockConfigDir: true });
   const row = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
   assert.deepEqual(row.body.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' });
@@ -167,7 +167,7 @@ test('a hook that could not be installed shows as hook-not-installed in the agen
   assert.equal(r.body.decision, 'allow');
 });
 
-test('a pane launched while jq is missing from the server PATH shows hook-tools-missing with null figures, and the spawn is still allowed', async (t) => {
+test('a pane launched while jq is missing from the server PATH shows hook-tools-missing with null figures, and an acquire is answered with allow', async (t) => {
   const env = await boot(t, { withClaude: true, noJq: true });
   const row = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
   assert.deepEqual(row.body.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-tools-missing' });
