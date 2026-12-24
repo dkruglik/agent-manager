@@ -226,6 +226,52 @@ test('a first stop that throws, a second that is sent and a pane that survives: 
   assert.equal(r.couldNot().length, 2, 'one give-up notice per launch');
 });
 
+// R8-I1: the "stopped" and the give-up notice alternate with what happened; the last one is always true.
+const kinds = (r) => r.notes.filter((n) => !/cut back/.test(n.title)).map((n) => (/stopped/.test(n.title) ? 'stopped' : /leaves it alone/.test(n.body) ? 'gave-up' : 'failed'));
+
+test('given up without a sent stop, recovered, then a sent stop and a pane that survives: the give-up is announced again, last', async () => {
+  const r = rig({ memoryTotalBytes: 9000 * MIB });
+  r.mb.a = 3000;
+  await r.giveUpA();
+  assert.deepEqual(kinds(r), ['failed', 'gave-up']);
+  r.mb.a = 100; await r.run(['a']); await r.advance(60_000); // guarded again
+  r.mb.a = 3000; r.stopThrows = null;
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']); await r.advance(WAIT);
+  assert.deepEqual(kinds(r), ['failed', 'gave-up', 'stopped']);
+  await r.run(['a']); await r.advance(WAIT);
+  await r.run(['a']);
+  assert.deepEqual(kinds(r), ['failed', 'gave-up', 'stopped', 'gave-up']);
+  assert.equal(r.logs.filter((l) => /giving up on stopping a\b/.test(l)).length, 2);
+});
+
+test('a "stopped" notice follows a give-up notice when a later stop of the same launch is sent', async () => {
+  const r = rig({ memoryTotalBytes: 9000 * MIB });
+  r.mb.a = 3000;
+  for (let i = 0; i < 2; i++) { await r.run(['a']); await r.advance(i ? WAIT : KILL_GRACE_MS + 1000); }
+  await r.run(['a']); await r.advance(WAIT);
+  await r.run(['a']); // both stops were sent, the pane survived
+  assert.deepEqual(kinds(r), ['stopped', 'gave-up']);
+  r.mb.a = 100; await r.run(['a']); await r.advance(60_000);
+  r.mb.a = 3000;
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  assert.deepEqual(kinds(r), ['stopped', 'gave-up', 'stopped']);
+});
+
+test('a relaunched pane and a cleared pane get their notices again', async () => {
+  const r = rig({ memoryTotalBytes: 9000 * MIB });
+  r.mb.a = 3000;
+  await r.giveUpA();
+  assert.deepEqual(kinds(r), ['failed', 'gave-up']);
+  r.panes.a[1] = { pty: { pid: ROOT } }; // a new launch of the same session
+  await r.giveUpA();
+  assert.deepEqual(kinds(r), ['failed', 'gave-up', 'failed', 'gave-up']);
+  r.enforcer.clear('a');
+  await r.giveUpA();
+  assert.deepEqual(kinds(r), ['failed', 'gave-up', 'failed', 'gave-up', 'failed', 'gave-up']);
+});
+
 test('every sent stop is logged, also the ones after the launch\'s "stopped" notice', async () => {
   const r = rig();
   for (let i = 0; i < 2; i++) {
@@ -334,6 +380,7 @@ test('a stop that throws another 409 is tried again before the guard gives up', 
   await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
   await r.run(['a']);
   assert.doesNotMatch(r.couldNot()[0].body, /leaves it alone/);
+  assert.match(r.couldNot()[0].body, /the pane is busy \(some-other-refusal\)\.$/, 'the failed try names the error code');
   await r.advance(WAIT); await r.run(['a']);
   assert.equal(r.stops.length, 2, 'a second stop');
 });

@@ -58,7 +58,7 @@ function rig(settings = {}) {
 
 test('a pane that is a target only through the total and cannot be stopped: 2 stops, one cut-back, one failure notice and one give-up notice in 10 minutes', async () => {
   const r = rig({ memoryTotalBytes: 1800 * MIB }); // 2000 MiB: above soft (1.5 GiB), below hard (2.5 GiB), over the total
-  r.stopThrows = new Error('codex-shared-stop-unsupported');
+  r.stopThrows = new Error('the kill failed'); // a failed try, not the refusal
   for (let t = 0; t < 600_000; t += 5000) { await r.run(); await r.advance(5000); }
   assert.equal(r.stops.length, 2, 'stop attempts');
   assert.equal(r.signals.filter(([, s]) => s === 'SIGTERM').length, 2, 'one cut-back (two victims)');
