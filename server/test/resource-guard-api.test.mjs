@@ -457,6 +457,9 @@ test('W-1: GET and PUT answers say whether the guard enforces, beside the proble
   const put2 = await ok.save({ archive: { after: 'month' } });
   assert.equal(put2.status, 200, JSON.stringify(put2.body));
   assert.equal(put2.body.resourceGuardEnforcing, true, 'the PUT answer says it enforces, not just that there is no problem');
+  // After a good value a page save heals the file: the last good settings are written back.
+  assert.equal(put2.body.resourceGuardProblem, null);
+  assert.equal(stored(ok).resourceGuard.memoryHardBytes, 2684354560);
 });
 
 test('S10: a partial save is completed from the stored value, not the defaults', async (t) => {

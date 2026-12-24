@@ -312,14 +312,25 @@ test('an unexpected stop outcome is logged with its value, and the give-up says 
   assert.doesNotMatch(r.couldNot()[0].body, /did not end it/);
 });
 
-test('a stop that throws with status 409 gives up at once with one notice that says the guard leaves the pane alone', async () => {
+test('a stop refused for a shared Codex task gives up at once with one notice that says the guard leaves the pane alone', async () => {
   const r = rig();
-  r.mb.a = 3000; r.stopThrows = Object.assign(new Error('session is not running'), { statusCode: 409 });
+  r.mb.a = 3000; r.stopThrows = Object.assign(new Error('This task runs on the shared server.'), { statusCode: 409, code: 'codex-shared-stop-unsupported' });
   await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
   await r.run(['a']);
   assert.equal(r.stops.length, 1);
   assert.equal(r.couldNot().length, 1);
-  assert.match(r.couldNot()[0].body, /session is not running\. The guard leaves it alone until it is below its hard limit and is not the total target\.$/);
+  assert.match(r.couldNot()[0].body, /runs on the shared server\. The guard leaves it alone until it is below its hard limit and is not the total target\.$/);
   await r.advance(WAIT); await r.run(['a']);
   assert.equal(r.stops.length, 1, 'no second stop');
+});
+
+// R6-S4: only that refusal ends the tries; any other 409 is a failed try like the rest.
+test('a stop that throws another 409 is tried again before the guard gives up', async () => {
+  const r = rig();
+  r.mb.a = 3000; r.stopThrows = Object.assign(new Error('session is not running'), { statusCode: 409, code: 'input-not-ready' });
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  assert.doesNotMatch(r.couldNot()[0].body, /leaves it alone/);
+  await r.advance(WAIT); await r.run(['a']);
+  assert.equal(r.stops.length, 2, 'a second stop');
 });

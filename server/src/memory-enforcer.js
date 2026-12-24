@@ -21,7 +21,8 @@ export const KILL_GRACE_MS = 5000;
 // Cause 'total': its own state is OK. The total falling under its limit does not end it.
 export const STAGE = Object.freeze({ GRACE: 'grace', READY: 'ready', STOPPING: 'stopping', GIVEN_UP: 'given-up' });
 const MAX_STOP_RETRIES = 1;
-const reason = (e) => (e && e.message) || String(e);
+// The text of an error, without a final period: it is put inside a sentence.
+const reason = (e) => String((e && e.message) || e).replace(/\.+$/, '');
 const label = (session) => session.name || session.id;
 
 const processNames = (session) => {
@@ -157,7 +158,8 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     couldNotStop(session, entry, st, why || (st.stopSent ? 'stopping the pane did not end it' : 'the pane could not be stopped'), true);
   }
 
-  const cannotSucceed = (e) => e && (e.statusCode === 409 || e.status === 409);
+  // The one refusal the stop port has: a Codex pane bound to the shared server (runner.js stop()).
+  const cannotSucceed = (e) => e && e.code === 'codex-shared-stop-unsupported';
 
   // The stop port answers 'sent', 'not-running' or 'kill-failed': 'sent' is a kill sent,
   // 'kill-failed' a failed try, anything else "no kill sent" (logged with its value).
