@@ -15,7 +15,7 @@ import { PANE_STATE, TOTAL_STATE, mib, createNotifier } from './pane-memory.js';
 export const KILL_GRACE_MS = 5000;
 // Phases of a pane's stage: SIGTERM sent and the kill timer pending; the grace is
 // over and a later sample may stop the pane; a stop was tried (it may have failed);
-// the stop tries are used up and the guard leaves the pane alone until it is below
+// the stop tries are used up, or a stop was refused, and the guard leaves the pane alone until it is below
 // the limit that made it a target. Cause 'hard': it is below its hard limit and is not
 // the total target at that moment (if it is, its cause switches to 'total' in place).
 // Cause 'total': its own state is OK. The total falling under its limit does not end it.
@@ -61,7 +61,8 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
   }
 
   // The one pane the total limit acts on: the largest agent pane at or above its own soft limit.
-  // A failed pane and a pane the guard gave up on are left out.
+  // A failed pane and a pane the guard gave up on are left out; `includeGivenUp` is the id of one
+  // given-up pane to count all the same (asked for that pane itself, to see whether it would be the target).
   function totalTargetId(includeGivenUp = null) {
     if (sampler.total().state !== TOTAL_STATE.OVER) return null;
     let best = null;
@@ -94,14 +95,14 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
   }
 
   // `sent` are the records whose signal went out, children before parents. The
-  // notice names the last one (the pane's heaviest process, unless its start time
-  // changed) and counts the others, which may be its descendants or siblings.
+  // notice names the last one (the root of the heaviest unprotected subtree, unless its
+  // start time changed) and counts the others signalled with it.
   function announceCutBack(session, entry, sent) {
     if (sent.length === 0 || notified.get(session.id) === entry.host) return;
     notified.set(session.id, entry.host);
     const top = sent[sent.length - 1];
     const kids = sent.length - 1;
-    const what = kids > 0 ? `${top.comm} and its ${kids} children` : top.comm;
+    const what = kids > 0 ? `${top.comm} and ${kids} more under it` : top.comm;
     const bytes = sent.reduce((sum, r) => sum + (r.rssBytes || 0), 0);
     note({ title: `Memory guard cut back a process in ${label(session)}`, body: `${label(session)} (${session.id}) is at ${mib(entry.rssBytes)}. Stopped ${what} (${mib(bytes)}).` });
   }
@@ -129,12 +130,14 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     note({ title: `Memory guard could not stop ${label(session)}`, body: text + tail });
   }
 
-  // One "stopped" notice per pane launch, and none once the launch's "could not stop" went out
-  // (the give-up then speaks last). One SIGKILL sweep per stage, however many stops were tried.
+  // Every sent stop is logged; the "stopped" notice is one per pane launch, also after a
+  // "could not stop" of that launch (a retry that works must not leave that as the last word).
+  // One SIGKILL sweep per stage, however many stops were tried.
   function onStopSent(session, entry, st, rest) {
     const first = !st.stopSent;
     st.stopSent = true;
-    if (stoppedNoted.get(session.id) !== entry.host && stopNoted.get(session.id) !== entry.host) {
+    log(`[resource-guard] stop sent to ${session.id} at ${mib(entry.rssBytes)}`);
+    if (stoppedNoted.get(session.id) !== entry.host) {
       stoppedNoted.set(session.id, entry.host);
       note({ title: `Memory guard stopped ${label(session)}`, body: `${label(session)} (${session.id}) is at ${mib(entry.rssBytes)} and is still over its limit; the pane is stopped.` });
     }
@@ -143,8 +146,7 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     setTimer(() => { signalAll(rest, 'SIGKILL').catch((e) => log(`[resource-guard] kill after the stop of ${session.id} failed: ${reason(e)}`)); }, ports.stopEscalateMs());
   }
 
-  // The stop port answers 'sent', 'not-running' or 'kill-failed'; only 'sent' counts as a kill
-  // sent, anything else is "no kill sent" (logged with its value).
+  // What ends the given-up phase, for the notice and the log.
   const exitText = (st) => (st.cause === 'hard' ? 'it is below its hard limit and is not the total target' : 'it is below its soft limit');
 
   // The stop tries are used up, or a stop cannot succeed. The "could not stop" notice is one per launch;
@@ -157,6 +159,8 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
 
   const cannotSucceed = (e) => e && (e.statusCode === 409 || e.status === 409);
 
+  // The stop port answers 'sent', 'not-running' or 'kill-failed': 'sent' is a kill sent,
+  // 'kill-failed' a failed try, anything else "no kill sent" (logged with its value).
   async function stageTwo(session, host, entry, st) {
     const rest = entry.tree.filter((p) => p.pid !== host.pty.pid);
     st.phase = STAGE.STOPPING;

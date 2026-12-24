@@ -121,7 +121,7 @@ test('given up through hard, a pane below hard that is still the total target st
   await r.run(['b']); await r.run(['a']);
   assert.equal(r.sigA(), before); assert.equal(r.stops.length, stops);
   assert.ok(!r.logs.some((l) => /a is guarded again/.test(l)));
-  r.mb.a = 3000; r.mb.b = 100; r.mb.b = 100; // above hard again, total still over: stays given up through the total cause
+  r.mb.a = 3000; r.mb.b = 100; // above hard again, total still over: stays given up through the total cause
   await r.run(['b']); await r.run(['a']);
   assert.equal(r.sigA(), before);
   r.mb.a = 100; // own state OK
@@ -137,7 +137,7 @@ test('given up through hard, a pane below hard that is not the total target is g
   await r.run(['a']); await r.advance(WAIT);
   await r.run(['a']); await r.advance(WAIT);
   await r.run(['a']);
-  r.mb.a = 1000; // below hard, above soft, the total (3000) is not over
+  r.mb.a = 1000; // below hard, above soft; the sum is under the total limit (3000)
   await r.run(['a']);
   assert.equal(r.logs.filter((l) => /a is guarded again/.test(l)).length, 1);
 });
@@ -205,8 +205,9 @@ test('a stop that was sent and is within its escalation wait keeps its stage whe
   assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
 });
 
-// S1: the "stopped" notice is one per pane launch, and never follows a "could not stop" of the launch.
-test('a first stop that throws and a second that is sent give no "stopped" notice after the "could not stop" one', async () => {
+// R6-I2: a stop that is sent is never silent: one "stopped" notice per pane launch, also after a
+// "could not stop" of that launch, and a log line for every sent stop.
+test('a first stop that throws and a second that is sent give a "stopped" notice after the "could not stop" one', async () => {
   const r = rig();
   r.mb.a = 3000; r.stopThrows = new Error('boom');
   await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
@@ -215,9 +216,37 @@ test('a first stop that throws and a second that is sent give no "stopped" notic
   await r.advance(WAIT); await r.run(['a']);
   assert.equal(r.stops.length, 2);
   assert.equal(r.couldNot().length, 1);
-  assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 0);
+  assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
+  assert.match(r.notes.at(-1).title, /stopped/, 'the last word is what happened');
+  assert.equal(r.logs.filter((l) => /stop sent to a\b/.test(l)).length, 1);
   await r.advance(WAIT); await r.run(['a']); // give-up: only logged
-  assert.equal(r.notes.at(-1).title, r.couldNot()[0].title);
+  assert.equal(r.couldNot().length, 1);
+});
+
+test('every sent stop is logged, also the ones after the launch\'s "stopped" notice', async () => {
+  const r = rig();
+  for (let i = 0; i < 2; i++) {
+    r.mb.a = 3000;
+    await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+    await r.run(['a']); await r.advance(WAIT);
+    r.mb.a = 100; await r.run(['a']); await r.advance(60_000);
+  }
+  assert.equal(r.stops.length, 2);
+  assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
+  assert.equal(r.logs.filter((l) => /stop sent to a\b/.test(l)).length, 2);
+});
+
+// R6-I3: a pane given up at its hard limit stays given up while it is above it, with the total not over.
+test('a pane given up at its hard limit is left alone while it stays over it and the total is not over', async () => {
+  const r = rig({ memoryTotalBytes: 9000 * MIB });
+  r.mb.a = 3000;
+  await r.giveUpA();
+  const stops = r.stops.length;
+  const signals = r.signals.length;
+  for (let i = 0; i < 6; i++) { await r.run(['a']); await r.advance(WAIT); }
+  assert.equal(r.stops.length, stops, 'no further stop');
+  assert.equal(r.signals.length, signals, 'no further signal');
+  assert.equal(r.logs.filter((l) => /guarded again/.test(l) && !/giving up/.test(l)).length, 0);
 });
 
 test('a surviving pane that crosses its limit again and again gets one "stopped" notice per launch', async () => {
