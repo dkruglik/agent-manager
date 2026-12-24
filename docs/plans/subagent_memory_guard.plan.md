@@ -43,7 +43,8 @@ isProject: false
 Plan written with the `feature-plan` skill (`:create`) on 2026-12-22 and
 revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 8 and after the
 pre-push check of the built branch
-(`docs/plans/reviews/subagent_memory_guard.review.md`). The decisions in
+(`docs/plans/reviews/subagent_memory_guard.review.md`; verdict fail at
+`8d3d36c`, its findings are answered in this revision and in "Build status"). The decisions in
 section 2 are accepted, except the three points marked there as the author's
 reading (see "Assumptions and open questions"). The plan passed `:check` round 8
 and was approved for implementation on 2026-12-23; what was built, what was
@@ -70,16 +71,18 @@ from the code, this section wins.
 | it-8 Codex cap | **Not built.** Blocked: the key belongs in the image's managed config, and that image change was not approved |
 | it-10 | README, ADR, release guide and the regression test are written. Open: the four manual runs of section 10 |
 
-Dates: the build began after `:check` round 8 passed and the plan was
-approved. The last approvals and the build fall on the same two days
-(2026-12-23 and 2026-12-24, around midnight UTC), so a build dated
-2026-12-23 is not earlier than its approval.
+Dates, from the commit history (UTC): `:check` round 8 passed on 2026-12-23
+at 14:55, the first build commit is from 2026-12-23 16:58, and it-2 to it-9
+were built on 2026-12-23 before 22:00. The date "2026-12-24" on it-0, it-1
+and the "Total limit" decision was written into the plan by commits of 2026-12-23
+14:17 and 14:26 UTC, so it is one day ahead of the commit dates. The
+approvals came before the build.
 
 Consequences of it-7 and it-8 being open, wherever the body says otherwise:
 
 - Every sentence about the Vibe hook (`scripts/am-vibe-spawn-guard-hook.sh`,
   `~/.vibe/hooks.toml`, the `seen` event sent by Vibe, the Vibe halves of
-  REQ-6, REQ-7, REQ-9, REQ-10 and REQ-22) describes planned work. The file
+  REQ-6, REQ-7, REQ-8, REQ-9, REQ-10 and REQ-22) describes planned work. The file
   `server/test/vibe-spawn-guard-hook.test.mjs` does not exist yet.
 - A Vibe pane gets the memory budget and no spawn limit. Its
   `resources.subagents.alive` and `total` are `null` and the header says
@@ -88,9 +91,10 @@ Consequences of it-7 and it-8 being open, wherever the body says otherwise:
   `server/test/repin.test.mjs` holds no Codex-cap test.
 - Manual run 1 of section 10 is run in a Claude pane only until it-7 is built.
 
-As built: where the code differs from, or adds to, the text below. Each item
-is covered by tests and described in `README.md` ("Limit subagents and memory
-per session") unless it names another document.
+As built: where the code differs from, or adds to, the text below. Items 1 to
+6 and 10 are described in `README.md` ("Limit subagents and memory per
+session"); the 64 `aliveKeys` cap and item 7 are in `docs/development.md`;
+items 8, 9 and 11 are recorded here only.
 
 1. **Settings at start (section 7, REQ-11).** Until one read of the stored
    `resourceGuard` since start was good, there is no last good value. The
@@ -109,8 +113,12 @@ per session") unless it names another document.
    save that omits `resourceGuard`, or sends back unchanged the placeholder
    that `GET /api/config` returned (the Settings page saves the whole
    config), keeps the stored value and the problem note: nothing is derived
-   from the placeholder. A save with any changed guard value stores the
-   guard and ends the state.
+   from the placeholder. A save that changes a limit and still carries the
+   placeholder's `enabled: false` (an edited field on the Settings form) is
+   refused with HTTP 400: storing it would switch the guard off unasked. A
+   save with the guard switched on, or `{ "enabled": false }` alone, stores
+   the guard and ends the state; the keeper logs whether the guard is then
+   enforcing or switched off.
 3. **A pane stop that fails (F2 step 6, REQ-20).** The stage is kept, not
    cleared. `stopPane` answers `sent`, `not-running` or `kill-failed`; a
    failed or throwing stop is retried once on a later sample; after the
@@ -505,9 +513,10 @@ Slot keys, from the probes:
 | Vibe | `tool_call_id` of the `agents.spawn` call | the child's `session_id` |
 
 `parentKey` is one of three: the live key of the subagent that made the
-spawn; `null` for the main agent; or the marker `'unknown'`. A pending slot
-gets it from the acquire (Claude: `agent_id` of the `PreToolUse`; Vibe: the
-`session_id` of the `pre_tool` when it has a `parent_session_id`).
+spawn; `null` for the main agent; or the marker `'unknown'`. The hook sends
+it with the acquire (Claude: `agent_id` of the `PreToolUse`; Vibe: the
+`session_id` of the `pre_tool` when it has a `parent_session_id`); as built
+the counter does not store it ("Build status", item 6).
 
 The pending key and the live key are different ids and no hook event carries
 both at the start. A start binds a pending slot in this order:
@@ -518,9 +527,8 @@ both at the start. A start binds a pending slot in this order:
 
 The live slot's `parentKey` is, in this order: for Claude the
 `parentAgentId` of the subagent's `meta.json` when readable
-(`server/src/traces.js:3865`); the pending slot's `parentKey` when rule 1
-bound it; otherwise `'unknown'`, because a slot bound by rule 2 may belong to
-another spawn. With rule 2 a pending
+(`server/src/traces.js:3865`); otherwise `'unknown'`, because a slot bound
+by rule 2 may belong to another spawn. With rule 2 a pending
 slot that never starts can be bound in place of the real one; the real one
 then stays pending until it is settled or expires (section 1, known limits).
 
@@ -828,9 +836,9 @@ from `server/` with `node ../scripts/run-suites.mjs <suite>`, and
 `npm run verify` at the root before push. Each iteration is one commit set with
 its own approval.
 
-**it-0-approvals** - section 2. Completed 2026-12-24.
+**it-0-approvals** - section 2. Completed 2026-12-23 (UTC; see "Build status", Dates).
 
-**it-1-probes** - Completed 2026-12-24, results in section 1. No code. One
+**it-1-probes** - Completed 2026-12-23 (UTC), results in section 1. No code. One
 Vibe probe (a child's own tool calls, a cancelled child) could not run and
 opens it-7.
 
