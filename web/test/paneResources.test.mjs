@@ -12,7 +12,7 @@ const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-pane-resources-'));
 const out = path.join(tmp, 'paneResources.mjs');
 await build({ entryPoints: [path.join(WEB, 'src/paneResources.ts')], outfile: out, bundle: true, format: 'esm', platform: 'neutral' });
-const { describeResources, reduceResources } = await import(pathToFileURL(out).href);
+const { describeResources, reduceResources, resourceLabel } = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
 
 const GIB = 1073741824;
@@ -98,4 +98,14 @@ test('a pane whose first sample failed shows "memory not measured" and the figur
   assert.equal(d.memory, 'memory not measured');
   assert.equal(d.stale, true);
   assert.equal(d.mark, null);
+});
+
+// REQ-15: the header's accessible name replaces its content for a screen reader, so it carries the mark.
+test("the header's accessible name carries the figures, the over-budget label and 'not updated'", () => {
+  const ok = resourceLabel(describeResources(res()));
+  assert.equal(ok, 'Resources: 2 of 3 subagents alive · 5 started · 1.2 GiB now, 1.8 GiB peak');
+  const soft = resourceLabel(describeResources(res({ memory: { ...res().memory, state: 'over-soft' } })));
+  assert.match(soft, /1\.2 GiB now.* · over soft memory limit$/);
+  const hard = resourceLabel(describeResources(res({ memory: { ...res().memory, state: 'over-hard' } }), true));
+  assert.match(hard, / · not updated · over hard memory limit$/);
 });

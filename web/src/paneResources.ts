@@ -46,3 +46,11 @@ export function describeResources(r: AgentResources | null | undefined, pollStal
     : m.state === 'over-soft' ? { label: 'over soft memory limit', level: 'soft' as const } : null;
   return { subagents, started, memory: `${formatBytes(m.rssBytes)} now, ${formatBytes(m.peakBytes)} peak`, stale, unguarded, mark };
 }
+
+/** The figures as one line, as the header shows them. */
+export const resourceLine = (d: ResourceText): string =>
+  [d.subagents, d.started, d.memory, d.unguarded].filter(Boolean).join(' · ');
+
+/** The header's accessible name. It replaces the content for a screen reader, so it carries "not updated" and the over-budget label too. */
+export const resourceLabel = (d: ResourceText): string =>
+  `Resources: ${[resourceLine(d), d.stale ? 'not updated' : null, d.mark?.label].filter(Boolean).join(' · ')}`;

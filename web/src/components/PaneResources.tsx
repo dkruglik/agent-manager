@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import * as api from '../api';
-import { describeResources, reduceResources, type ResourceState } from '../paneResources';
+import { describeResources, reduceResources, resourceLabel, resourceLine, type ResourceState } from '../paneResources';
 
 const POLL_MS = 5000;
 
@@ -22,9 +22,9 @@ export default function PaneResources({ id, active }: { id: string; active: bool
   }, [id, active]);
   const d = active ? describeResources(state.res, state.stale) : null;
   if (!d) return null;
-  const text = [d.subagents, d.started, d.memory, d.unguarded].filter(Boolean).join(' · ');
+  const text = resourceLine(d);
   return (
-    <span className="ph-res" title={text} aria-label={`Resources: ${text}`}>
+    <span className="ph-res" title={text} aria-label={resourceLabel(d)}>
       <span className="ph-res-text">{text}</span>
       {d.stale && <span className="ph-res-stale">not updated</span>}
       {d.mark && <span className={`ph-res-mark ${d.mark.level}`}>{d.mark.label}</span>}
