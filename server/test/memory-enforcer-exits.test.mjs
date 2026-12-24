@@ -205,9 +205,9 @@ test('a stop that was sent and is within its escalation wait keeps its stage whe
   assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
 });
 
-// R6-I2: a stop that is sent is never silent: one "stopped" notice per pane launch, also after a
-// "could not stop" of that launch, and a log line for every sent stop.
-test('a first stop that throws and a second that is sent give a "stopped" notice after the "could not stop" one', async () => {
+// R6-I2, R7-I1: a stop that is sent is never silent, and a give-up is always the last word: one "stopped"
+// notice per pane launch, also after a "could not stop", and one give-up notice per launch after either.
+test('a first stop that throws, a second that is sent and a pane that survives: could not stop, stopped, then the give-up notice', async () => {
   const r = rig();
   r.mb.a = 3000; r.stopThrows = new Error('boom');
   await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
@@ -217,10 +217,13 @@ test('a first stop that throws and a second that is sent give a "stopped" notice
   assert.equal(r.stops.length, 2);
   assert.equal(r.couldNot().length, 1);
   assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
-  assert.match(r.notes.at(-1).title, /stopped/, 'the last word is what happened');
+  assert.match(r.notes.at(-1).title, /stopped/, 'a stop was sent');
   assert.equal(r.logs.filter((l) => /stop sent to a\b/.test(l)).length, 1);
-  await r.advance(WAIT); await r.run(['a']); // give-up: only logged
-  assert.equal(r.couldNot().length, 1);
+  await r.advance(WAIT); await r.run(['a']); // the pane survived: the give-up speaks last
+  assert.equal(r.couldNot().length, 2);
+  assert.match(r.notes.at(-1).body, /stopping the pane did not end it\. The guard leaves it alone until /);
+  for (let i = 0; i < 3; i++) { await r.advance(WAIT); await r.run(['a']); }
+  assert.equal(r.couldNot().length, 2, 'one give-up notice per launch');
 });
 
 test('every sent stop is logged, also the ones after the launch\'s "stopped" notice', async () => {
@@ -319,7 +322,7 @@ test('a stop refused for a shared Codex task gives up at once with one notice th
   await r.run(['a']);
   assert.equal(r.stops.length, 1);
   assert.equal(r.couldNot().length, 1);
-  assert.match(r.couldNot()[0].body, /runs on the shared server\. The guard leaves it alone until it is below its hard limit and is not the total target\.$/);
+  assert.match(r.couldNot()[0].body, /runs on the shared server \(codex-shared-stop-unsupported\)\. The guard leaves it alone until it is below its hard limit and is not the total target\.$/);
   await r.advance(WAIT); await r.run(['a']);
   assert.equal(r.stops.length, 1, 'no second stop');
 });
@@ -327,7 +330,7 @@ test('a stop refused for a shared Codex task gives up at once with one notice th
 // R6-S4: only that refusal ends the tries; any other 409 is a failed try like the rest.
 test('a stop that throws another 409 is tried again before the guard gives up', async () => {
   const r = rig();
-  r.mb.a = 3000; r.stopThrows = Object.assign(new Error('session is not running'), { statusCode: 409, code: 'input-not-ready' });
+  r.mb.a = 3000; r.stopThrows = Object.assign(new Error('the pane is busy'), { statusCode: 409, code: 'some-other-refusal' });
   await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
   await r.run(['a']);
   assert.doesNotMatch(r.couldNot()[0].body, /leaves it alone/);

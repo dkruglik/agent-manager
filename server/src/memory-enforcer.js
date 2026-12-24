@@ -15,8 +15,8 @@ import { PANE_STATE, TOTAL_STATE, mib, createNotifier } from './pane-memory.js';
 export const KILL_GRACE_MS = 5000;
 // Phases of a pane's stage: SIGTERM sent and the kill timer pending; the grace is
 // over and a later sample may stop the pane; a stop was tried (it may have failed);
-// the stop tries are used up, or a stop was refused, and the guard leaves the pane alone until it is below
-// the limit that made it a target. Cause 'hard': it is below its hard limit and is not
+// the stop tries are used up, or a stop was refused, and the guard leaves the pane alone
+// until it is below the limit that made it a target. Cause 'hard': it is below its hard limit and is not
 // the total target at that moment (if it is, its cause switches to 'total' in place).
 // Cause 'total': its own state is OK. The total falling under its limit does not end it.
 export const STAGE = Object.freeze({ GRACE: 'grace', READY: 'ready', STOPPING: 'stopping', GIVEN_UP: 'given-up' });
@@ -38,6 +38,7 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
   const notified = new Map(); // id -> host that already got the stage 1 notification
   const stopNoted = new Map(); // id -> host that already got a "could not stop" notification
   const stoppedNoted = new Map(); // id -> host that already got a "stopped" notification
+  const gaveUpNoted = new Map(); // id -> host that already got the give-up notification
   const note = createNotifier(ports.notifyOperator, log);
 
   // Each pid is re-read just before its signal; a changed start time means
@@ -121,14 +122,12 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     announceCutBack(session, entry, await signalAll(choice.members, 'SIGTERM'));
   }
 
-  // One "could not stop" notice per pane launch, whatever the stage; later failures are only logged.
-  // `leftAlone` is true for the give-up notice.
-  function couldNotStop(session, entry, st, why, leftAlone) {
+  // A failed stop try: one "could not stop" notice per pane launch; later failures are only logged.
+  function couldNotStop(session, entry, why) {
     const text = `${label(session)} (${session.id}) is at ${mib(entry.rssBytes)} and is still over its limit; ${why}.`;
     if (stopNoted.get(session.id) === entry.host) { log(`[resource-guard] ${text}`); return; }
     stopNoted.set(session.id, entry.host);
-    const tail = leftAlone ? ` The guard leaves it alone until ${exitText(st)}.` : '';
-    note({ title: `Memory guard could not stop ${label(session)}`, body: text + tail });
+    note({ title: `Memory guard could not stop ${label(session)}`, body: text });
   }
 
   // Every sent stop is logged; the "stopped" notice is one per pane launch, also after a
@@ -150,12 +149,17 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
   // What ends the given-up phase, for the notice and the log.
   const exitText = (st) => (st.cause === 'hard' ? 'it is below its hard limit and is not the total target' : 'it is below its soft limit');
 
-  // The stop tries are used up, or a stop cannot succeed. The "could not stop" notice is one per launch;
-  // when a failed stop already sent it, the give-up is only logged (two log lines).
+  // The stop tries are used up, or a stop cannot succeed. The give-up has its own notice, one per
+  // launch, whatever was said before: it is the last word on a pane the guard leaves alone.
   function giveUp(session, entry, st, why) {
     st.phase = STAGE.GIVEN_UP;
     log(`[resource-guard] giving up on stopping ${session.id}; it is guarded again once ${exitText(st)}`);
-    couldNotStop(session, entry, st, why || (st.stopSent ? 'stopping the pane did not end it' : 'the pane could not be stopped'), true);
+    const cause = why || (st.stopSent ? 'stopping the pane did not end it' : 'the pane could not be stopped');
+    const text = `${label(session)} (${session.id}) is at ${mib(entry.rssBytes)} and is still over its limit; ${cause}.`;
+    if (gaveUpNoted.get(session.id) === entry.host) { log(`[resource-guard] ${text}`); return; }
+    gaveUpNoted.set(session.id, entry.host);
+    stopNoted.set(session.id, entry.host);
+    note({ title: `Memory guard could not stop ${label(session)}`, body: `${text} The guard leaves it alone until ${exitText(st)}.` });
   }
 
   // The one refusal the stop port has: a Codex pane bound to the shared server (runner.js stop()).
@@ -170,12 +174,12 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     st.retryAt = clock() + ports.stopEscalateMs() + KILL_GRACE_MS;
     try {
       const outcome = await stopPane(session.id);
-      if (outcome === 'kill-failed') couldNotStop(session, entry, st, 'stopping the pane failed: the kill failed (see the server log)', false);
+      if (outcome === 'kill-failed') couldNotStop(session, entry, 'stopping the pane failed: the kill failed (see the server log)');
       else if (outcome !== 'sent') log(`[resource-guard] stopping ${session.id} sent no kill (the stop answered ${String(outcome)})`);
       else onStopSent(session, entry, st, rest);
     } catch (e) {
-      if (cannotSucceed(e)) giveUp(session, entry, st, `stopping the pane failed: ${reason(e)}`);
-      else couldNotStop(session, entry, st, `stopping the pane failed: ${reason(e)}`, false);
+      if (cannotSucceed(e)) giveUp(session, entry, st, `stopping the pane failed: ${reason(e)} (${e.code})`);
+      else couldNotStop(session, entry, `stopping the pane failed: ${reason(e)}${e && e.code ? ` (${e.code})` : ''}`);
     }
   }
 
@@ -221,6 +225,6 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     async tick(session, host, { startedAt = clock() } = {}) {
       try { await run(session, host, startedAt); } catch (e) { log(`[resource-guard] enforcing ${session && session.id} failed: ${reason(e)}`); }
     },
-    clear(id) { clearStage(id); notified.delete(id); stopNoted.delete(id); stoppedNoted.delete(id); },
+    clear(id) { clearStage(id); notified.delete(id); stopNoted.delete(id); stoppedNoted.delete(id); gaveUpNoted.delete(id); },
   };
 }

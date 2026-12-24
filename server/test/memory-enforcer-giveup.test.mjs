@@ -56,14 +56,16 @@ function rig(settings = {}) {
   return out;
 }
 
-test('a pane that is a target only through the total and cannot be stopped: 2 stops, one cut-back, one "could not stop" notice in 10 minutes', async () => {
+test('a pane that is a target only through the total and cannot be stopped: 2 stops, one cut-back, one failure notice and one give-up notice in 10 minutes', async () => {
   const r = rig({ memoryTotalBytes: 1800 * MIB }); // 2000 MiB: above soft (1.5 GiB), below hard (2.5 GiB), over the total
   r.stopThrows = new Error('codex-shared-stop-unsupported');
   for (let t = 0; t < 600_000; t += 5000) { await r.run(); await r.advance(5000); }
   assert.equal(r.stops.length, 2, 'stop attempts');
   assert.equal(r.signals.filter(([, s]) => s === 'SIGTERM').length, 2, 'one cut-back (two victims)');
   assert.equal(r.guard().filter((n) => /cut back/.test(n.title)).length, 1);
-  assert.equal(r.couldNot().length, 1);
+  assert.equal(r.couldNot().length, 2);
+  assert.doesNotMatch(r.couldNot()[0].body, /leaves it alone/);
+  assert.match(r.couldNot()[1].body, /leaves it alone until it is below its soft limit\.$/);
 });
 
 test('a stop that throws once and a pane that drops and regrows over its hard limit: stage 1 comes before any stop', async () => {
