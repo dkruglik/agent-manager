@@ -159,3 +159,13 @@ test('R6-I1: a problem that ends with the guard switched off is logged as such',
   keeper.normalize({ enabled: false });
   assert.ok(logs.some((m) => /a valid resourceGuard is in force; the guard is switched off/.test(m)), logs.join('\n'));
 });
+
+test('R7-S6: the line that a problem ended is logged once, not on every good read', () => {
+  const logs = [];
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
+  keeper.normalize({ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB });
+  keeper.normalize({ maxLiveSubagents: 4 });
+  keeper.normalize({ maxLiveSubagents: 4 });
+  keeper.normalize({ maxLiveSubagents: 5 });
+  assert.equal(logs.filter((m) => /a valid resourceGuard is in force/.test(m)).length, 1, logs.join('\n'));
+});

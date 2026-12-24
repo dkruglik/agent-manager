@@ -398,7 +398,7 @@ test('R6-I1: a page save with one changed limit and the guard still off beside a
   assert.equal(on.body.resourceGuardEnforcing, true);
 });
 
-test('R6-I1: only { enabled: false } beside an invalid stored guard stores the defaults switched off, and the keeper logs it', async (t) => {
+test('R6-I1: only { enabled: false } beside an invalid stored guard stores the defaults switched off', async (t) => {
   const env = await bootInvalidGuard(t);
   const r = await env.save({ resourceGuard: { enabled: false } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -406,6 +406,19 @@ test('R6-I1: only { enabled: false } beside an invalid stored guard stores the d
   assert.equal(r.body.resourceGuardEnforcing, false);
   assert.equal(stored(env).resourceGuard.enabled, false);
   assert.equal(stored(env).resourceGuard.memoryHardBytes, 2684354560);
+});
+
+// R7-S6: the refusal belongs to the measure-only state. With a good value the page shows the real values.
+test('R7-S6: after a good value with the guard off, a limit edit beside a file gone invalid is stored, not refused', async (t) => {
+  const env = await boot(t);
+  assert.equal((await env.save({ resourceGuard: { enabled: false } })).status, 200);
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
+  const page = (await env.config()).body;
+  assert.equal(page.resourceGuard.enabled, false, 'the last good value is shown');
+  const r = await env.save({ ...page, resourceGuard: { ...page.resourceGuard, maxLiveSubagents: 6 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(stored(env).resourceGuard.maxLiveSubagents, 6);
+  assert.equal(stored(env).resourceGuard.enabled, false);
 });
 
 test('R3-I1: a whole valid resourceGuard replaces an invalid stored one and enforcement resumes', async (t) => {
@@ -457,7 +470,7 @@ test('W-1: GET and PUT answers say whether the guard enforces, beside the proble
   const put2 = await ok.save({ archive: { after: 'month' } });
   assert.equal(put2.status, 200, JSON.stringify(put2.body));
   assert.equal(put2.body.resourceGuardEnforcing, true, 'the PUT answer says it enforces, not just that there is no problem');
-  // After a good value a page save heals the file: the last good settings are written back.
+  // After a good value a save without the key heals the file: the last good settings are written back.
   assert.equal(put2.body.resourceGuardProblem, null);
   assert.equal(stored(ok).resourceGuard.memoryHardBytes, 2684354560);
 });
