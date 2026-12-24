@@ -206,8 +206,10 @@ number is a guard value, not exact accounting.
   once. You get at most one "stopped" and one "could not stop" notification
   per pane launch; a later stop or failure in the same launch is only logged
   (every sent stop is logged). When AM gives up on a pane, that is a
-  notification of its own, once per launch, and it says until when the pane
-  is left alone. A pane given up at its own hard limit is
+  notification of its own with the same title, "Memory guard could not stop
+  <pane>"; its text says until when the pane is left alone. The "stopped"
+  and the give-up notification are each sent unless they were the last of
+  the two for that launch, so the last one tells what happened last. A pane given up at its own hard limit is
   guarded again once it is below that limit and is not the pane chosen for the
   total limit; if it is that pane at that moment, it stays given up until it
   is below its own soft limit. A pane given up through the total limit is
@@ -340,8 +342,11 @@ The Codex started total can be up to 60 seconds old.
   switch the guard off unasked. To end the state, tick "Guard enabled" first,
   then set your limits. The tick stores the defaults, switched on, and they
   apply to running panes at the next sample: if your limits are higher than
-  the defaults, correct the file by hand instead, so that no pane is stopped
-  in between. To store the guard switched off, send
+  the defaults, correct `resourceGuard` in `am-config.json` by hand instead,
+  so that no pane is stopped in between. The file is read again within 30
+  seconds. Reload the Settings page before you save anything: a page opened
+  before the correction still holds the defaults with the guard off, and
+  "Keep mine" on its save conflict would store them. To store the guard switched off, send
   `{ "resourceGuard": { "enabled": false } }` to `PUT /api/config`, or tick
   and untick "Guard enabled".
 - On a host that hides `/proc` entries from the server's user, the memory of a

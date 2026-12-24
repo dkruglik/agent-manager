@@ -2362,9 +2362,6 @@ setResourceGuardSource(() => resourceGuardKeeper.current());
 const guardOfFile = (stored) => (stored.unreadable
   ? resourceGuardKeeper.unreadable(stored.unreadable)
   : resourceGuardKeeper.normalize(stored.value?.resourceGuard));
-// A stored value read without touching the keeper, judged by the keeper's own
-// check; an invalid one gives the keeper's current values (for display only).
-const guardOfStored = (stored) => (checkStoredResourceGuard(stored?.resourceGuard) ? resourceGuardKeeper.current() : normalizeResourceGuard(stored?.resourceGuard));
 // What a sent resourceGuard is while there is no good value and the stored one is invalid (asked
 // only then). In that state
 // GET /api/config shows the measure-only placeholder (the defaults, guard off), and a form built
@@ -2373,8 +2370,9 @@ const guardOfStored = (stored) => (checkStoredResourceGuard(stored?.resourceGuar
 // with other keys, as an edited limit on that form does; storing it would switch the guard off
 // unasked. 'chosen': anything else, `{ enabled: false }` alone included.
 const GUARD_PLACEHOLDER_REFUSAL = 'the stored resourceGuard is not valid, so the values shown are placeholders with the guard off: '
-  + 'switch the guard on to store limits (on the Settings page: tick "Guard enabled", or put the limit back), '
-  + 'or send only { "enabled": false } to store it switched off';
+  + 'switch the guard on to store limits (on the Settings page: tick "Guard enabled"), '
+  + 'or send only { "enabled": false } to store it switched off. On the Settings page, putting the limit back '
+  + 'stores nothing for the guard and lets other settings be saved.';
 const placeholderAnswer = (sent) => {
   const shown = resourceGuardKeeper.current();
   const sentKeys = Object.keys(sent);
@@ -2544,7 +2542,8 @@ api.put('/api/config', async (req, res) => {
     const body = commit.refused.body;
     // A refusal answers with what is actually stored, so the client can show the
     // difference instead of guessing.
-    if (body.value) body.value = { ...normalizeAmConfig(body.value, guardOfStored(body.value)), defaultArtifactsSpace: defaultArtifactsSpace() };
+    // The stored copy is a read of the file: it goes through the keeper, so the note beside it is current.
+    if (body.value) body.value = { ...normalizeAmConfig(body.value, guardOfFile({ value: body.value })), defaultArtifactsSpace: defaultArtifactsSpace() };
     // The guard note rides along, so a client that takes the stored copy shows the right note.
     return res.status(commit.refused.status).json({ ...body, resourceGuardProblem: resourceGuardKeeper.problem(), resourceGuardEnforcing: resourceGuardKeeper.enforcing() });
   }

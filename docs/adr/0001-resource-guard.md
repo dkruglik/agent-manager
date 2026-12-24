@@ -47,7 +47,7 @@ create a cgroup per pane.
   sends them back unchanged, or leaves `resourceGuard` out, keeps the stored
   value, and a changed limit that still carries the placeholder's
   `enabled: false` is refused with HTTP 400, so the Settings page cannot
-  store a switched-off guard by accident. Any other body stores a value and
+  store a switched-off guard by accident. Any other valid body stores a value and
   ends the state: one with `enabled: true`, `{ "enabled": false }` alone, or a
   partial body without `enabled` (completed from the defaults, so the guard
   is on). If the

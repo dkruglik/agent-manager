@@ -65,7 +65,7 @@ Same check over the API:
 curl -sS -H 'X-AM-Request: 1' "http://localhost:$AM_PORT/api/config" | jq '{resourceGuardProblem, resourceGuardEnforcing}'
 ```
 
-Expected: `resourceGuardProblem` is `null` and `resourceGuardEnforcing` is `true`. If a problem text shows, the stored `resourceGuard` in `am-config.json` is not valid: the guard only measures. In Settings > Resource guard tick "Guard enabled" first, then set your limits (each field is saved when you leave it). The tick stores the defaults, switched on, and they apply to running panes at the next sample; if your limits are higher than the defaults, fix the stored value by hand instead. Then check again. A changed limit with the guard still off is refused. If the text says the settings file could not be read, fix the file: every save is refused until it can be read.
+Expected: `resourceGuardProblem` is `null` and `resourceGuardEnforcing` is `true`. If a problem text shows, the stored `resourceGuard` in `am-config.json` is not valid: the guard only measures. In Settings > Resource guard tick "Guard enabled" first, then set your limits (each field is saved when you leave it). The tick stores the defaults, switched on, and they apply to running panes at the next sample; if your limits are higher than the defaults, fix the stored value by hand instead (it is read again within 30 seconds), then reload the Settings page before saving anything. Then check again. A changed limit with the guard still off is refused. If the text says the settings file could not be read, fix the file: every save is refused until it can be read.
 
 ### 2. The hook is active in a Claude pane
 
