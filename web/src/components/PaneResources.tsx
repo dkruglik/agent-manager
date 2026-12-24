@@ -25,9 +25,9 @@ export default function PaneResources({ id, active }: { id: string; active: bool
   const text = resourceLine(d);
   return (
     <span className="ph-res" role="group" title={text} aria-label={resourceLabel(d)}>
-      <span className="ph-res-text">{text}</span>
-      {d.stale && <span className="ph-res-stale">not updated</span>}
-      {d.mark && <span className={`ph-res-mark ${d.mark.level}`}>{d.mark.label}</span>}
+      <span className="ph-res-text" aria-hidden="true">{text}</span>
+      {d.stale && <span className="ph-res-stale" aria-hidden="true">not updated</span>}
+      {d.mark && <span className={`ph-res-mark ${d.mark.level}`} aria-hidden="true">{d.mark.label}</span>}
     </span>
   );
 }
