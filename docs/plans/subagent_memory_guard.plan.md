@@ -1,6 +1,6 @@
 ---
 name: Subagent and memory guard per session
-overview: "Agent Manager (AM) guards every pane, whatever its prompts say. It samples the memory of each pane's process tree; a soft limit marks the pane and notifies; a hard limit, on agent panes only, stops the heaviest child and then the pane; a total limit across panes denies new subagents and acts on a heavy agent pane. A hook in Claude Code and Vibe asks AM before each subagent spawn, and AM denies it above 3 live subagents per session while the hook can reach AM. Codex gets its native thread cap at the default value. The API and the UI show subagents alive, total started, and memory now and at peak. Reason: an unattended run started 12 subagents with 4 writing at once, and prompt rules cannot stop that."
+overview: "Agent Manager (AM) guards every pane, whatever its prompts say. It samples the memory of each pane's process tree; a soft limit marks the pane and notifies; a hard limit, on agent panes only, stops the heaviest child and then the pane; a total limit across panes denies new subagents and acts on a heavy agent pane. A hook in Claude Code and Vibe asks AM before each subagent spawn, and AM denies it above 3 live subagents per session while the hook can reach AM. Codex gets its native thread cap at the default value. Built so far: everything except the Vibe hook (it-7) and the Codex cap (it-8); see 'Build status' in the body. The API and the UI show subagents alive, total started, and memory now and at peak. Reason: an unattended run started 12 subagents with 4 writing at once, and prompt rules cannot stop that."
 todos:
   - id: it-0-approvals
     content: "Approvals: decisions in section 2 accepted on 2026-12-22, 2026-12-23 and 2026-12-24; no new npm dependency"
@@ -21,7 +21,7 @@ todos:
     content: "Per-session spawn slots (pending, live) and the spawn-guard endpoint: acquire, start, stop, settled, seen, reconcile, sweep, clear on pane exit. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-6-claude-hook
-    content: "Claude hook script on PreToolUse, PostToolUse and PostToolUseFailure (Agent|Task), SubagentStart, SubagentStop and Stop, limited to the pane's own CLI, installed append-only. Built on feature/subagent-memory-guard (2026-12-23)."
+    content: "Claude hook script on PreToolUse, PostToolUse and PostToolUseFailure (matcher Agent), SubagentStart, SubagentStop and Stop, limited to the pane's own CLI, installed append-only. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-7-vibe-hook
     content: "One more Vibe probe after the operator signs Vibe in again; Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Blocked 2026-12-23: needs a signed-in Vibe on the host for the live probe; not started."
@@ -33,7 +33,7 @@ todos:
     content: "API fields on GET /api/agents and GET /api/agents/:id; terminal pane header and Settings group. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-10-docs-verify
-    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane. README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); open: the four manual runs, and review blocker R4-C1 (a Settings save in the measure-only state stores the guard switched off)."
+    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane. README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); review blocker R4-C1 (a Settings save in the measure-only state stored the guard switched off) fixed 2026-12-24. Open: the four manual runs; manual run 1 is Claude-only until it-7 is built."
     status: in_progress
 isProject: false
 ---
@@ -41,11 +41,13 @@ isProject: false
 # Subagent and memory guard per session
 
 Plan written with the `feature-plan` skill (`:create`) on 2026-12-22 and
-revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 7
+revised on 2026-12-23 and 2026-12-24 after `:check` rounds 1 to 8 and after the
+pre-push check of the built branch
 (`docs/plans/reviews/subagent_memory_guard.review.md`). The decisions in
 section 2 are accepted, except the three points marked there as the author's
-reading (see "Assumptions and open questions"); the plan as a whole is a draft until a clean `:check`
-and a human approval of that review.
+reading (see "Assumptions and open questions"). The plan passed `:check` round 8
+and was approved for implementation on 2026-12-23; what was built, what was
+not, and where the code differs from the text below is in "Build status".
 
 This repository is the Agent Manager itself: a plain Node.js ESM server in
 `server/src/` (no TypeScript, no database, no Fastify modules) and a React
@@ -53,6 +55,114 @@ client in `web/`. The sections the skill asks for are kept; "Data model" and
 "Architecture" describe files and in-memory state, not Prisma tables. The
 repository has no product roadmap file and no GitLab project, so the roadmap
 link and the work items (skill sections 6 and 7) are skipped.
+
+## Build status (2026-12-24)
+
+Branch `feature/subagent-memory-guard`. This section is the truth about what
+exists; sections 1 to 11 are the design as approved, and where they differ
+from the code, this section wins.
+
+| Iteration | State |
+|---|---|
+| it-0, it-1 | Completed (approvals and probes) |
+| it-2 to it-6, it-9 | Built and tested |
+| it-7 Vibe hook | **Not built.** Blocked: the probe needs a signed-in Vibe on the host |
+| it-8 Codex cap | **Not built.** Blocked: the key belongs in the image's managed config, and that image change was not approved |
+| it-10 | README, ADR, release guide and the regression test are written. Open: the four manual runs of section 10 |
+
+Dates: the build began after `:check` round 8 passed and the plan was
+approved. The last approvals and the build fall on the same two days
+(2026-12-23 and 2026-12-24, around midnight UTC), so a build dated
+2026-12-23 is not earlier than its approval.
+
+Consequences of it-7 and it-8 being open, wherever the body says otherwise:
+
+- Every sentence about the Vibe hook (`scripts/am-vibe-spawn-guard-hook.sh`,
+  `~/.vibe/hooks.toml`, the `seen` event sent by Vibe, the Vibe halves of
+  REQ-6, REQ-7, REQ-9, REQ-10 and REQ-22) describes planned work. The file
+  `server/test/vibe-spawn-guard-hook.test.mjs` does not exist yet.
+- A Vibe pane gets the memory budget and no spawn limit. Its
+  `resources.subagents.alive` and `total` are `null` and the header says
+  "subagents not counted", like Cursor.
+- `codex-requirements.toml` is unchanged; REQ-13 is not met, and
+  `server/test/repin.test.mjs` holds no Codex-cap test.
+- Manual run 1 of section 10 is run in a Claude pane only until it-7 is built.
+
+As built: where the code differs from, or adds to, the text below. Each item
+is covered by tests and described in `README.md` ("Limit subagents and memory
+per session") unless it names another document.
+
+1. **Settings at start (section 7, REQ-11).** Until one read of the stored
+   `resourceGuard` since start was good, there is no last good value. The
+   guard then runs with the defaults and `enabled: false`: it measures and
+   counts, and enforces nothing ("measure only"). An absent file counts as a
+   good read and gives the defaults, enabled. AM reads the file again every
+   30 s until one read is good. After a good read an unreadable or invalid
+   file keeps the last good values, as section 7 says.
+2. **Settings API (section 8, REQ-17).** `GET /api/config` and the
+   `PUT /api/config` answer (also its 409 body) carry `resourceGuardProblem`
+   (text or `null`) and `resourceGuardEnforcing` (boolean); the Settings group
+   shows the problem. A partial `resourceGuard` in a save is completed from
+   the stored value (from the last good one, or the defaults, when the stored
+   one is invalid), then checked as a whole. An unknown key or `null` is
+   HTTP 400. While the guard only measures and the stored value is invalid, a
+   save that omits `resourceGuard`, or sends back unchanged the placeholder
+   that `GET /api/config` returned (the Settings page saves the whole
+   config), keeps the stored value and the problem note: nothing is derived
+   from the placeholder. A save with any changed guard value stores the
+   guard and ends the state.
+3. **A pane stop that fails (F2 step 6, REQ-20).** The stage is kept, not
+   cleared. `stopPane` answers `sent`, `not-running` or `kill-failed`; a
+   failed or throwing stop is retried once on a later sample; after the
+   second failure, or at once on a refusal (HTTP 409 for a bound shared
+   Codex task), the pane is given up: one "could not stop" notification per
+   launch, and no further action until the pane is below the limit that made
+   it a target. The enforcer records the cause (`hard` or `total`) with the
+   stage.
+4. **Sampling (F1, REQ-18, REQ-19).** One `/proc` snapshot per round serves
+   every pane (`proc-tree.js`). A sample that failed keeps the last figures
+   and sets `memory.stale`; a first sample that failed gives a `memory`
+   object with `null` figures and `stale: true`. After 3 failed samples in a
+   row a pane leaves the total until a sample succeeds, and the list's
+   `resourceGuard` total carries `stale` while any pane is stale.
+   Unreadable `/proc` entries are skipped and counted, with one log line.
+5. **Hook status (section 8).** A Claude pane whose hook is not installed,
+   or whose host lacks `jq` or `curl` (the hook needs both), reports
+   `alive: null` with `subagents.reason` `hook-not-installed` or
+   `hook-tools-missing`.
+6. **Counter (section 5, F4).** A pending slot holds `{ acquiredAt }` only.
+   The hook still sends `parentKey` with an acquire; the counter does not
+   read it, because a start without a readable sidecar is bound to the
+   oldest pending slot by guess, and a guessed parent could let a reconcile
+   drop a running subagent. Such a slot keeps the parent `'unknown'` and is
+   never dropped by a reconcile (the safe direction). `everLive` and
+   `stopped` are one map of key states (live, stopped, early-stop, ended);
+   after an early stop the key ends as "ended" and a later start for it is
+   ignored. Caps per session: 256 live slots, 1024 remembered keys, 64
+   `aliveKeys` in one reconcile; at the live cap a start or `seen` is
+   ignored. A repeated acquire for a key that is already pending answers
+   `allow` again without a second slot.
+7. **Hook timeouts (F8).** The Claude entries are registered with 6 s for
+   `PreToolUse` (the script's own 3 s request limit plus start-up) and 3 s
+   for the other five events, not 5 s. The matcher is `Agent`, the name
+   probed in Claude 2.1.353.
+8. **Modules (section 4).** Also new: `server/src/proc-tree.js`,
+   `protected-set.js`, `spawn-guard-sync.js`, `subagent-ports.js`,
+   `agent-resources.js`; `web/src/paneResources.ts`,
+   `resourceGuardSettings.ts`, `components/PaneResources.tsx` (loaded as its
+   own chunk, with one retry) and `components/ResourceGuardSettings.tsx`.
+9. **Header (REQ-15).** The header's accessible name carries the figures,
+   "not updated" and the over-budget label. Under 760 px the figures are
+   hidden and the mark stays; the full text is in the accessible name and
+   the tooltip.
+10. **Codex total.** A Codex pane's `total` is refreshed at most every 60 s.
+11. **Tests.** The suite runner binds test servers to loopback and switches
+    the Claude model probe off.
+
+Decided in the code without an owner's decision on record, for the owner to
+confirm: items 1 (measure only at start), 3 (give up after a second failed
+stop), 4 (three failed samples take a pane out of the total) and 6 (the 256
+cap).
 
 ## 1. Context
 
@@ -218,7 +328,7 @@ Known limits, stated up front:
 | Hard-limit action | Accepted 2026-12-22: stop the heaviest descendant that is not the CLI (with its own descendants); if the pane is still a target afterwards, stop the pane. A pane is a target for its own hard limit or for the total (next rows) |
 | Hook cannot reach AM | Accepted 2026-12-22: allow the spawn and log it |
 | Default memory budget | Accepted 2026-12-22: soft 1.5 GiB, hard 2.5 GiB per pane |
-| CLI scope | Accepted 2026-12-22: hooks for Claude and Vibe; Codex gets the native cap; Cursor has the memory budget only |
+| CLI scope | Accepted 2026-12-22: hooks for Claude and Vibe; Codex gets the native cap; Cursor has the memory budget only. Built so far: the Claude hook (see "Build status") |
 | Panes the hard limit acts on | Accepted 2026-12-23: agent CLIs only. A shell pane is sampled, marked and notified; AM never stops anything in it |
 | Total limit | Accepted 2026-12-23, bounded 2026-12-24: the sum counts every pane. At or above the total (default 4.5 GiB, kept) AM denies new spawns and notifies (at most once in 10 minutes). It runs the hard-limit action only on an agent pane that is itself at or above its soft limit: the heaviest of those. An agent pane under its soft limit is never stopped for the total. Author's reading of the decision, for the owner to confirm at the review: (a) with a per-agent override the heaviest pane of all can be under its raised soft limit, and the heaviest pane over its own soft limit is then taken; (b) the pane taken for the total goes through both stages, so it can be stopped while under its own hard limit; (c) while the total stays over its limit, agent panes over their soft limit are taken one after another |
 | Default subagent limit | 3 live subagents per session, nested ones included (from the task) |
@@ -270,7 +380,7 @@ server/src/pane-memory.js            process tree walk, RSS sum, peak, limit sta
 server/src/memory-enforcer.js        stage decisions, protected set, signal port
 server/src/spawn-guard.js            per-session slots: acquire, start, stop, reconcile
 scripts/am-spawn-guard-hook.sh       Claude hook
-scripts/am-vibe-spawn-guard-hook.sh  Vibe hook
+scripts/am-vibe-spawn-guard-hook.sh  Vibe hook (it-7, not built)
 ```
 
 Changed files: `server/src/runner.js` (start and stop the sampler with the
@@ -278,7 +388,7 @@ host, clear state on exit, install the hooks), `server/src/index.js`
 (endpoint, override route, API fields, `resourceGuard` in `normalizeAmConfig`
 and `PUT /api/config`), `server/src/api-validation.js` (the key list of
 `/api/config`, line 130), `server/src/config.js` (`processNames`,
-`isAgentCli`), `codex-requirements.toml`, `web/src/api.ts`
+`isAgentCli`), `codex-requirements.toml` (it-8, not built), `web/src/api.ts`
 (`AmConfig`, agent type), `web/src/components/SettingsView.tsx`,
 `web/src/components/TerminalPane.tsx`, `README.md`.
 
@@ -380,7 +490,7 @@ No database. State and files:
 | `am-config.json`, key `resourceGuard` | instance settings (section 7) | durable |
 | session record, key `resourceGuard` | optional per-agent override | durable |
 | memory, per session | `rssBytes`, `peakBytes`, `state`, `sampledAt`, `softNotifiedAt`, `hardStage`, `signalled` | until the pane exits; all reset on a new launch |
-| memory, per session | pending slots: key to `{ acquiredAt, parentKey }` | until bound, settled, expired or cleared |
+| memory, per session | pending slots: key to `{ acquiredAt }` (as built; see "Build status", item 6) | until bound, settled, expired or cleared |
 | memory, per session | live slots: key to `{ startedAt, lastSeenAt, parentKey }` | until stopped, reconciled, swept or cleared |
 | memory, per session | `total` (subagents started), `unguardedAllows`, `everLive` (every key that was live in this launch), `stopped` (the keys whose stop event AM processed) | until the pane exits |
 | memory, instance | `totalNotifiedAt` (time of the last total notification) | until the server stops |
@@ -478,8 +588,11 @@ never stopped for memory that a shell pane or many small panes hold.
 5. If stage 1 finds no unprotected descendant (the CLI itself holds the
    memory), nothing is signalled in that sample and stage 2 runs on the next
    sample if the pane is still a target.
-6. A `stopPane` that throws is logged; the stage is cleared so the next
-   sample starts again.
+6. A `stopPane` that fails or throws is logged and the stage is kept. The
+   stop is tried once more on a later sample; after a second failure, or at
+   once when the stop is refused (a bound shared Codex task), the pane is
+   given up: one "could not stop" notification per launch, and nothing more
+   until the pane is below the limit that made it a target.
 7. A shell pane over its hard limit reports `over-hard`; nothing in it is
    signalled. It gets no notification beyond the soft-limit one of F1.
 
@@ -624,8 +737,8 @@ nothing else, so every existing byte is kept; when the file does not end
 with a newline it writes one first; a missing file is created. A
 file that does not parse is left unchanged and logged. Both run at server
 start. A user-level Vibe hooks file needs no trust step (section 1). Every
-AM hook entry has a timeout of 5 s, like the existing ones
-(`server/src/runner.js:1540`). The Vibe `seen` marker files live in one
+Claude hook entry has a timeout: 6 s for `PreToolUse`, which waits up to 3 s
+for AM, and 3 s for the other events. The Vibe `seen` marker files live in one
 folder per run under `$TMPDIR`; AM removes that folder when the pane exits.
 
 **F9. Operation log.** Every hook call is a write and is recorded in the
@@ -661,8 +774,9 @@ one", `server/src/index.js:2422`): an empty guard would mean defaults, and a
 silent return to defaults is the failure to avoid. The stored value is read
 inside the same revision-guarded commit that writes the new settings
 (`index.js:2426-2433`), so two saves cannot interleave. An invalid stored
-value keeps the last good settings and logs, as `loadAgentPermissions` does
-(`server/src/config.js:257`).
+value keeps the last good settings and logs. When no read since start was
+good there is no last good value: the guard then only measures, and a save
+never stores the placeholder it runs with ("Build status", items 1 and 2).
 
 The per-agent override holds `maxLiveSubagents`, `memorySoftBytes` and
 `memoryHardBytes`; missing keys fall back to the instance value. The merged
@@ -696,8 +810,10 @@ instance `memoryTotalBytes`:
 }
 ```
 
-- `alive`: a number for Claude and Vibe panes; `null` for every other CLI.
-- `total`: Claude and Vibe from the guard, Codex from the roster, `null` for
+- `alive`: a number for Claude panes, and for Vibe panes once it-7 is built;
+  `null` for every other CLI, and with a `reason` when the Claude hook is
+  not active.
+- `total`: Claude (and Vibe after it-7) from the guard, Codex from the roster, `null` for
   every other CLI.
 - `memory` is `null` for a session with no local PTY host, and for a pane
   that has not been sampled yet.
@@ -718,7 +834,7 @@ its own approval.
 Vibe probe (a child's own tool calls, a cancelled child) could not run and
 opens it-7.
 
-**it-2-guard-settings** - Tests first, new
+**it-2-guard-settings** - Built. Tests first, new
 `server/test/resource-guard-config.test.mjs` (unit) and
 `server/test/resource-guard-api.test.mjs` (HTTP):
 - "missing settings give the documented defaults" (REQ-11)
@@ -737,7 +853,7 @@ opens it-7.
 Implementation: `resource-guard-config.js`, `normalizeAmConfig` and
 `PUT /api/config` in `index.js`, the override route.
 
-**it-3-memory-sampler** - Tests first, new `server/test/pane-memory.test.mjs`
+**it-3-memory-sampler** - Built. Tests first, new `server/test/pane-memory.test.mjs`
 with a fake `readProcessTree`:
 - "the sample is the sum of the whole tree, grandchildren included" (REQ-1)
 - "the peak keeps the highest sample of the launch and resets on a new launch" (REQ-1)
@@ -756,7 +872,7 @@ Implementation: `pane-memory.js`, start and stop with the host in
 `isAgentCli`, moved from `server/src/index.js:1272` with no behaviour change
 and imported back there.
 
-**it-4-hard-limit** - First the fixtures of section 4: the Claude trees are
+**it-4-hard-limit** - Built. First the fixtures of section 4: the Claude trees are
 recorded read-only from live panes; the Vibe and Codex trees are written (no
 Vibe sign-in is needed for this iteration). Tests first, new
 `server/test/memory-enforcer.test.mjs`, over those fixtures:
@@ -779,7 +895,7 @@ Vibe sign-in is needed for this iteration). Tests first, new
 - "descendants that survive the pane stop get SIGKILL" (REQ-4)
 - "a pid whose start time changed is not signalled" (REQ-5)
 - "a shell pane over the hard limit is reported, nothing is signalled, and the hard limit adds no notification to the soft-limit one" (REQ-20)
-- "a stop that throws is logged, the stage is cleared and the sampler keeps running" (REQ-20)
+- "a stop that throws is logged and the stage stays marked: stage 1 does not run again for that launch" (REQ-20)
 - "a pane whose walk failed in this sample is not a target in this sample" (REQ-18)
 - "over the total limit the heaviest agent pane is the target when it is over its soft limit; a heavier shell pane is not" (REQ-19)
 - "over the total limit with every agent pane under its soft limit nothing is signalled or stopped, sample after sample" (REQ-19)
@@ -789,7 +905,7 @@ Vibe sign-in is needed for this iteration). Tests first, new
 - "with the guard disabled nothing is signalled or stopped" (REQ-11)
 Implementation: `memory-enforcer.js`.
 
-**it-5-spawn-counter** - Tests first, new `server/test/spawn-guard.test.mjs`
+**it-5-spawn-counter** - Built. Tests first, new `server/test/spawn-guard.test.mjs`
 and `server/test/spawn-guard-http.test.mjs`:
 - "the 4th spawn is denied with the reason text and the live count" (REQ-6)
 - "a nested spawn counts in the same session" (REQ-6)
@@ -829,7 +945,7 @@ and `server/test/spawn-guard-http.test.mjs`:
 Implementation: `spawn-guard.js`, the endpoint, the exit hook in `runner.js`.
 Time is the injected clock; no test waits on real time.
 
-**it-6-claude-hook** - Tests first, new
+**it-6-claude-hook** - Built. Tests first, new
 `server/test/claude-spawn-guard-hook.test.mjs` (runs the script against a
 local fixture server, with the probe payloads of section 1 as fixtures) and
 additions to `server/test/repin.test.mjs`, which already covers
@@ -854,7 +970,7 @@ Implementation: `scripts/am-spawn-guard-hook.sh`, entries and their own
 presence check in `installClaudeRepinHook`, the real `readSidecar` and
 `readLastWrote` ports.
 
-**it-7-vibe-hook** - Precondition: the operator has signed Vibe in again
+**it-7-vibe-hook** - **Not built (blocked).** Precondition: the operator has signed Vibe in again
 (`vibe --setup`). First, read-only, the probe that could not run in it-1: a
 child that runs a shell command, with a logging user-level hook in a
 temporary `VIBE_HOME` that holds no copy of the sign-in files. It records
@@ -884,7 +1000,7 @@ posts at all is part of manual run 1 (section 10), not of this test list.
 Implementation: `scripts/am-vibe-spawn-guard-hook.sh`, the installer. The
 hook tables are non-strict, so a hook failure allows the call.
 
-**it-8-codex-cap** - Test first, addition to `server/test/repin.test.mjs`,
+**it-8-codex-cap** - **Not built (blocked).** Test first, addition to `server/test/repin.test.mjs`,
 which already reads `codex-requirements.toml` (line 245): "the managed config
 caps open subagent threads at 3" (REQ-13). Implementation: one key in
 `codex-requirements.toml`. Assumption: Codex accepts the key in the managed
@@ -892,7 +1008,7 @@ requirements file. If a Codex binary is available and rejects it, this
 iteration is dropped, REQ-13 is removed, and the overview and README are
 corrected in the same commit.
 
-**it-9-visibility** - Tests first, additions to
+**it-9-visibility** - Built. Tests first, additions to
 `server/test/agent-list.test.mjs` and new `web/test/paneResources.test.mjs`
 and `web/test/resourceGuardSettings.test.mjs`:
 - "a Claude agent reports subagents alive, total, limit and unguarded allows, and memory now and at peak" (REQ-14)
@@ -909,7 +1025,7 @@ Implementation: `resources` in the agent DTO, `web/src/api.ts`,
 per-agent override has no UI in this version; it is set through the API. The
 web change follows the `modern-web-guidance` skill.
 
-**it-10-docs-verify** - A regression guard, addition to
+**it-10-docs-verify** - Documents and test written; manual runs open. A regression guard, addition to
 `server/test/delegation-pipeline.test.mjs`: "a denied spawn in the child's
 transcript leaves the delegation completed, not uncertain" (REQ-16). It
 passes on today's code (`server/src/delegation-scan.js:29-40`) and is there
@@ -927,21 +1043,21 @@ No privacy notice: no personal data is added.
 ## 10. Verification summary
 
 - Unit: settings, sampler, enforcer and slots with injected ports and clock.
-- Integration: the endpoint and the settings routes over HTTP; the two hook
-  scripts against a fixture server with the recorded probe payloads; one real
+- Integration: the endpoint and the settings routes over HTTP; the hook
+  scripts (the Claude one is built, the Vibe one comes with it-7) against a fixture server with the recorded probe payloads; one real
   `/proc` read.
 - Regression: delegation outcome with a denied spawn.
 - Full: `npm run verify`.
-- Manual 1: a prompt that asks for 6 parallel subagents, in a Claude pane and
-  in a Vibe pane. Pass: `resources.subagents.alive` never exceeds 3 in a 1 s
+- Manual 1 (not run yet): a prompt that asks for 6 parallel subagents, in a
+  Claude pane, and in a Vibe pane once it-7 is built. Pass: `resources.subagents.alive` never exceeds 3 in a 1 s
   poll of `GET /api/agents/:id`, all 6 tasks finish, the transcript shows the
   deny reason at least once, and `alive` is 0 at the end.
-- Manual 2: in an agent pane, have the agent start a process that holds more
+- Manual 2 (not run yet): in an agent pane, have the agent start a process that holds more
   than the soft limit: the pane is marked and one notification arrives.
-- Manual 3: with the soft limit lowered to 300 MiB and the hard limit to
+- Manual 3 (not run yet): with the soft limit lowered to 300 MiB and the hard limit to
   600 MiB for one agent through the override route, have the agent start a process that holds 800 MiB: that
   process is stopped, the pane keeps running, the stage clears.
-- Manual 4: the same in a shell pane: the pane is marked and nothing is
+- Manual 4 (not run yet): the same in a shell pane: the pane is marked and nothing is
   stopped.
 
 ## 11. Out of scope / future
@@ -1049,7 +1165,8 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
     once. [Modifiability]
 - **REQ-11** The system shall read `resourceGuard` settings with the defaults
   of section 7, refuse invalid values with HTTP 400, keep the last good
-  values when the stored file is unreadable, and, while `enabled` is `false`,
+  values when the stored file is unreadable or invalid (with no good read
+  since start it only measures: "Build status", item 1), and, while `enabled` is `false`,
   start no stage, stop no pane and deny no spawn (a pane stop that had
   already begun is completed).
   - Scenario: *Given* a request with `memoryHardBytes` below
@@ -1143,23 +1260,23 @@ statted at most once a minute per pane, and only for live slots past
 | REQ-3 | "only the 1.8 GiB child and its own descendants get `SIGTERM`" | `server/test/memory-enforcer.test.mjs` | it-4 |
 | REQ-4 | "the pane is stopped and the operator is notified" | `server/test/memory-enforcer.test.mjs` | it-4 |
 | REQ-5 | "no signal is sent" | `server/test/memory-enforcer.test.mjs` | it-4 |
-| REQ-6 | "the answer is `deny` with the reason" | `server/test/spawn-guard.test.mjs`, `spawn-guard-http.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-6, it-7 |
-| REQ-7 | "a new spawn is allowed", "B is dropped" | `server/test/spawn-guard.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-6, it-7 |
-| REQ-8 | "the session reports 0 alive" | `server/test/spawn-guard.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-7 |
-| REQ-9 | "exits 0 with no decision output" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs`, `spawn-guard-http.test.mjs` | it-5, it-6, it-7 |
-| REQ-10 | "the AM tables appear once" | `server/test/repin.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-6, it-7 |
+| REQ-6 | "the answer is `deny` with the reason" | `server/test/spawn-guard.test.mjs`, `spawn-guard-http.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-5, it-6, it-7 |
+| REQ-7 | "a new spawn is allowed", "B is dropped" | `server/test/spawn-guard.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-5, it-6, it-7 |
+| REQ-8 | "the session reports 0 alive" | `server/test/spawn-guard.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-5, it-7 |
+| REQ-9 | "exits 0 with no decision output" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built), `spawn-guard-http.test.mjs` | it-5, it-6, it-7 |
+| REQ-10 | "the AM tables appear once" | `server/test/repin.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-6, it-7 |
 | REQ-11 | "the answer is HTTP 400", "it is allowed" | `server/test/resource-guard-config.test.mjs`, `resource-guard-api.test.mjs`, `memory-enforcer.test.mjs`, `spawn-guard.test.mjs` | it-2, it-4, it-5 |
 | REQ-12 | "it is denied, and another session's 2nd spawn is allowed" | `server/test/resource-guard-api.test.mjs`, `spawn-guard.test.mjs` | it-2, it-5 |
-| REQ-13 | "`agents.max_concurrent_threads_per_session` is 3" | `server/test/repin.test.mjs` | it-8 |
+| REQ-13 | "`agents.max_concurrent_threads_per_session` is 3" | `server/test/repin.test.mjs` (the Codex-cap test comes with it-8, not built) | it-8 |
 | REQ-14 | "`{ alive: 2, total: 5, limit: 3, unguardedAllows: 0 }`" | `server/test/agent-list.test.mjs` | it-9 |
 | REQ-15 | "a mark with a text label" | `web/test/paneResources.test.mjs` | it-9 |
 | REQ-16 | "the outcome is `completed`" | `server/test/delegation-pipeline.test.mjs` | it-10 |
-| REQ-17 | "the stored limit is still 5" | `server/test/resource-guard-api.test.mjs`, `web/test/resourceGuardSettings.test.mjs` | it-2, it-9 |
+| REQ-17 | "the stored limit is still 5" | `server/test/resource-guard-api.test.mjs` (the Settings page's whole-config save included), `web/test/resourceGuardSettings.test.mjs` | it-2, it-9 |
 | REQ-18 | "the pane still reports 1 GiB and nothing is signalled" | `server/test/pane-memory.test.mjs`, `memory-enforcer.test.mjs` | it-3, it-4 |
 | REQ-19 | "the 1.6 GiB pane is the only target", "nothing is signalled or stopped" | `server/test/pane-memory.test.mjs`, `memory-enforcer.test.mjs`, `spawn-guard.test.mjs` | it-3, it-4, it-5 |
 | REQ-20 | "no signal is sent" | `server/test/pane-memory.test.mjs`, `memory-enforcer.test.mjs` | it-3, it-4 |
 | REQ-21 | "the answer is HTTP 403", "the answer is HTTP 400" | `server/test/spawn-guard-http.test.mjs`, `claude-spawn-guard-hook.test.mjs` | it-5, it-6 |
-| REQ-22 | "the hook posts nothing" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-6, it-7 |
+| REQ-22 | "the hook posts nothing" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-6, it-7 |
 
 ## Assumptions and open questions
 
