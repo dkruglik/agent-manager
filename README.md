@@ -186,8 +186,10 @@ enforces, "The guard keeps its last good settings until this is fixed." The
 state ends when valid settings are read or saved. While the guard only
 measures, Agent Manager retries the read every 30 seconds. When it keeps its
 last good settings there is no timed retry: the file is read again when
-Settings is opened or a setting is saved. A request that leaves `resourceGuard`
-out does not store a guard that is switched off.
+Settings is opened or a setting is saved. While the guard only measures, a
+save that leaves `resourceGuard` out, or sends back unchanged the values
+`GET /api/config` returned, keeps the stored value: it does not store a guard
+that is switched off.
 
 ### Memory limits
 
@@ -327,12 +329,12 @@ The Codex started total can be up to 60 seconds old.
   a process can grow past a limit between two samples.
 - AM protects the agent CLI and its ancestors by process name. A CLI that
   changes its process name may lose that protection.
-- If the stored `resourceGuard` is not valid when Agent Manager starts, any
-  save from the Settings page replaces it with the default values and the guard
-  switched off; the problem note then disappears. Afterwards tick "Guard
-  enabled" and enter your limits again. If the settings file cannot be read,
-  the save is refused. A request that leaves `resourceGuard` out does not do
-  this.
+- If the stored `resourceGuard` is not valid when Agent Manager starts, the
+  Settings page shows the default values with the guard switched off. Saving
+  them unchanged keeps the stored value and the problem note. To end the
+  state, change a guard value (for example tick "Guard enabled") and save, or
+  correct the file by hand. To store exactly the shown values with the guard
+  off, save once with the guard on and once more with it off.
 - On a host that hides `/proc` entries from the server's user, the memory of a
   hidden process and everything it starts (for example `sudo`) is not
   counted, and nothing marks the pane.

@@ -2365,6 +2365,13 @@ const guardOfFile = (stored) => (stored.unreadable
 // A stored value read without touching the keeper, judged by the keeper's own
 // check; an invalid one gives the keeper's current values (for display only).
 const guardOfStored = (stored) => (checkStoredResourceGuard(stored?.resourceGuard) ? resourceGuardKeeper.current() : normalizeResourceGuard(stored?.resourceGuard));
+// True when a sent resourceGuard is, key for key, what the keeper shows now. Only
+// asked while there is no good value: then that is the measure-only placeholder.
+const echoesGuardPlaceholder = (sent) => {
+  const shown = resourceGuardKeeper.current();
+  const keys = Object.keys(shown);
+  return Object.keys(sent).length === keys.length && keys.every((k) => sent[k] === shown[k]);
+};
 // The base a save completes a partial resourceGuard from: the stored value; when
 // that is invalid, the last good one, or, while there never was one, the
 // defaults (never the measure-only placeholder).
@@ -2500,7 +2507,9 @@ api.put('/api/config', async (req, res) => {
     commit = commitSettings(AM_CONFIG_FILE, cfg, baseOf(req), (stored) => {
       // No good value yet and none sent: the stored (invalid) one stays as it is,
       // so the operator still sees the problem; nothing is derived from the placeholder.
-      if (b.resourceGuard === undefined && checkStoredResourceGuard(stored?.resourceGuard) && !resourceGuardKeeper.hasGood()) {
+      // A client that sends back the placeholder it read (the Settings page saves
+      // the whole config) has sent none either.
+      if ((b.resourceGuard === undefined || echoesGuardPlaceholder(b.resourceGuard)) && checkStoredResourceGuard(stored?.resourceGuard) && !resourceGuardKeeper.hasGood()) {
         cfg.resourceGuard = stored.resourceGuard;
         return cfg;
       }

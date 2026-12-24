@@ -350,6 +350,32 @@ test('R3-I1: a save of a body without the resourceGuard key beside an invalid st
   assert.ok((await env.config()).body.resourceGuardProblem, 'still reported');
 });
 
+// R4-C1: the Settings page sends back the whole config it read, the measure-only placeholder included.
+test('R4-C1: a save that echoes the measure-only placeholder beside an invalid stored guard leaves the guard as it is', async (t) => {
+  const env = await bootInvalidGuard(t);
+  const page = (await env.config()).body;
+  assert.equal(page.resourceGuard.enabled, false, 'the page reads the placeholder');
+  const r = await env.save({ ...page, archive: { after: 'week' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const file = stored(env);
+  assert.equal(file.archive.after, 'week');
+  assert.deepEqual(file.resourceGuard, { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, 'the placeholder is not stored');
+  assert.ok(r.body.resourceGuardProblem, 'the save answer still reports the problem');
+  assert.equal(r.body.resourceGuardEnforcing, false);
+  assert.ok((await env.config()).body.resourceGuardProblem, 'still reported');
+});
+
+test('R4-C1: a page save with a changed guard value beside an invalid stored guard stores it and clears the problem', async (t) => {
+  const env = await bootInvalidGuard(t);
+  const page = (await env.config()).body;
+  const r = await env.save({ ...page, resourceGuard: { ...page.resourceGuard, enabled: true } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.resourceGuardProblem, null);
+  assert.equal(r.body.resourceGuardEnforcing, true);
+  assert.equal(stored(env).resourceGuard.enabled, true);
+  assert.equal(stored(env).resourceGuard.memoryHardBytes, 2684354560);
+});
+
 test('R3-I1: a whole valid resourceGuard replaces an invalid stored one and enforcement resumes', async (t) => {
   const env = await bootInvalidGuard(t);
   assert.ok((await env.config()).body.resourceGuardProblem);

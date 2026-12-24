@@ -1,6 +1,6 @@
 # ADR 0001: Resource guard
 
-Status: accepted, 2026-12-22.
+Status: accepted. Decisions taken on 2026-12-22, 2026-12-23 and 2026-12-24.
 
 ## Context
 
@@ -41,11 +41,11 @@ create a cgroup per pane.
 - A CLI that changes its process name can lose its protection.
 - A restart loses the count; panes end at the same time.
 - If the settings file cannot be read at start, or its stored guard is not valid,
-  the guard only measures until valid settings are read or saved. If the stored
-  `resourceGuard` is not valid when Agent Manager starts, any save from the
-  Settings page replaces it with the default values and the guard switched off;
-  the problem note then disappears. Afterwards tick "Guard enabled" and enter
-  your limits again. If the settings file cannot be read, the save is refused.
-  A request that leaves `resourceGuard` out does not do this.
+  the guard only measures until valid settings are read or saved. In that
+  state `GET /api/config` shows the defaults with the guard off; a save that
+  sends them back unchanged, or leaves `resourceGuard` out, keeps the stored
+  value, so the Settings page cannot store a switched-off guard by accident.
+  A save with a changed guard value stores it and ends the state. If the
+  settings file cannot be read, the save is refused.
 - Not built yet: the Vibe hook and the Codex native cap. Vibe and Codex panes
   have memory limits only. Cursor has memory limits only, by design.

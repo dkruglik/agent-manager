@@ -55,7 +55,7 @@ export AM_PORT=<AM_PORT>
 export AM_ID=<AM_ID>
 ```
 
-### 1. Settings show no problem note (open blocker R4-C1)
+### 1. Settings show no problem note
 
 Open Settings > Resource guard and read it. Expected: no problem note, and the guard switched on with 3, 1.5 GiB, 2.5 GiB and 4.5 GiB unless you changed them.
 
@@ -65,7 +65,7 @@ Same check over the API:
 curl -sS -H 'X-AM-Request: 1' "http://localhost:$AM_PORT/api/config" | jq '{resourceGuardProblem, resourceGuardEnforcing}'
 ```
 
-Expected: `resourceGuardProblem` is `null` and `resourceGuardEnforcing` is `true`. If a problem text shows, the stored `resourceGuard` in `am-config.json` is not valid: the guard only measures, and a save from the Settings page replaces it with the default values and the guard switched off (see Known limits). Fix the stored value by hand first, then check again; do not save from Settings in between.
+Expected: `resourceGuardProblem` is `null` and `resourceGuardEnforcing` is `true`. If a problem text shows, the stored `resourceGuard` in `am-config.json` is not valid: the guard only measures. Tick "Guard enabled" in Settings > Resource guard, enter your limits and save, or fix the stored value by hand; then check again. Saving the shown values unchanged keeps the stored value and the note.
 
 ### 2. The hook is active in a Claude pane
 
@@ -132,6 +132,6 @@ Or deploy the previous build. The hook entries left in Claude's `settings.json` 
 - TODO(operator): Vibe spawn hook (plan it-7) is not built. It needs a signed-in Vibe on the host to probe its hook format. Decide who signs in and when to run that iteration.
 - TODO(operator): Codex native subagent cap (plan it-8) is not built. The key belongs in Codex's managed config, which needs an image change that was not approved in this run. Approve the image change or drop the iteration.
 - TODO(operator): run the four manual checks above after deploy; none was run in the build run.
-- Open blocker R4-C1: if the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures, and any save from the Settings page then replaces it with the default values and the guard switched off. Check after deploy that Settings shows no problem note (check 1).
+- If the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures until a changed guard value is saved in Settings or the file is corrected. Check after deploy that Settings shows no problem note (check 1).
 - Cursor and Codex panes get the memory budget but no spawn limit. Codex shows only a started total, up to 60 seconds old.
 - Memory is the sum of `VmRSS` over the pane's process tree; shared pages count once per process, so it is a guard value, not exact accounting.
