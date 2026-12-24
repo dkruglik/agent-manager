@@ -7,7 +7,8 @@ const YOUNG_SLOT_MS = 10_000;
 // live slot, so at most MAX_LIVE keys are immune and an older STOPPED or ENDED key always can go.
 // A STOPPED or ENDED key that was evicted counts as new if it starts again (the total reads one too
 // high). At MAX_LIVE a start of a new key is dropped whole, so `total` under-counts; that fails safe,
-// since the live count stays at the cap and, with the guard enabled, every acquire is denied (with it off an acquire is allowed and not recorded).
+// since the live count stays at the cap and, with the guard enabled, every acquire is denied (with it
+// off an acquire is allowed and not recorded).
 const MAX_KNOWN = 1024;
 export const MAX_LIVE = 256; // live slots per session: a pane can post any key
 // Parent not known. The hook's validator refuses the same string as a real parent id.

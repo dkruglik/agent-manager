@@ -51,6 +51,6 @@ export function describeResources(r: AgentResources | null | undefined, pollStal
 export const resourceLine = (d: ResourceText): string =>
   [d.subagents, d.started, d.memory, d.unguarded].filter(Boolean).join(' · ');
 
-/** The header's accessible name. It replaces the content for a screen reader, so it carries "not updated" and the over-budget label too. */
+/** The header's accessible name (the header is a labelled group), so it carries "not updated" and the over-budget label too. */
 export const resourceLabel = (d: ResourceText): string =>
   `Resources: ${[resourceLine(d), d.stale ? 'not updated' : null, d.mark?.label].filter(Boolean).join(' · ')}`;

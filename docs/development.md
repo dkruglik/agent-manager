@@ -156,8 +156,9 @@ one stderr line, and still exits 0, when `jq` or `curl` is missing, when
 no `tool_use_id`. It also writes one line when a subagent start or stop has
 no `agent_id`, and when `jq` cannot build the request body.
 
-**Fail open.** No answer within the timeout (3 s for an acquire, 2 s for other
-events) or a non-200 status on an acquire allows the spawn. The script writes
+**Fail open.** The entries are registered with the matcher `Agent` and a
+timeout of 6 s for `PreToolUse` and 3 s for the other events. No answer within
+the script's own limit (3 s for an acquire, 2 s for other events) or a non-200 status on an acquire allows the spawn. The script writes
 one stderr line with the curl exit code and the HTTP status, and sends one
 `unguarded` event. AM counts it only if that event reaches AM; with AM down
 nothing is counted. A 200 answer with an unreadable body allows the spawn with
