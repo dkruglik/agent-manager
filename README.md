@@ -205,7 +205,9 @@ number is a guard value, not exact accounting.
   refused outright (a Codex pane on the shared server) ends in a give-up at
   once. You get at most one "stopped" and one "could not stop" notification
   per pane launch; a later stop or failure in the same launch is only logged
-  (every sent stop is logged). A pane given up at its own hard limit is
+  (every sent stop is logged). When AM gives up on a pane, that is a
+  notification of its own, once per launch, and it says until when the pane
+  is left alone. A pane given up at its own hard limit is
   guarded again once it is below that limit and is not the pane chosen for the
   total limit; if it is that pane at that moment, it stays given up until it
   is below its own soft limit. A pane given up through the total limit is
@@ -335,9 +337,11 @@ The Codex started total can be up to 60 seconds old.
   stored ones. Each field is saved when you leave it. A save of another
   setting keeps the stored value and the problem note. A changed limit with
   the guard still off is refused with HTTP 400, because storing it would
-  switch the guard off unasked. To end the state, tick "Guard enabled" first
-  (that stores the defaults, switched on), then set your limits; or correct
-  the file by hand. To store the guard switched off, send
+  switch the guard off unasked. To end the state, tick "Guard enabled" first,
+  then set your limits. The tick stores the defaults, switched on, and they
+  apply to running panes at the next sample: if your limits are higher than
+  the defaults, correct the file by hand instead, so that no pane is stopped
+  in between. To store the guard switched off, send
   `{ "resourceGuard": { "enabled": false } }` to `PUT /api/config`, or tick
   and untick "Guard enabled".
 - On a host that hides `/proc` entries from the server's user, the memory of a

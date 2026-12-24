@@ -2373,7 +2373,8 @@ const guardOfStored = (stored) => (checkStoredResourceGuard(stored?.resourceGuar
 // with other keys, as an edited limit on that form does; storing it would switch the guard off
 // unasked. 'chosen': anything else, `{ enabled: false }` alone included.
 const GUARD_PLACEHOLDER_REFUSAL = 'the stored resourceGuard is not valid, so the values shown are placeholders with the guard off: '
-  + 'switch the guard on to store limits, or send only { "enabled": false } to store it switched off';
+  + 'switch the guard on to store limits (on the Settings page: tick "Guard enabled", or put the limit back), '
+  + 'or send only { "enabled": false } to store it switched off';
 const placeholderAnswer = (sent) => {
   const shown = resourceGuardKeeper.current();
   const sentKeys = Object.keys(sent);

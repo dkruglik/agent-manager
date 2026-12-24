@@ -47,7 +47,7 @@ export default function ResourceGuardSettings({ value, onChange: save, flag, pro
       {problem && (
         <div className="s-help cfg-bad-note" role="status">
           {problem}{' '}
-          {enforcing ? 'The guard keeps its last good settings until this is fixed.' : 'The guard only measures until this is fixed. The values below are the defaults, not the stored ones: tick "Guard enabled" first, then set the limits.'}
+          {enforcing ? 'The guard keeps its last good settings until this is fixed.' : 'The guard only measures until this is fixed. The values below are the defaults, not the stored ones. Ticking "Guard enabled" stores these defaults and applies them to running panes at the next sample; then set your limits. If your limits are higher than the defaults, correct the settings file by hand instead.'}
         </div>
       )}
       <div className="setting-row">
