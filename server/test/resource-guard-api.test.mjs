@@ -390,7 +390,9 @@ test('R6-I1: a page save with one changed limit and the guard still off beside a
   assert.ok((await env.config()).body.resourceGuardProblem, 'still reported');
   // The placeholder minus one key is the same case, not a partial save.
   const { staleSlotSecs: _dropped, ...nearEcho } = page.resourceGuard;
-  assert.equal((await env.save({ resourceGuard: nearEcho })).status, 400);
+  const near = await env.save({ resourceGuard: nearEcho });
+  assert.equal(near.status, 400);
+  assert.match(near.body.error, /placeholders with the guard off/);
   // Switched on, the same edit is stored.
   const on = await env.save({ ...page, resourceGuard: { ...page.resourceGuard, maxLiveSubagents: 5, enabled: true } });
   assert.equal(on.status, 200, JSON.stringify(on.body));
