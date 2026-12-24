@@ -151,3 +151,11 @@ test('W-7: the recovery line says what happened, also after a good value earlier
   keeper.normalize({ maxLiveSubagents: 5 });
   assert.ok(logs.some((m) => /a valid resourceGuard is in force; the guard is enforcing/.test(m)), logs.join('\n'));
 });
+
+test('R6-I1: a problem that ends with the guard switched off is logged as such', () => {
+  const logs = [];
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
+  keeper.normalize({ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB });
+  keeper.normalize({ enabled: false });
+  assert.ok(logs.some((m) => /a valid resourceGuard is in force; the guard is switched off/.test(m)), logs.join('\n'));
+});

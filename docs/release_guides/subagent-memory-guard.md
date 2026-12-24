@@ -9,7 +9,7 @@ Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopb
 Each agent session now has a limit on live subagents and a memory budget. Both are on by default after deploy. Details: README section "Limit subagents and memory per session".
 
 - Subagents: a Claude pane may have 3 subagents alive at once. The next spawn is denied with a text that tells the agent to wait and retry. This works through hooks that Agent Manager installs into Claude's `settings.json` at server start. Cursor, Codex, Vibe and the other CLIs have no spawn limit.
-- Memory: each pane has a soft limit of 1.5 GiB (the pane is marked and you get one notification) and a hard limit of 2.5 GiB (the heaviest child process is stopped, then the pane if it is still over). Across all agent panes the total is 4.5 GiB; at the total, new subagents are denied. Shell panes and CLIs without a process name (Antigravity, opencode, pi, Hermes, OpenClaw, fx) are measured and marked, never stopped. Codex shows only a started total.
+- Memory: each pane has a soft limit of 1.5 GiB (the pane is marked and you get one notification) and a hard limit of 2.5 GiB (the heaviest child process is stopped, then the pane if it is still over). Across all panes, shell panes included, the total is 4.5 GiB; at the total, new subagents are denied. Shell panes and CLIs without a process name (Antigravity, opencode, pi, Hermes, OpenClaw, fx) are measured and marked, never stopped. Codex shows only a started total.
 - A pane that cannot be stopped is announced and left alone until it is back under its limit; see the README.
 - Where to see it: `resources` in `GET /api/agents` and `GET /api/agents/<id>`, and the header of each pane.
 - Where to change it: Settings > Resource guard, `resourceGuard` in `PUT /api/config`, and per session `PUT /api/agents/<id>/resource-guard`.
@@ -65,7 +65,7 @@ Same check over the API:
 curl -sS -H 'X-AM-Request: 1' "http://localhost:$AM_PORT/api/config" | jq '{resourceGuardProblem, resourceGuardEnforcing}'
 ```
 
-Expected: `resourceGuardProblem` is `null` and `resourceGuardEnforcing` is `true`. If a problem text shows, the stored `resourceGuard` in `am-config.json` is not valid: the guard only measures. Tick "Guard enabled" in Settings > Resource guard, enter your limits and save, or fix the stored value by hand; then check again. Saving the shown values unchanged keeps the stored value and the note.
+Expected: `resourceGuardProblem` is `null` and `resourceGuardEnforcing` is `true`. If a problem text shows, the stored `resourceGuard` in `am-config.json` is not valid: the guard only measures. In Settings > Resource guard tick "Guard enabled" first (each field is saved when you leave it; this stores the defaults, switched on), then set your limits; or fix the stored value by hand. Then check again. A changed limit with the guard still off is refused. If the text says the settings file could not be read, fix the file: every save is refused until it can be read.
 
 ### 2. The hook is active in a Claude pane
 
@@ -132,6 +132,6 @@ Or deploy the previous build. The hook entries left in Claude's `settings.json` 
 - TODO(operator): Vibe spawn hook (plan it-7) is not built. It needs a signed-in Vibe on the host to probe its hook format. Decide who signs in and when to run that iteration.
 - TODO(operator): Codex native subagent cap (plan it-8) is not built. The key belongs in Codex's managed config, which needs an image change that was not approved in this run. Approve the image change or drop the iteration.
 - TODO(operator): run the four manual checks above after deploy; none was run in the build run.
-- If the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures until a changed guard value is saved in Settings or the file is corrected. Check after deploy that Settings shows no problem note (check 1).
+- If the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures until "Guard enabled" is ticked in Settings or the file is corrected. Check after deploy that Settings shows no problem note (check 1).
 - Cursor and Codex panes get the memory budget but no spawn limit. Codex shows only a started total, up to 60 seconds old.
 - Memory is the sum of `VmRSS` over the pane's process tree; shared pages count once per process, so it is a guard value, not exact accounting.

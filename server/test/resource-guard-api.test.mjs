@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { nativeFetch as fetch } from './native-client.mjs';
 import { freePort } from './free-port.mjs';
+import { cleanCliPath } from './clean-cli-path.mjs';
 
 const { SPACE_ID, AM_DISTRIBUTE_SKILLS, ...BASE_ENV } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -17,15 +18,15 @@ const GIB = 1024 ** 3;
 function fakeClaudeDir(root, home) {
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nprintf '%s' "$AM_RUN_ID" > "${root}/run-$AM_ID"\nexec sleep 600\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\n[ "$1" = --version ] && { echo 0.0.0; exit 0; } # the server asks each CLI for its version at start\nprintf '%s' "$AM_RUN_ID" > "${root}/run-$AM_ID"\nexec sleep 600\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(home, '.profile'), `export PATH="${bin}:$PATH"\n`);
   return bin;
 }
 
 // `existingRoot` boots on a data folder made by the test or left by an earlier boot. The boot removes the folder when
-// its server has exited, so a test creates the folder and registers no removal of its own; `shared: true` is the
-// second boot on one folder (the first boot owns the removal).
-async function boot(t, existingRoot, { withClaude = false, shared = false } = {}) {
+// its server has exited, so a test creates the folder and registers no removal of its own. A second boot on one
+// folder removes it again after its own server has exited (it writes there after the first boot's removal).
+async function boot(t, existingRoot, { withClaude = false } = {}) {
   const root = existingRoot || fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
@@ -33,8 +34,9 @@ async function boot(t, existingRoot, { withClaude = false, shared = false } = {}
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true }); // the hook install writes settings.json there
   const port = await freePort();
   const bin = withClaude ? fakeClaudeDir(root, home) : null;
-  const server = spawn('node', ['src/index.js'], {
-    env: { ...BASE_ENV, ...(bin ? { PATH: `${bin}:${BASE_ENV.PATH || ''}` } : {}), PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent' },
+  const cleanPath = [bin, cleanCliPath(root, BASE_ENV.PATH)].filter(Boolean).join(path.delimiter); // no real agent CLI
+  const server = spawn(process.execPath, ['src/index.js'], {
+    env: { ...BASE_ENV, PATH: cleanPath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});
@@ -50,7 +52,6 @@ async function boot(t, existingRoot, { withClaude = false, shared = false } = {}
     // A pane's own `sleep 600` outlives the server unless the pane is stopped through the API first.
     for (const id of panes) await call(`/api/sessions/${id}/stop`, 'POST').catch(() => {});
     await stop();
-    if (shared) return;
     for (let i = 0; i < 5; i++) { try { fs.rmSync(root, { recursive: true, force: true }); break; } catch { await sleep(100); } }
   });
   const api = `http://127.0.0.1:${port}`;
@@ -272,7 +273,7 @@ test('a restarted server runs with the stored guard values on its first request'
   assert.equal((await first.save({ resourceGuard: { maxLiveSubagents: 5 } })).status, 200);
   const id = await first.newAgent();
   await first.stop(); // the first server must not run beside the second on one data folder
-  const second = await boot(t, first.root, { shared: true });
+  const second = await boot(t, first.root);
   const r = await second.call(`/api/agents/${id}/resource-guard?from=operator`, 'PUT', null);
   assert.equal(r.body.effective.maxLiveSubagents, 5);
 });
@@ -360,6 +361,7 @@ test('R4-C1: a save that echoes the measure-only placeholder beside an invalid s
   const file = stored(env);
   assert.equal(file.archive.after, 'week');
   assert.deepEqual(file.resourceGuard, { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, 'the placeholder is not stored');
+  assert.deepEqual(r.body.resourceGuard, page.resourceGuard, 'the answer shows what the page showed, not the invalid stored value');
   assert.ok(r.body.resourceGuardProblem, 'the save answer still reports the problem');
   assert.equal(r.body.resourceGuardEnforcing, false);
   assert.ok((await env.config()).body.resourceGuardProblem, 'still reported');
@@ -373,6 +375,36 @@ test('R4-C1: a page save with a changed guard value beside an invalid stored gua
   assert.equal(r.body.resourceGuardProblem, null);
   assert.equal(r.body.resourceGuardEnforcing, true);
   assert.equal(stored(env).resourceGuard.enabled, true);
+  assert.equal(stored(env).resourceGuard.memoryHardBytes, 2684354560);
+});
+
+// R6-I1: the page's form is built on the placeholder, so an edited limit arrives with `enabled: false`.
+test('R6-I1: a page save with one changed limit and the guard still off beside an invalid stored guard is refused, nothing is stored', async (t) => {
+  const env = await bootInvalidGuard(t);
+  const page = (await env.config()).body;
+  const r = await env.save({ ...page, resourceGuard: { ...page.resourceGuard, maxLiveSubagents: 5 } });
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'invalid-input');
+  assert.match(r.body.error, /switch the guard on/);
+  assert.deepEqual(stored(env).resourceGuard, { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB });
+  assert.ok((await env.config()).body.resourceGuardProblem, 'still reported');
+  // The placeholder minus one key is the same case, not a partial save.
+  const { staleSlotSecs: _dropped, ...nearEcho } = page.resourceGuard;
+  assert.equal((await env.save({ resourceGuard: nearEcho })).status, 400);
+  // Switched on, the same edit is stored.
+  const on = await env.save({ ...page, resourceGuard: { ...page.resourceGuard, maxLiveSubagents: 5, enabled: true } });
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.equal(stored(env).resourceGuard.maxLiveSubagents, 5);
+  assert.equal(on.body.resourceGuardEnforcing, true);
+});
+
+test('R6-I1: only { enabled: false } beside an invalid stored guard stores the defaults switched off, and the keeper logs it', async (t) => {
+  const env = await bootInvalidGuard(t);
+  const r = await env.save({ resourceGuard: { enabled: false } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.resourceGuardProblem, null);
+  assert.equal(r.body.resourceGuardEnforcing, false);
+  assert.equal(stored(env).resourceGuard.enabled, false);
   assert.equal(stored(env).resourceGuard.memoryHardBytes, 2684354560);
 });
 

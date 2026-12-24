@@ -204,11 +204,12 @@ number is a guard value, not exact accounting.
   pane. AM tries the stop twice, then gives up on that pane; a stop that is
   refused outright (a Codex pane on the shared server) ends in a give-up at
   once. You get at most one "stopped" and one "could not stop" notification
-  per pane launch, and no "stopped" after a "could not stop"; a later failure
-  in the same launch is only logged. A pane given up at its own hard limit is
+  per pane launch; a later stop or failure in the same launch is only logged
+  (every sent stop is logged). A pane given up at its own hard limit is
   guarded again once it is below that limit and is not the pane chosen for the
-  total limit. A pane given up through the total limit is guarded again once
-  it is below its own soft limit. While given up, the pane is not chosen for
+  total limit; if it is that pane at that moment, it stays given up until it
+  is below its own soft limit. A pane given up through the total limit is
+  guarded again once it is below its own soft limit. While given up, the pane is not chosen for
   the total limit.
 - **Failed samples.** A pane whose memory sample failed 3 times in a row leaves
   the total until it samples again, and is never the target for the total
@@ -330,11 +331,15 @@ The Codex started total can be up to 60 seconds old.
 - AM protects the agent CLI and its ancestors by process name. A CLI that
   changes its process name may lose that protection.
 - If the stored `resourceGuard` is not valid when Agent Manager starts, the
-  Settings page shows the default values with the guard switched off. Saving
-  them unchanged keeps the stored value and the problem note. To end the
-  state, change a guard value (for example tick "Guard enabled") and save, or
-  correct the file by hand. To store exactly the shown values with the guard
-  off, save once with the guard on and once more with it off.
+  Settings page shows the default values with the guard switched off, not the
+  stored ones. Each field is saved when you leave it. A save of another
+  setting keeps the stored value and the problem note. A changed limit with
+  the guard still off is refused with HTTP 400, because storing it would
+  switch the guard off unasked. To end the state, tick "Guard enabled" first
+  (that stores the defaults, switched on), then set your limits; or correct
+  the file by hand. To store the guard switched off, send
+  `{ "resourceGuard": { "enabled": false } }` to `PUT /api/config`, or tick
+  and untick "Guard enabled".
 - On a host that hides `/proc` entries from the server's user, the memory of a
   hidden process and everything it starts (for example `sudo`) is not
   counted, and nothing marks the pane.

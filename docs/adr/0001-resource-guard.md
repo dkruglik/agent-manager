@@ -24,7 +24,8 @@ create a cgroup per pane.
    working.
 3. **AM is the single counter, kept in memory.** Hooks report events and AM
    decides. A server restart ends every local pane, so the count restarts at 0
-   and no file needs to be kept in step. A live slot not seen for `staleSlotSecs` is dropped, unless it is a
+   and no file needs to be kept in step. A live slot not seen for
+   `staleSlotSecs` is dropped, unless it is a
    Claude subagent whose transcript was written since (renewed) or cannot be
    read (kept until twice `staleSlotSecs`).
 4. **Protection by process name.** The agent CLI and its ancestors are never
@@ -44,8 +45,10 @@ create a cgroup per pane.
   the guard only measures until valid settings are read or saved. In that
   state `GET /api/config` shows the defaults with the guard off; a save that
   sends them back unchanged, or leaves `resourceGuard` out, keeps the stored
-  value, so the Settings page cannot store a switched-off guard by accident.
-  A save with a changed guard value stores it and ends the state. If the
+  value, and a changed limit that still carries the placeholder's
+  `enabled: false` is refused with HTTP 400, so the Settings page cannot
+  store a switched-off guard by accident. Switching the guard on, or sending
+  only `{ "enabled": false }`, stores a value and ends the state. If the
   settings file cannot be read, the save is refused.
 - Not built yet: the Vibe hook and the Codex native cap. Vibe and Codex panes
   have memory limits only. Cursor has memory limits only, by design.

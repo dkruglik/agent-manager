@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { nativeFetch as fetch } from './native-client.mjs';
 import { freePort } from './free-port.mjs';
+import { cleanCliPath, REAL_CLIS } from './clean-cli-path.mjs';
 
 const { SPACE_ID, AM_DISTRIBUTE_SKILLS, AM_ALLOW_MISSING_ORIGIN, ...BASE_ENV } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -16,12 +17,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function fakeClaudeDir(root, home) {
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nprintf '%s' "$AM_RUN_ID" > "${root}/run-$AM_ID"\nexec sleep 600\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\n[ "$1" = --version ] && { echo 0.0.0; exit 0; } # the server asks each CLI for its version at start\nprintf '%s' "$AM_RUN_ID" > "${root}/run-$AM_ID"\nexec sleep 600\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(home, '.profile'), `export PATH="${bin}:$PATH"\n`);
   return bin;
 }
 
-// A directory of symlinks to every executable of the server's PATH except `jq`.
+// A directory of symlinks to every executable of the server's PATH except `jq` and the real agent CLIs.
 function pathWithoutJq(root) {
   const dir = path.join(root, 'nojq');
   fs.mkdirSync(dir, { recursive: true });
@@ -29,7 +30,7 @@ function pathWithoutJq(root) {
     let names = [];
     try { names = fs.readdirSync(d); } catch { continue; }
     for (const n of names) {
-      if (n === 'jq') continue;
+      if (n === 'jq' || REAL_CLIS.includes(n)) continue;
       try { fs.symlinkSync(path.join(d, n), path.join(dir, n)); } catch { /* the first directory wins */ }
     }
   }
@@ -48,9 +49,9 @@ async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = f
   const claudeConfigDir = blockConfigDir ? path.join(root, 'blocker', '.claude') : path.join(home, '.claude');
   const port = await freePort();
   const bin = withClaude ? fakeClaudeDir(root, home) : null;
-  const basePath = noJq ? pathWithoutJq(root) : BASE_ENV.PATH || '';
+  const basePath = cleanCliPath(root, noJq ? pathWithoutJq(root) : BASE_ENV.PATH || ''); // no real agent CLI
   const server = spawn(process.execPath, ['src/index.js'], {
-    env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent' },
+    env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});

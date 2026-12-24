@@ -86,9 +86,9 @@ export function normalizeResourceGuard(raw) {
  * has been good (a file that is absent counts: it holds no settings), the
  * guard only measures: `current()` is the defaults with `enabled: false`, a
  * placeholder for the runner that nothing which writes settings may use as a
- * base (`hasGood()` tells). `GET /api/config` returns this placeholder;
- * a save that sends it back unchanged beside an invalid stored value keeps the stored value. `problem()` is null or the text of the last bad
- * read, whether the file could not be read or holds an invalid `resourceGuard`.
+ * base (`hasGood()` tells). `GET /api/config` returns this placeholder; a save
+ * that sends it back unchanged beside an invalid stored value keeps the stored
+ * value. `problem()` is null or the text of the last bad read, whether the file could not be read or holds an invalid `resourceGuard`.
  * A problem does not mean the guard only measures: after a good value the
  * keeper keeps it, and `enforcing()` (a good value in force and enabled) stays
  * true beside the problem; read both to tell the cases apart. `retry()`
@@ -118,7 +118,7 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
     everGood = true;
     lastProblem = null;
     problemText = null;
-    if (hadProblem && lastGood.enabled) log('[resource-guard] a valid resourceGuard is in force; the guard is enforcing');
+    if (hadProblem) log(`[resource-guard] a valid resourceGuard is in force; the guard is ${lastGood.enabled ? 'enforcing' : 'switched off'}`);
     return { ...lastGood };
   };
   const unreadable = (reason) => fail(`settings file unreadable: ${reason}`, 'the settings file could not be read');
