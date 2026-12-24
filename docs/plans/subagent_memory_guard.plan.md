@@ -9,31 +9,31 @@ todos:
     content: "Read-only probes of the installed Claude 2.1.353 and Vibe 3.2.7 hook payloads; results in section 1. Done 2026-12-23 and 2026-12-24; one Vibe probe moved to it-7"
     status: completed
   - id: it-2-guard-settings
-    content: "resourceGuard settings: normalize, validate, defaults; kept by PUT /api/config; per-agent override route Built on feature/subagent-memory-guard (2026-12-23)."
+    content: "resourceGuard settings: normalize, validate, defaults; kept by PUT /api/config; per-agent override route. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-3-memory-sampler
-    content: "Sample each pane's process-tree resident memory; current, peak and the total across panes; soft limit marks the pane and notifies once per launch; processNames and the isAgentCli move Built on feature/subagent-memory-guard (2026-12-23)."
+    content: "Sample each pane's process-tree resident memory; current, peak and the total across panes; soft limit marks the pane and notifies once per launch; processNames and the isAgentCli move. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-4-hard-limit
-    content: "Hard limit on agent panes and the total limit: SIGTERM then SIGKILL for the heaviest unprotected descendant, then stop the pane Built on feature/subagent-memory-guard (2026-12-23)."
+    content: "Hard limit on agent panes and the total limit: SIGTERM then SIGKILL for the heaviest unprotected descendant, then stop the pane. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-5-spawn-counter
-    content: "Per-session spawn slots (pending, live) and the spawn-guard endpoint: acquire, start, stop, settled, seen, reconcile, sweep, clear on pane exit Built on feature/subagent-memory-guard (2026-12-23)."
+    content: "Per-session spawn slots (pending, live) and the spawn-guard endpoint: acquire, start, stop, settled, seen, reconcile, sweep, clear on pane exit. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-6-claude-hook
-    content: "Claude hook script on PreToolUse, PostToolUse and PostToolUseFailure (Agent|Task), SubagentStart, SubagentStop and Stop, limited to the pane's own CLI, installed append-only Built on feature/subagent-memory-guard (2026-12-23)."
+    content: "Claude hook script on PreToolUse, PostToolUse and PostToolUseFailure (Agent|Task), SubagentStart, SubagentStop and Stop, limited to the pane's own CLI, installed append-only. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-7-vibe-hook
-    content: "One more Vibe probe after the operator signs Vibe in again; Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml Blocked 2026-12-23: needs a signed-in Vibe on the host for the live probe; not started."
-    status: blocked
+    content: "One more Vibe probe after the operator signs Vibe in again; Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Blocked 2026-12-23: needs a signed-in Vibe on the host for the live probe; not started."
+    status: pending
   - id: it-8-codex-cap
-    content: "Codex native cap agents.max_concurrent_threads_per_session at the default limit in the managed config; dropped if Codex rejects the key Blocked 2026-12-23: the cap is a config.toml key that needs an image change, which was not approved; not started."
-    status: blocked
+    content: "Codex native cap agents.max_concurrent_threads_per_session at the default limit in the managed config; dropped if Codex rejects the key. Blocked 2026-12-23: the cap is a config.toml key that needs an image change, which was not approved; not started."
+    status: pending
   - id: it-9-visibility
-    content: "API fields on GET /api/agents and GET /api/agents/:id; terminal pane header and Settings group Built on feature/subagent-memory-guard (2026-12-23)."
+    content: "API fields on GET /api/agents and GET /api/agents/:id; terminal pane header and Settings group. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-10-docs-verify
-    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); open: the four manual runs, and review blocker R4-C1 (a Settings save in the measure-only state stores the guard switched off)."
+    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane. README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); open: the four manual runs, and review blocker R4-C1 (a Settings save in the measure-only state stores the guard switched off)."
     status: in_progress
 isProject: false
 ---
