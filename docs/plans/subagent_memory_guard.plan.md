@@ -130,7 +130,8 @@ items 8, 9 and 11 are recorded here only.
    most one "could not stop" notification for a failed try. The failed-try,
    the "stopped" and the give-up notification (which says until when the
    pane is left alone) are each sent unless the same kind was the last one
-   for that launch, at most 8 per launch; every sent stop is logged. There is no further action until the pane is below the limit that made
+   for that launch, at most 8 per launch (the 8th says the rest is only in
+   the server log); every sent stop is logged. There is no further action until the pane is below the limit that made
    it a target. The enforcer records the cause (`hard` or `total`) with the
    stage.
 4. **Sampling (F1, REQ-18, REQ-19).** One `/proc` snapshot per round serves

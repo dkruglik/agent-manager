@@ -47,9 +47,12 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
   function announce(session, entry, kind, title, body) {
     const last = lastNotice.get(session.id);
     const count = last && last.host === entry.host ? last.count : 0;
-    if ((count > 0 && last.kind === kind) || count >= MAX_OUTCOME_NOTICES) { log(`[resource-guard] ${body}`); return; }
+    if (count >= MAX_OUTCOME_NOTICES) { log(`[resource-guard] not notified (notice cap reached): ${body}`); return; }
+    if (count > 0 && last.kind === kind) { log(`[resource-guard] not notified (same as the last notice): ${body}`); return; }
     lastNotice.set(session.id, { host: entry.host, kind, count: count + 1 });
-    const tail = count + 1 === MAX_OUTCOME_NOTICES ? ' Further stops and give-ups of this pane are only logged until the pane is relaunched.' : '';
+    // The last notice of a launch must not claim a state: later outcomes are not announced.
+    const tail = count + 1 === MAX_OUTCOME_NOTICES
+      ? ' This pane keeps crossing its limit and has survived stops in this launch, so it may still be running over its limit. Further stops and give-ups are only in the server log until the pane is relaunched.' : '';
     note({ title, body: body + tail });
   }
   const note = createNotifier(ports.notifyOperator, log);
@@ -146,7 +149,7 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
 
   // Every sent stop is logged. The "stopped" notice goes out unless it was the launch's last
   // outcome notice: a pane that crosses its limit again and again gets one, and a stop after a
-  // failed try or a give-up is announced. One SIGKILL sweep per stage, however many stops were tried.
+  // failed try or a give-up is announced (up to the notice cap). One SIGKILL sweep per stage, however many stops were tried.
   function onStopSent(session, entry, st, rest) {
     const first = !st.stopSent;
     st.stopSent = true;
@@ -161,14 +164,15 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
   const exitText = (st) => (st.cause === 'hard' ? 'it is below its hard limit and is not the total target' : 'it is below its soft limit');
 
   // The stop tries are used up, or a stop cannot succeed. The give-up is announced unless it was
-  // the last outcome notice, so it is the last word on a pane the guard leaves alone.
+  // the last outcome notice with the same exit condition, so below the notice cap it is the last
+  // word on a pane the guard leaves alone.
   function giveUp(session, entry, st, why) {
     st.phase = STAGE.GIVEN_UP;
     log(`[resource-guard] giving up on stopping ${session.id}; it is guarded again once ${exitText(st)}`);
     const cause = why || (st.stopSent ? 'stopping the pane did not end it' : 'the pane could not be stopped');
     const text = `${label(session)} (${session.id}) is at ${mib(entry.rssBytes)} and is still over its limit; ${cause}.`;
     stopNoted.set(session.id, entry.host);
-    announce(session, entry, 'gave-up', `Memory guard could not stop ${label(session)}`, `${text} The guard leaves it alone until ${exitText(st)}.`);
+    announce(session, entry, `gave-up:${st.cause}`, `Memory guard could not stop ${label(session)}`, `${text} The guard leaves it alone until ${exitText(st)}.`);
   }
 
   // The one refusal the stop port has: a Codex pane bound to the shared server (runner.js stop()).
@@ -226,7 +230,7 @@ export function createMemoryEnforcer({ ports, settings, sampler }) {
     const waiting = st.phase === STAGE.STOPPING && startedAt < st.retryAt;
     if (!isTarget(entry)) { // the next excursion starts at stage 1
       if (waiting && st.stopSent) return;
-      if (st.stopSent) log(`[resource-guard] ${session.id} is below its limit again; the stop did not end the pane`);
+      if (st.stopSent) log(`[resource-guard] ${session.id} is no longer a target; the stop did not end the pane`);
       clearStage(session.id);
       return;
     }

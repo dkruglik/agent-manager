@@ -1,4 +1,4 @@
-// Memory enforcer, several panes: the exits of the "given up" phase, the one notice per launch, the stop outcomes.
+// Memory enforcer, several panes: the exits of the "given up" phase, the outcome notices of a launch and their cap, the stop outcomes.
 // Run with: node test/memory-enforcer-exits.test.mjs  (from server/)
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -226,7 +226,7 @@ test('a first stop that throws, a second that is sent and a pane that survives: 
   assert.equal(r.couldNot().length, 2, 'a pane that stays given up is not announced again');
 });
 
-// R8-I1: the "stopped" and the give-up notice alternate with what happened; the last one is always true.
+// R8-I1: the "stopped" and the give-up notice alternate with what happened; below the notice cap the last one is true.
 const kinds = (r) => r.notes.filter((n) => !/cut back/.test(n.title)).map((n) => (/stopped/.test(n.title) ? 'stopped' : /leaves it alone/.test(n.body) ? 'gave-up' : 'failed'));
 
 test('given up without a sent stop, recovered, then a sent stop and a pane that survives: the give-up is announced again, last', async () => {
@@ -260,13 +260,13 @@ test('a "stopped" notice follows a give-up notice when a later stop of the same 
 });
 
 // R9-I1: the failed-try notice is part of the same record, so a stop sent after it is announced.
-test('stopped, a dip, then a failed try and a sent retry that ends the pane: stopped, failed, stopped', async () => {
+test('stopped, a dip, then a failed try and a sent retry: stopped, failed, stopped', async () => {
   const r = rig({ memoryTotalBytes: 9000 * MIB });
   r.mb.a = 3000;
   await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
   await r.run(['a']); // stop sent, the pane survives
   r.mb.a = 100; await r.advance(WAIT); await r.run(['a']);
-  assert.ok(r.logs.some((l) => /a is below its limit again; the stop did not end the pane/.test(l)), r.logs.join('\n'));
+  assert.ok(r.logs.some((l) => /a is no longer a target; the stop did not end the pane/.test(l)), r.logs.join('\n'));
   r.mb.a = 3000; r.stopThrows = new Error('boom');
   await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
   await r.run(['a']);
@@ -300,8 +300,26 @@ test('alternating "stopped" and give-up notices end after 8 per launch, and the 
   }
   assert.equal(r.stops.length, 16);
   assert.deepEqual(kinds(r), ['stopped', 'gave-up', 'stopped', 'gave-up', 'stopped', 'gave-up', 'stopped', 'gave-up']);
-  assert.match(r.notes.at(-1).body, /only logged until the pane is relaunched\.$/);
-  assert.doesNotMatch(r.notes.at(-2).body, /only logged/);
+  assert.match(r.notes.at(-1).body, /it may still be running over its limit\. Further stops and give-ups are only in the server log until the pane is relaunched\.$/);
+  assert.doesNotMatch(r.notes.at(-2).body, /server log/);
+  // R10-S5: past the cap everything is logged, and a relaunch or clear() starts a new count.
+  const cycle = async () => {
+    r.mb.a = 3000;
+    await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+    await r.run(['a']); await r.advance(WAIT);
+    await r.run(['a']); await r.advance(WAIT);
+    await r.run(['a']);
+    r.mb.a = 100; await r.run(['a']); await r.advance(60_000);
+  };
+  await cycle();
+  assert.equal(kinds(r).length, 8);
+  assert.ok(r.logs.some((l) => /not notified \(notice cap reached\): .*the pane is stopped/.test(l)));
+  r.panes.a[1] = { pty: { pid: ROOT } };
+  await cycle();
+  assert.equal(kinds(r).length, 10, 'a relaunch gets its notices');
+  r.enforcer.clear('a');
+  await cycle();
+  assert.equal(kinds(r).length, 12, 'a cleared pane gets its notices');
 });
 
 test('a relaunched pane and a cleared pane get their notices again', async () => {

@@ -19,7 +19,9 @@ const link = (target, name) => { try { fs.symlinkSync(target, name); } catch (e)
  * folder: it is the whole PATH, so tools that share a folder with a CLI (jq,
  * curl, sleep) stay available. A second call for one `root` adds to the same
  * folder and removes nothing, so call it with the same arguments. A PATH entry
- * that does not exist is skipped; any other error (a folder that cannot be
+ * that does not exist, or is a file, is skipped, and so is a name that is not
+ * an executable file; an empty entry is dropped and a relative one resolved.
+ * Any other error (a folder that cannot be
  * listed, a link that cannot be made) is thrown, so a half-built PATH never
  * reaches a suite.
  */

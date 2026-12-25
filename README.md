@@ -190,7 +190,8 @@ Settings is opened or a setting is saved. While the guard only measures, a
 save that leaves `resourceGuard` out, or sends back unchanged the values
 `GET /api/config` returned, keeps the stored value: it does not store a guard
 that is switched off. How to repair an invalid stored value is under
-"Known limits", "Memory limits", below.
+"Known limits" below. If the file cannot be read, fix the file: every save is
+refused until it can be read.
 
 ### Memory limits
 
@@ -210,9 +211,11 @@ number is a guard value, not exact accounting.
   notification of its own with the same title, "Memory guard could not stop
   <pane>"; its text says until when the pane is left alone. A "stopped", a
   failed-try and a give-up notification are each sent unless the same kind
-  was the last one for that launch, so the last one tells what happened
-  last; every sent stop is logged. A launch gets at most 8 of them, and the
-  8th says that the rest is only logged. A pane given up at its own hard
+  was the last one for that launch (a give-up with another exit condition
+  counts as a new kind), so the last one tells what happened last; every
+  sent stop is logged. A launch gets at most 8 of them. The 8th says that
+  the pane may still be running over its limit and that the rest is only in
+  the server log. A pane given up at its own hard
   limit is guarded again once it is below that limit and is not the pane
   chosen for the
   total limit; if it is that pane at that moment, it stays given up until it
