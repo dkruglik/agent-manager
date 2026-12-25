@@ -33,7 +33,7 @@ todos:
     content: "API fields on GET /api/agents and GET /api/agents/:id; terminal pane header and Settings group. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-10-docs-verify
-    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane. README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); review blocker R4-C1 (a Settings save in the measure-only state stored the guard switched off) fixed 2026-12-24. Open: the four manual runs; manual run 1 is Claude-only until it-7 is built."
+    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane. README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); review blocker R4-C1 (a Settings save in the measure-only state stored the guard switched off) fixed 2026-12-24. Full npm run verify on 0ed06ea: 328 of 330 suites pass, the two failures also fail on main. Open: the four manual runs; manual run 1 is Claude-only until it-7 is built."
     status: in_progress
 isProject: false
 ---
@@ -69,7 +69,7 @@ from the code, this section wins.
 | it-2 to it-6, it-9 | Built and tested |
 | it-7 Vibe hook | **Not built.** Blocked: the probe needs a signed-in Vibe on the host |
 | it-8 Codex cap | **Not built.** Blocked: the key belongs in the image's managed config, and that image change was not approved |
-| it-10 | README, ADR, release guide and the regression test are written. Open: the four manual runs of section 10 |
+| it-10 | README, ADR, release guide and the regression test are written. Full `npm run verify` on `0ed06ea` (2026-12-25): 328 of 330 suites pass; `removed-gemini-cli` and `trace-images` fail, as they do on `main`. Open: the four manual runs of section 10 |
 
 Dates, from the commit history (UTC): `:check` round 8 passed on 2026-12-23
 at 14:55, the first build commit is from 2026-12-23 16:58, and it-2 to it-9
