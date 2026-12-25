@@ -47,7 +47,7 @@ export default function ResourceGuardSettings({ value, onChange: save, flag, pro
       {problem && (
         <div className="s-help cfg-bad-note" role="status">
           {problem}{' '}
-          {enforcing ? 'The guard keeps its last good settings until this is fixed.' : 'The guard only measures until this is fixed. The values below are the defaults, not the stored ones. Ticking "Guard enabled" stores these defaults and applies them to running panes at the next sample; then set your limits. If your limits are higher than the defaults, correct resourceGuard in am-config.json by hand instead; it is read again within 30 seconds. Then reload this page before you save anything.'}
+          {enforcing ? 'The guard keeps its last good settings until this is fixed.' : 'The guard only measures until this is fixed. Read "Settings problem" in the README before you change the values below: they can be placeholders, not the stored ones, and ticking "Guard enabled" stores them and applies them to running panes at the next sample.'}
         </div>
       )}
       <div className="setting-row">

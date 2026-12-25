@@ -189,7 +189,8 @@ last good settings there is no timed retry: the file is read again when
 Settings is opened or a setting is saved. While the guard only measures, a
 save that leaves `resourceGuard` out, or sends back unchanged the values
 `GET /api/config` returned, keeps the stored value: it does not store a guard
-that is switched off.
+that is switched off. How to repair an invalid stored value is under
+"Known limits", "Memory limits", below.
 
 ### Memory limits
 
@@ -203,14 +204,17 @@ number is a guard value, not exact accounting.
   seconds. If the pane is still over the limit afterwards, stage 2 stops the
   pane. AM tries the stop twice, then gives up on that pane; a stop that is
   refused outright (a Codex pane on the shared server) ends in a give-up at
-  once. You get at most one "stopped" and one "could not stop" notification
-  per pane launch; a later stop or failure in the same launch is only logged
-  (every sent stop is logged). When AM gives up on a pane, that is a
+  once. A failed stop try gives one "could not stop" notification per pane
+  launch; later failed tries in that launch are only logged, and so is a
+  failed try after a give-up. When AM gives up on a pane, that is a
   notification of its own with the same title, "Memory guard could not stop
-  <pane>"; its text says until when the pane is left alone. The "stopped"
-  and the give-up notification are each sent unless they were the last of
-  the two for that launch, so the last one tells what happened last. A pane given up at its own hard limit is
-  guarded again once it is below that limit and is not the pane chosen for the
+  <pane>"; its text says until when the pane is left alone. A "stopped", a
+  failed-try and a give-up notification are each sent unless the same kind
+  was the last one for that launch, so the last one tells what happened
+  last; every sent stop is logged. A launch gets at most 8 of them, and the
+  8th says that the rest is only logged. A pane given up at its own hard
+  limit is guarded again once it is below that limit and is not the pane
+  chosen for the
   total limit; if it is that pane at that moment, it stays given up until it
   is below its own soft limit. A pane given up through the total limit is
   guarded again once it is below its own soft limit. While given up, the pane is not chosen for

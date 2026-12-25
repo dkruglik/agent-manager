@@ -74,8 +74,8 @@ from the code, this section wins.
 Dates, from the commit history (UTC): `:check` round 8 passed on 2026-12-23
 at 14:55, the first build commit is from 2026-12-23 16:58, and it-2 to it-9
 were built on 2026-12-23 before 22:00. The date "2026-12-24" in the
-frontmatter (it-0, it-1), in the header paragraph, in section 1 and on the
-"Total limit" decision of section 2 was written into the plan by commits of 2026-12-23 14:17 and
+frontmatter (it-0, it-1), in section 1 and on the "Total limit" decision
+of section 2 was written into the plan by commits of 2026-12-23 14:17 and
 14:26 UTC, so it is one day ahead of the commit dates. The approvals came
 before the build.
 
@@ -127,10 +127,10 @@ items 8, 9 and 11 are recorded here only.
    second failure, or at once on the one refusal the stop has (the error
    code `codex-shared-stop-unsupported` for a bound shared Codex task; any
    other error is a failed try), the pane is given up. Per launch there is at
-   most one "could not stop" notification for a failed try. The "stopped"
-   notification and the give-up notification (which says until when the pane
-   is left alone) are each sent unless they were the last of the two for
-   that launch; every sent stop is logged. There is no further action until the pane is below the limit that made
+   most one "could not stop" notification for a failed try. The failed-try,
+   the "stopped" and the give-up notification (which says until when the
+   pane is left alone) are each sent unless the same kind was the last one
+   for that launch, at most 8 per launch; every sent stop is logged. There is no further action until the pane is below the limit that made
    it a target. The enforcer records the cause (`hard` or `total`) with the
    stage.
 4. **Sampling (F1, REQ-18, REQ-19).** One `/proc` snapshot per round serves
