@@ -205,8 +205,8 @@ test('a stop that was sent and is within its escalation wait keeps its stage whe
   assert.equal(r.notes.filter((n) => /stopped/.test(n.title)).length, 1);
 });
 
-// R6-I2, R7-I1: a stop that is sent is never silent, and a give-up is always the last word: one "stopped"
-// notice per pane launch, also after a "could not stop", and one give-up notice per launch after either.
+// R6-I2, R7-I1: every sent stop is logged, and a give-up is the last word: a "stopped" notice follows a
+// "could not stop", and a give-up notice follows either.
 test('a first stop that throws, a second that is sent and a pane that survives: could not stop, stopped, then the give-up notice', async () => {
   const r = rig();
   r.mb.a = 3000; r.stopThrows = new Error('boom');
@@ -223,7 +223,7 @@ test('a first stop that throws, a second that is sent and a pane that survives: 
   assert.equal(r.couldNot().length, 2);
   assert.match(r.notes.at(-1).body, /stopping the pane did not end it\. The guard leaves it alone until /);
   for (let i = 0; i < 3; i++) { await r.advance(WAIT); await r.run(['a']); }
-  assert.equal(r.couldNot().length, 2, 'one give-up notice per launch');
+  assert.equal(r.couldNot().length, 2, 'a pane that stays given up is not announced again');
 });
 
 // R8-I1: the "stopped" and the give-up notice alternate with what happened; the last one is always true.
@@ -257,6 +257,51 @@ test('a "stopped" notice follows a give-up notice when a later stop of the same 
   await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
   await r.run(['a']);
   assert.deepEqual(kinds(r), ['stopped', 'gave-up', 'stopped']);
+});
+
+// R9-I1: the failed-try notice is part of the same record, so a stop sent after it is announced.
+test('stopped, a dip, then a failed try and a sent retry that ends the pane: stopped, failed, stopped', async () => {
+  const r = rig({ memoryTotalBytes: 9000 * MIB });
+  r.mb.a = 3000;
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']); // stop sent, the pane survives
+  r.mb.a = 100; await r.advance(WAIT); await r.run(['a']);
+  assert.ok(r.logs.some((l) => /a is below its limit again; the stop did not end the pane/.test(l)), r.logs.join('\n'));
+  r.mb.a = 3000; r.stopThrows = new Error('boom');
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+  await r.run(['a']);
+  r.stopThrows = null;
+  await r.advance(WAIT); await r.run(['a']);
+  assert.deepEqual(kinds(r), ['stopped', 'failed', 'stopped']);
+});
+
+// R9-S5: a second give-up with no "stopped" between is only logged.
+test('given up, recovered, and both stops fail again: the second give-up is only logged', async () => {
+  const r = rig({ memoryTotalBytes: 9000 * MIB });
+  r.mb.a = 3000;
+  await r.giveUpA();
+  r.mb.a = 100; await r.run(['a']); await r.advance(60_000);
+  r.mb.a = 3000;
+  await r.giveUpA();
+  assert.deepEqual(kinds(r), ['failed', 'gave-up']);
+  assert.equal(r.logs.filter((l) => /giving up on stopping a\b/.test(l)).length, 2);
+});
+
+// R9-S2: a pane that survives every stop, recovers and goes over again must not flood the operator.
+test('alternating "stopped" and give-up notices end after 8 per launch, and the 8th says so', async () => {
+  const r = rig({ memoryTotalBytes: 9000 * MIB });
+  for (let i = 0; i < 8; i++) {
+    r.mb.a = 3000;
+    await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000);
+    await r.run(['a']); await r.advance(WAIT);
+    await r.run(['a']); await r.advance(WAIT);
+    await r.run(['a']); // given up after two sent stops
+    r.mb.a = 100; await r.run(['a']); await r.advance(60_000);
+  }
+  assert.equal(r.stops.length, 16);
+  assert.deepEqual(kinds(r), ['stopped', 'gave-up', 'stopped', 'gave-up', 'stopped', 'gave-up', 'stopped', 'gave-up']);
+  assert.match(r.notes.at(-1).body, /only logged until the pane is relaunched\.$/);
+  assert.doesNotMatch(r.notes.at(-2).body, /only logged/);
 });
 
 test('a relaunched pane and a cleared pane get their notices again', async () => {
