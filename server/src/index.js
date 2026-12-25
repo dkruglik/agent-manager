@@ -2542,7 +2542,8 @@ api.put('/api/config', async (req, res) => {
     const body = commit.refused.body;
     // A refusal answers with what is actually stored, so the client can show the
     // difference instead of guessing.
-    // The stored copy is a read of the file: it goes through the keeper, so the note beside it is current.
+    // The stored copy is a read of the file: it goes through the keeper, so the note beside it is current
+    // (and a file corrected by hand becomes the keeper's good value here, as on any read).
     if (body.value) body.value = { ...normalizeAmConfig(body.value, guardOfFile({ value: body.value })), defaultArtifactsSpace: defaultArtifactsSpace() };
     // The guard note rides along, so a client that takes the stored copy shows the right note.
     return res.status(commit.refused.status).json({ ...body, resourceGuardProblem: resourceGuardKeeper.problem(), resourceGuardEnforcing: resourceGuardKeeper.enforcing() });

@@ -423,6 +423,20 @@ test('R7-S6: after a good value with the guard off, a limit edit beside a file g
   assert.equal(stored(env).resourceGuard.enabled, false);
 });
 
+// R8-S2, R9-S5: a refused stale save reads the stored copy through the keeper, so its note is current.
+// The old revision is sent with env.call: env.save would GET first, and a GET passes the file through the keeper.
+test('R9-S5: a stale save after a hand correction answers 409 with the corrected values, no problem and enforcing', async (t) => {
+  const env = await bootInvalidGuard(t);
+  const page = (await env.config()).body;
+  assert.ok(page.resourceGuardProblem);
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 7 } }));
+  const r = await env.call(`/api/config?base=${encodeURIComponent(page.rev)}`, 'PUT', { ...page, archive: { after: 'week' } });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.value.resourceGuard.maxLiveSubagents, 7);
+  assert.equal(r.body.resourceGuardProblem, null);
+  assert.equal(r.body.resourceGuardEnforcing, true);
+});
+
 test('R3-I1: a whole valid resourceGuard replaces an invalid stored one and enforcement resumes', async (t) => {
   const env = await bootInvalidGuard(t);
   assert.ok((await env.config()).body.resourceGuardProblem);
@@ -441,6 +455,8 @@ test('R3-I1: a partial resourceGuard beside an invalid stored one is completed f
   assert.equal(r.body.resourceGuard.enabled, true);
   assert.equal(r.body.resourceGuard.maxLiveSubagents, 4);
   assert.equal(r.body.resourceGuard.memoryHardBytes, 2684354560);
+  assert.equal(stored(env).resourceGuard.enabled, true);
+  assert.equal(r.body.resourceGuardEnforcing, true);
 });
 
 test('S13: a file that is not JSON at start measures only and reports readError', async (t) => {

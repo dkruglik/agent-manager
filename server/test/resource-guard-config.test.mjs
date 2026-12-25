@@ -169,3 +169,17 @@ test('R7-S6: the line that a problem ended is logged once, not on every good rea
   keeper.normalize({ maxLiveSubagents: 5 });
   assert.equal(logs.filter((m) => /a valid resourceGuard is in force/.test(m)).length, 1, logs.join('\n'));
 });
+
+test('R9-S1: every change of enabled between two good values is logged, an unchanged one is not', () => {
+  const logs = [];
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
+  keeper.normalize({ maxLiveSubagents: 4 });
+  keeper.normalize({ maxLiveSubagents: 5 });
+  assert.equal(logs.length, 0, logs.join('\n'));
+  keeper.normalize({ enabled: false });
+  assert.match(logs.at(-1), /the guard is now switched off/);
+  keeper.normalize({ enabled: false, maxLiveSubagents: 6 });
+  assert.equal(logs.length, 1);
+  keeper.normalize({ enabled: true });
+  assert.match(logs.at(-1), /the guard is now enforcing/);
+});

@@ -114,11 +114,13 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
     const problem = checkStoredResourceGuard(raw);
     if (problem) return fail(`stored settings invalid: ${problem}`, `the stored resourceGuard is not valid: ${problem}`);
     const hadProblem = lastProblem !== null;
+    const wasEnabled = everGood ? lastGood.enabled : null;
     lastGood = normalizeResourceGuard(raw);
     everGood = true;
     lastProblem = null;
     problemText = null;
     if (hadProblem) log(`[resource-guard] a valid resourceGuard is in force; the guard is ${lastGood.enabled ? 'enforcing' : 'switched off'}`);
+    else if (wasEnabled !== null && wasEnabled !== lastGood.enabled) log(`[resource-guard] the guard is now ${lastGood.enabled ? 'enforcing' : 'switched off'}`);
     return { ...lastGood };
   };
   const unreadable = (reason) => fail(`settings file unreadable: ${reason}`, 'the settings file could not be read');

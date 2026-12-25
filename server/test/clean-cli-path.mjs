@@ -18,7 +18,10 @@ const link = (target, name) => { try { fs.symlinkSync(target, name); } catch (e)
  * executable file of a name wins; `node` is this process's own. Returns that
  * folder: it is the whole PATH, so tools that share a folder with a CLI (jq,
  * curl, sleep) stay available. A second call for one `root` adds to the same
- * folder and removes nothing, so call it with the same arguments.
+ * folder and removes nothing, so call it with the same arguments. A PATH entry
+ * that does not exist is skipped; any other error (a folder that cannot be
+ * listed, a link that cannot be made) is thrown, so a half-built PATH never
+ * reaches a suite.
  */
 export function cleanCliPath(root, basePath = process.env.PATH || '', without = []) {
   const dir = path.join(root, 'clean-bin');
@@ -29,7 +32,8 @@ export function cleanCliPath(root, basePath = process.env.PATH || '', without = 
     let names = [];
     try { names = fs.readdirSync(d); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') continue; throw e; }
     for (const n of names) {
-      if (!skip.has(n) && isCommand(path.join(d, n))) link(path.join(d, n), path.join(dir, n));
+      const file = path.resolve(d, n); // a relative PATH entry would dangle from inside the folder
+      if (!skip.has(n) && isCommand(file)) link(file, path.join(dir, n));
     }
   }
   return dir;
