@@ -183,3 +183,24 @@ test('R9-S1: every change of enabled between two good values is logged, an uncha
   keeper.normalize({ enabled: true });
   assert.match(logs.at(-1), /the guard is now enforcing/);
 });
+
+test('R10-S4: the switch line says whether a save or a read of the file switched the guard', () => {
+  const logs = [];
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
+  keeper.normalize({ maxLiveSubagents: 4 });
+  keeper.normalize({ enabled: false }, 'save');
+  assert.match(logs.at(-1), /the guard is now switched off \(by a settings save\)$/);
+  keeper.normalize({ enabled: true });
+  assert.match(logs.at(-1), /the guard is now enforcing \(read from the settings file\)$/);
+});
+
+test('R10-S5: a read that ends a problem and changes enabled writes one line', () => {
+  const logs = [];
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
+  keeper.normalize({ maxLiveSubagents: 4 });
+  keeper.normalize({ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB });
+  const before = logs.length;
+  keeper.normalize({ enabled: false });
+  assert.equal(logs.length, before + 1, logs.join('\n'));
+  assert.match(logs.at(-1), /a valid resourceGuard is in force; the guard is switched off/);
+});

@@ -2529,7 +2529,7 @@ api.put('/api/config', async (req, res) => {
       return cfg;
     });
     if (!commit.refused) {
-      resourceGuardKeeper.normalize(cfg.resourceGuard);
+      resourceGuardKeeper.normalize(cfg.resourceGuard, b.resourceGuard === undefined ? 'read' : 'save'); // an omitted guard is the stored one
       // An invalid value left in the file is not echoed; the page reads the problem.
       if (checkStoredResourceGuard(cfg.resourceGuard)) cfg.resourceGuard = resourceGuardKeeper.current();
     }

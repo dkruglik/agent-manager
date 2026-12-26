@@ -109,8 +109,9 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
     }
     return { ...lastGood };
   };
-  // raw is the stored `resourceGuard` value; undefined or null means "not set".
-  const normalize = (raw) => {
+  // raw is the stored `resourceGuard` value; undefined or null means "not set". by: 'save' for a
+  // value a settings save just stored; anything else is a read of the file.
+  const normalize = (raw, by) => {
     const problem = checkStoredResourceGuard(raw);
     if (problem) return fail(`stored settings invalid: ${problem}`, `the stored resourceGuard is not valid: ${problem}`);
     const hadProblem = lastProblem !== null;
@@ -120,7 +121,7 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
     lastProblem = null;
     problemText = null;
     if (hadProblem) log(`[resource-guard] a valid resourceGuard is in force; the guard is ${lastGood.enabled ? 'enforcing' : 'switched off'}`);
-    else if (wasEnabled !== null && wasEnabled !== lastGood.enabled) log(`[resource-guard] the guard is now ${lastGood.enabled ? 'enforcing' : 'switched off'}`);
+    else if (wasEnabled !== null && wasEnabled !== lastGood.enabled) log(`[resource-guard] the guard is now ${lastGood.enabled ? 'enforcing' : 'switched off'} (${by === 'save' ? 'by a settings save' : 'read from the settings file'})`);
     return { ...lastGood };
   };
   const unreadable = (reason) => fail(`settings file unreadable: ${reason}`, 'the settings file could not be read');
