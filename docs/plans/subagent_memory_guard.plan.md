@@ -57,7 +57,7 @@ client in `web/`. The sections the skill asks for are kept; "Data model" and
 repository has no product roadmap file and no GitLab project, so the roadmap
 link and the work items (skill sections 6 and 7) are skipped.
 
-## Build status (2026-12-24)
+## Build status (2026-12-26)
 
 Branch `feature/subagent-memory-guard`. This section is the truth about what
 exists; sections 1 to 11 are the design as approved, and where they differ
@@ -101,7 +101,7 @@ says otherwise:
   the resulting file parses.
 - Also added: a server that runs inside an Agent Manager
   pane (`AM_ID` set), with `AM_VIBE_SPAWN_GUARD=0`, or with its data folder in
-  a temporary folder does not install the
+  the system temp folder does not install the
   Vibe tables, so a test or dev server cannot change the operator's Vibe
   hooks. AM tables that name another script path are left alone and
   reported, and the pane then shows "subagents not counted".
@@ -1019,7 +1019,7 @@ fixtures:
 - "pre_tool for another tool by the root posts nothing" (REQ-6)
 - "pre_tool by a child posts seen with the child session id, and not again within 5 minutes" (REQ-7)
 - "a child pre_agent posts start and a child post_agent posts stop with the child session id" (REQ-7)
-- "the root's own pre_agent and post_agent post nothing" (REQ-7)
+- "the root's pre_agent posts hello and counts nothing; its post_agent posts nothing" (REQ-7)
 - "an unreachable AM allows the spawn" (REQ-9)
 - "a hook whose ancestry is sh, vibe-app-server, vibe-rs under the pane root posts; the same chain under a tool shell posts nothing" (REQ-22), run with real processes: the test starts the script under stand-in processes with those names
 - "a nested vibe-rs whose parent is a tool shell named sh posts nothing" (REQ-22)
@@ -1027,9 +1027,12 @@ Also in the probe step: the live process tree of a Vibe pane, first launch
 and resumed, replaces the written fixture of it-4, and a `vibe -p` started
 from the pane's tool shell is checked to post nothing. That a real Vibe pane
 posts at all is part of manual run 1 (section 10), not of this test list.
-- "the AM hook tables are added once and other tables are kept byte for byte" (REQ-10)
-- "a hooks.toml that does not parse is left unchanged" (REQ-10)
-- "the marker folder of a run is removed when the pane exits" (REQ-8)
+The installer tests are in `server/test/vibe-spawn-guard-install.test.mjs`:
+- "the AM hook tables are added once and other content is kept" (REQ-10)
+- "a hooks.toml that does not parse, or defines hooks in another form, is left unchanged" (REQ-10)
+- "the marker folder of a launch is private and is removed when the pane exits" (REQ-8)
+Both files hold more cases than this list (the marker folder, the hook's exit
+status, the write path, the three refusals); the files are the record.
 Implementation: `scripts/am-vibe-spawn-guard-hook.sh`, the installer. The
 hook tables are non-strict, so a hook failure allows the call.
 

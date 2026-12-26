@@ -365,7 +365,7 @@ The Codex started total can be up to 60 seconds old.
   it leaves the guard out of its saves, "Keep mine" included, until you
   change a guard field on it. To store the guard switched off, send
   `{ "resourceGuard": { "enabled": false } }` to `PUT /api/config`, or tick
-  and untick "Guard enabled".
+  "Guard enabled", wait for "saved", then untick it.
 - On a host that hides `/proc` entries from the server's user, the memory of a
   hidden process and everything it starts (for example `sudo`) is not
   counted, and nothing marks the pane.
