@@ -46,18 +46,18 @@ export function installVibeSpawnGuard({ file, command, log = console.warn }) {
     let target = file;
     try { target = fs.realpathSync(file); } catch { /* not there yet */ }
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    const tmp = `${target}.am-tmp`;
+    const tmp = `${target}.am-tmp-${process.pid}`; // its own name: a second server starting now has another
     try {
-      fs.rmSync(tmp, { force: true }); // a leftover of a crashed start, with a mode of its own
+      fs.rmSync(tmp, { force: true }); // a leftover of a crashed start with this pid, with a mode of its own
       fs.writeFileSync(tmp, next, { flag: 'wx', mode: fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o600 });
       fs.renameSync(tmp, target);
     } catch (e) {
-      fs.rmSync(tmp, { force: true });
+      try { fs.rmSync(tmp, { force: true }); } catch { /* the write error below is the one to report */ }
       return skipped(`writing ${file} failed (${e.message})`);
     }
     log(`[vibe] spawn-guard hook installed in ${file}`);
     return true;
-  } catch (e) { return skipped(`${file}: ${e.code ? e.message : e.stack}`); } // no code: a fault in this module, with its stack
+  } catch (e) { return skipped(`${file}: ${e.syscall ? e.message : e.stack}`); } // not a file system error: a fault in this module, with its stack
 }
 
 /**

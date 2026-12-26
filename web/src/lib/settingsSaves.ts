@@ -43,14 +43,16 @@ const guardOf = (r: GuardState) => ({ problem: r.resourceGuardProblem ?? null, e
 const isPlaceholder = (g: { problem: string | null; enforcing: boolean }) => g.problem !== null && !g.enforcing;
 // A page that only read such placeholders must not store them: a file corrected by hand since would be overwritten,
 // with the guard off. The server keeps the stored value when the key is absent.
-let shownGuard = ''; // the guard values of the last read the page shows, as JSON
-const guardText = (holder: unknown) => JSON.stringify((holder as { resourceGuard?: unknown }).resourceGuard);
+// The guard values of the last read the page shows, as JSON. The page shows what it passes to
+// noteServerRead and what "Use theirs" adopts; nothing else sets its form.
+let shownGuard: string | undefined;
+const guardText = (holder: unknown) => JSON.stringify((holder as { resourceGuard?: unknown } | null)?.resourceGuard);
 const markPlaceholder = (slot: SettingsSlot, shown: unknown) => {
   slot.guardPlaceholder = isPlaceholder(slot.guard);
   shownGuard = guardText(shown);
 };
-// The page's value differs from the placeholders it read: the operator edited the guard. From then
-// on the guard is theirs and is sent, also when a later edit brings back the same values.
+// A value to send that differs from the placeholders read: the operator edited the guard. From that
+// save on the guard is theirs and is sent. An edit undone before any save went out is not seen.
 const withoutUneditedGuard = (value: ConfigValue): ConfigValue => {
   if (!slots.config.guardPlaceholder || guardText(value) !== shownGuard) { slots.config.guardPlaceholder = false; return value; }
   const { resourceGuard: _placeholder, ...rest } = value as ConfigValue & { resourceGuard?: unknown };

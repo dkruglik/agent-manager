@@ -137,6 +137,7 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
     } else if (route === '/api/agents/:id/spawn-guard') {
       // `key` is the tool_use_id (Vibe: tool_call_id) for acquire and settled, the agent_id (Vibe: the
       // child's session_id) for start, stop and seen, and the root session_id for Vibe's hello;
+      // unguarded repeats the acquire's key. Vibe sends no settled and no reconcile.
       // reconcile sends the agent_ids still running. `parentKey` is an agent_id or null (main agent).
       oneOf(b.event, 'event', ['acquire', 'start', 'stop', 'settled', 'seen', 'reconcile', 'unguarded', 'hello']);
       text(b.runId, 'runId', { max: 200 });

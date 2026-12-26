@@ -131,3 +131,29 @@ test('"Use theirs" on placeholders marks them unedited again; on real values it 
   S.adoptServerSettings('config');
   assert.equal(S.settingsSlot('config').guardPlaceholder, false, 'an enforced last good value is not a placeholder');
 });
+
+// Review R13-I1, I2, S1.
+test('after "Use theirs" on placeholders the next save leaves the guard out', async () => {
+  S.noteServerRead('config', { rev: 'r20', resourceGuard: { enabled: true, maxLiveSubagents: 5 }, resourceGuardProblem: null, resourceGuardEnforcing: true });
+  net.next = new SettingsConflict('stale', 'stale', 'r21', cfg(1), { problem: 'bad', enforcing: false });
+  await S.configSaver.request(cfg(30, { enabled: true, maxLiveSubagents: 5 }));
+  await tick();
+  S.adoptServerSettings('config');
+  await S.configSaver.request(cfg(31)); // the adopted value with another field changed
+  assert.equal('resourceGuard' in net.sent.at(-1).body, false);
+});
+
+test('a secrets read does not end the placeholder state of the config page', async () => {
+  S.noteServerRead('config', PROBLEM);
+  S.noteServerRead('secrets', { rev: 's1' });
+  await S.configSaver.request(cfg(32));
+  assert.equal('resourceGuard' in net.sent.at(-1).body, false);
+});
+
+test('"Use theirs" on a conflict that carries no value does not throw', async () => {
+  S.noteServerRead('config', PROBLEM);
+  net.next = new SettingsConflict('stale', 'stale', null, null, null);
+  await S.configSaver.request(cfg(33));
+  await tick();
+  assert.doesNotThrow(() => S.adoptServerSettings('config'));
+});

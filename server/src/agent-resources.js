@@ -7,7 +7,7 @@ import { PANE_STATE } from './pane-memory.js';
 //
 // Null rules: `alive` is a number for Claude and Vibe, null for
 // every other CLI, and null with a `reason` when the pane's hook is not active (not installed,
-// jq or curl missing, or a Vibe hook that has not called yet). `total` is the guard's count for Claude, the roster
+// jq or curl missing, or a Vibe hook that has not called yet). `total` is the guard's count for Claude and Vibe, the roster
 // length for Codex, null otherwise. `limit` and `unguardedAllows` exist where
 // AM counts live subagents (alive is a number). `memory` is null with no local
 // PTY host or before the first sample; when that first sample failed it is an

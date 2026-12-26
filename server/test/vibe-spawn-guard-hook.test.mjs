@@ -77,7 +77,12 @@ function runHook(payload, { port, chain = 'pane', env = {}, seenDir }) {
     let out = ''; let err = '';
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
-    child.on('exit', () => resolve({ code: Number(fs.readFileSync(statusFile, 'utf8')), out: out.trim(), err: err.trim() }));
+    child.on('close', () => {
+      const raw = fs.readFileSync(statusFile, 'utf8').trim();
+      assert.match(raw, /^\d+$/, 'the hook wrote its exit status');
+      resolve({ code: Number(raw), out: out.trim(), err: err.trim() });
+    });
+    child.stdin.on('error', () => {}); // a hook that exits before it reads its payload
     child.stdin.end(JSON.stringify(payload));
   });
 }
@@ -226,4 +231,11 @@ test('a pane of another CLI, or without a run id, posts nothing', async (t) => {
   await runHook(P.spawn, { ...am, env: { AM_CLI: 'claude' } });
   await runHook(P.spawn, { ...am, env: { AM_RUN_ID: '' } });
   assert.equal(am.seen.length, 0);
+});
+
+// Review R13-S4: the path every Vibe of this user takes outside Agent Manager.
+test('outside Agent Manager the hook exits 0, prints nothing and posts nothing', async (t) => {
+  const am = await fixture(t, () => [200, ALLOW]);
+  const r = await runHook(P.spawn, { ...am, env: { AM_ID: '' } });
+  assert.deepEqual([r.code, r.out, r.err, am.seen.length], [0, '', '', 0]);
 });

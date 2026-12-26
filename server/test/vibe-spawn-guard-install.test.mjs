@@ -114,6 +114,11 @@ test('a file that cannot be replaced is reported with unchanged bytes and no tem
 
 test('the file keeps its mode, a new file is private, a linked file stays a link, and no temp file is left', (t) => {
   const kept = rig(t, OWN);
+  fs.writeFileSync(`${kept.file}.am-tmp-${process.pid}`, 'left by a crashed start', { mode: 0o666 });
+  fs.chmodSync(kept.file, 0o600);
+  assert.equal(kept.install(), true);
+  assert.equal(fs.statSync(kept.file).mode & 0o777, 0o600, 'not the mode of the leftover');
+  fs.writeFileSync(kept.file, OWN);
   fs.chmodSync(kept.file, 0o640);
   assert.equal(kept.install(), true);
   assert.equal(fs.statSync(kept.file).mode & 0o777, 0o640);
