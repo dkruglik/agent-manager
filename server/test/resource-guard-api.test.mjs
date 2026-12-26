@@ -36,7 +36,7 @@ async function boot(t, existingRoot, { withClaude = false } = {}) {
   const bin = withClaude ? fakeClaudeDir(root, home) : null;
   const cleanPath = [bin, cleanCliPath(root, BASE_ENV.PATH)].filter(Boolean).join(path.delimiter); // no real agent CLI
   const server = spawn(process.execPath, ['src/index.js'], {
-    env: { ...BASE_ENV, PATH: cleanPath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent' },
+    env: { ...BASE_ENV, PATH: cleanPath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AM_BASHRC: '/nonexistent', AM_LIVE_HOME: home }, // not the operator's home: the disk check runs `du` over it
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});
@@ -50,9 +50,10 @@ async function boot(t, existingRoot, { withClaude = false } = {}) {
   const panes = [];
   t.after(async () => {
     // A pane's own `sleep 600` outlives the server unless the pane is stopped through the API first.
-    for (const id of panes) await call(`/api/sessions/${id}/stop`, 'POST').catch(() => {});
+    for (const id of panes) await call(`/api/sessions/${id}/stop`, 'POST').catch((e) => console.warn(`pane ${id} was not stopped: ${e.message}`));
     await stop();
-    for (let i = 0; i < 5; i++) { try { fs.rmSync(root, { recursive: true, force: true }); break; } catch { await sleep(100); } }
+    for (let i = 0; i < 5 && fs.existsSync(root); i++) { try { fs.rmSync(root, { recursive: true, force: true }); } catch { await sleep(100); } }
+    assert.equal(fs.existsSync(root), false, `the test folder ${root} is left behind`);
   });
   const api = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 80; i++) {

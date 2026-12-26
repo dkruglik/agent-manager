@@ -63,6 +63,11 @@ node --test --test-reporter=tap test/pin.test.mjs   # the same, TAP output
 npm test -- pin                              # through the runner
 ```
 
+The runner sets `BIND_HOST=127.0.0.1` for every suite. A direct run takes
+`BIND_HOST` from your shell: if it is set to another address there, start the
+suite with `BIND_HOST=127.0.0.1 node test/<name>.test.mjs`, so that a test
+server listens on the loopback interface only.
+
 A suite that serves the production build (`lazyPanels`, `framing.browser`, the
 UI suites) builds the web app itself when run directly. Set `AM_TEST_DIST` to
 an existing build to skip that step (`npx vite build --outDir /tmp/dist` from

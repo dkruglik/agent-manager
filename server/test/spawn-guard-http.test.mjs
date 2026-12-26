@@ -36,7 +36,7 @@ async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = f
   const bin = withClaude ? fakeClaudeDir(root, home) : null;
   const basePath = cleanCliPath(root, BASE_ENV.PATH, noJq ? ['jq'] : []); // no real agent CLI; `noJq` also hides jq
   const server = spawn(process.execPath, ['src/index.js'], {
-    env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent' },
+    env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent', AM_LIVE_HOME: home }, // not the operator's home: the disk check runs `du` over it
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});
@@ -44,7 +44,9 @@ async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = f
   t.after(async () => {
     server.kill('SIGTERM');
     await Promise.race([new Promise((r) => server.once('exit', r)), sleep(3000)]);
-    for (let i = 0; i < 5; i++) { try { fs.rmSync(root, { recursive: true, force: true }); break; } catch { await sleep(100); } }
+    if (server.exitCode === null && !server.signalCode) { server.kill('SIGKILL'); await new Promise((r) => server.once('exit', r)); }
+    for (let i = 0; i < 5 && fs.existsSync(root); i++) { try { fs.rmSync(root, { recursive: true, force: true }); } catch { await sleep(100); } }
+    assert.equal(fs.existsSync(root), false, `the test folder ${root} is left behind`);
   });
   const api = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 80; i++) {
