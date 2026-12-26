@@ -12,50 +12,81 @@ const PREFIX = 'am-spawn-guard';
 const TABLES = [[`${PREFIX}-pre-tool`, 'pre_tool', 6], [`${PREFIX}-pre-agent`, 'pre_agent', 3], [`${PREFIX}-post-agent`, 'post_agent', 3]];
 
 /**
- * Appends AM's hook tables to `file` when they are not there. Existing bytes are never changed:
- * the tables are added as text at the end. A file that does not parse, or AM tables that are
- * incomplete or name another command, are left as they are. `command` is a shell command line.
- * Returns true when the three tables are in place.
+ * Adds AM's hook tables to `file` when they are not there. The existing content is kept byte for
+ * byte and the tables follow it. Nothing is written unless the result parses: a file that does not
+ * parse, one that defines `hooks` in another form than `[[hooks]]` tables (which cannot be followed
+ * by such tables), and AM tables that are incomplete or name another command are left as they are.
+ * `command` is a shell command line. Returns true when the three tables are in the file.
  */
 export function installVibeSpawnGuard({ file, command, log = console.warn }) {
   const skipped = (why) => { log(`[vibe] spawn-guard hook not installed: ${why}; subagents are not limited in Vibe panes`); return false; };
-  let text = '';
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
-    if (e.code !== 'ENOENT') return skipped(`${file} unreadable (${e.message})`);
-  }
-  let doc;
-  try { doc = parse(text); } catch (e) { return skipped(`${file} does not parse (${String(e.message).split('\n')[0]})`); }
-  const hooks = Array.isArray(doc.hooks) ? doc.hooks : [];
-  const own = hooks.filter((h) => typeof h?.name === 'string' && h.name.startsWith(PREFIX));
-  if (own.length) {
-    const complete = TABLES.every(([name, type]) => own.some((h) => h.name === name && h.type === type && h.command === command));
-    return complete ? true : skipped(`${file} holds ${PREFIX} tables that are incomplete or name another command; remove them and restart Agent Manager`);
-  }
-  const tables = TABLES.map(([name, type, timeout]) => `[[hooks]]\nname = ${JSON.stringify(name)}\ntype = ${JSON.stringify(type)}\ncommand = ${JSON.stringify(command)}\ntimeout = ${timeout}.0\n`).join('\n');
-  const lead = text === '' ? '' : text.endsWith('\n') ? '\n' : '\n\n';
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(file, `${lead}# Agent Manager subagent guard\n${tables}`);
-  } catch (e) { return skipped(`writing ${file} failed (${e.message})`); }
-  log(`[vibe] spawn-guard hook installed in ${file}`);
-  return true;
+    let text = '';
+    try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+      if (e.code !== 'ENOENT') return skipped(`${file} unreadable (${e.message})`);
+    }
+    const firstLine = (e) => String(e.message).split('\n')[0];
+    let doc;
+    try { doc = parse(text); } catch (e) { return skipped(`${file} does not parse (${firstLine(e)})`); }
+    const isOwn = (h) => typeof h?.name === 'string' && h.name.startsWith(PREFIX);
+    const own = Array.isArray(doc.hooks) ? doc.hooks.filter(isOwn) : [];
+    const complete = (hooks) => TABLES.every(([name, type]) => hooks.some((h) => h.name === name && h.type === type && h.command === command));
+    if (own.length) {
+      return complete(own) ? true : skipped(`${file} holds ${PREFIX} tables that are incomplete or name another command; remove them and restart Agent Manager`);
+    }
+    const tables = TABLES.map(([name, type, timeout]) => `[[hooks]]\nname = ${JSON.stringify(name)}\ntype = ${JSON.stringify(type)}\ncommand = ${JSON.stringify(command)}\ntimeout = ${timeout}.0\n`).join('\n');
+    const lead = text === '' ? '' : text.endsWith('\n') ? '\n' : '\n\n';
+    const next = `${text}${lead}# Agent Manager subagent guard\n${tables}`;
+    let after;
+    try { after = parse(next); } catch (e) {
+      return skipped(`${file} cannot take [[hooks]] tables (${firstLine(e)}); add the tables by hand`);
+    }
+    if (!Array.isArray(after.hooks) || !complete(after.hooks.filter(isOwn))) return skipped(`${file} cannot take [[hooks]] tables; add the tables by hand`);
+    // The whole new text goes to a file beside it and replaces the old one in one step: no half-written file.
+    let target = file;
+    try { target = fs.realpathSync(file); } catch { /* not there yet */ }
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    const tmp = `${target}.am-tmp`;
+    try {
+      fs.writeFileSync(tmp, next, { mode: fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o600 });
+      fs.renameSync(tmp, target);
+    } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      return skipped(`writing ${file} failed (${e.message})`);
+    }
+    log(`[vibe] spawn-guard hook installed in ${file}`);
+    return true;
+  } catch (e) { return skipped(`${file}: ${e.message}`); }
 }
 
 /**
- * Why this server must not touch the operator's Vibe hooks, or null. A server started inside an
- * Agent Manager pane (AM_ID is set there) is a test or dev server, and the test runner sets
- * AM_VIBE_SPAWN_GUARD=0: neither may write into the real Vibe home.
+ * Why this server must not touch the operator's Vibe hooks, or null. A test or dev server must
+ * not write into the real Vibe home: the test runner sets AM_VIBE_SPAWN_GUARD=0, a server started
+ * inside an Agent Manager pane has AM_ID, and a test server's data folder is a temporary one.
+ * A server started by hand outside a pane with a real data folder does install.
  */
 export function vibeGuardInstallRefusal(env = process.env) {
   if (env.AM_VIBE_SPAWN_GUARD === '0') return 'AM_VIBE_SPAWN_GUARD is 0';
   if (env.AM_ID) return 'this server runs inside an Agent Manager pane';
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const inside = (dir, root) => { const rel = path.relative(real(root), real(dir)); return !rel.startsWith('..') && !path.isAbsolute(rel); };
+  if (env.DATA_DIR && inside(env.DATA_DIR, os.tmpdir())) return 'the data folder is in a temporary folder (a test server)';
   return null;
 }
 
-/** Removes the hook's "seen" marker folder of one pane launch. Errors are logged, never thrown. */
-export function removeVibeSeenMarkers(runId, { tmpdir = os.tmpdir(), log = console.warn } = {}) {
-  if (!/^[a-zA-Z0-9_-]+$/.test(String(runId || ''))) return;
-  try { fs.rmSync(path.join(tmpdir, `am-vibe-seen-${runId}`), { recursive: true, force: true }); } catch (e) {
-    log(`[vibe] the marker folder of run ${runId} could not be removed: ${e.message}`);
+const SEEN_PREFIX = 'am-vibe-seen-';
+/** A private folder (mode 0700) for the hook's "seen" markers of one pane launch, or null when it cannot be made. */
+export function makeVibeSeenDir({ tmpdir = os.tmpdir(), log = console.warn } = {}) {
+  try { return fs.mkdtempSync(path.join(tmpdir, SEEN_PREFIX)); } catch (e) {
+    log(`[vibe] no marker folder for this launch (${e.message}); a subagent's tool calls are then reported each time`);
+    return null;
+  }
+}
+
+/** Removes a folder made by makeVibeSeenDir, and nothing else. Errors are logged, never thrown. */
+export function removeVibeSeenDir(dir, { log = console.warn } = {}) {
+  if (typeof dir !== 'string' || !path.basename(dir).startsWith(SEEN_PREFIX)) return;
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {
+    log(`[vibe] the marker folder ${dir} could not be removed: ${e.message}`);
   }
 }

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'smol-toml';
-import { installVibeSpawnGuard, removeVibeSeenMarkers, vibeGuardInstallRefusal } from '../src/vibe-spawn-guard-install.js';
+import { installVibeSpawnGuard, makeVibeSeenDir, removeVibeSeenDir, vibeGuardInstallRefusal } from '../src/vibe-spawn-guard-install.js';
 
 const COMMAND = "'/app/scripts/am-vibe-spawn-guard-hook.sh'";
 function rig(t, content) {
@@ -58,23 +58,80 @@ test('AM tables that name another script are left alone and reported', (t) => {
   assert.match(r.logs.join('\n'), /another command/);
 });
 
-test('a test or dev server does not install: the runner\'s switch, or a server started inside a pane', () => {
-  assert.equal(vibeGuardInstallRefusal({}), null);
-  assert.match(vibeGuardInstallRefusal({ AM_VIBE_SPAWN_GUARD: '0' }), /AM_VIBE_SPAWN_GUARD is 0/);
-  assert.match(vibeGuardInstallRefusal({ AM_ID: 'claude-1' }), /inside an Agent Manager pane/);
-  assert.equal(vibeGuardInstallRefusal({ AM_VIBE_SPAWN_GUARD: '1' }), null);
+// Review R11-C1: [[hooks]] tables cannot follow a `hooks` defined another way; appending would break the file.
+for (const [shape, content] of [
+  ['an inline array', 'hooks = [{ name = "mine", type = "pre_tool", command = "x" }]\n'],
+  ['an empty array', 'hooks = []\n'],
+  ['a table', '[hooks]\nx = 1\n'],
+  ['a sub-table', '[hooks.x]\ny = 1\n'],
+  ['a scalar', 'hooks = 1\n'],
+]) {
+  test(`a valid file that defines hooks as ${shape} is left unchanged and reported`, (t) => {
+    const r = rig(t, content);
+    assert.equal(r.install(), false);
+    assert.equal(fs.readFileSync(r.file, 'utf8'), content);
+    assert.match(r.logs.join('\n'), /add the tables by hand/);
+  });
+}
+
+test('every installed file parses, also after a file with other content and comments', (t) => {
+  for (const content of [undefined, '', '# only a comment', 'other = 1\n[section]\nk = "v"\n', OWN]) {
+    const r = rig(t, content);
+    assert.equal(r.install(), true, String(content));
+    assert.equal(parse(fs.readFileSync(r.file, 'utf8')).hooks.filter((h) => h.name.startsWith('am-spawn-guard')).length, 3);
+  }
 });
 
-test('the marker folder of a run is removed when the pane exits', (t) => {
+test('a partial set of AM tables, or one of another type, is not taken as installed', (t) => {
+  const r = rig(t, `[[hooks]]\nname = "am-spawn-guard-pre-tool"\ntype = "pre_tool"\ncommand = ${JSON.stringify(COMMAND)}\n`);
+  assert.equal(r.install(), false);
+  const wrongType = rig(t);
+  wrongType.install();
+  fs.writeFileSync(wrongType.file, fs.readFileSync(wrongType.file, 'utf8').replace('type = "pre_agent"', 'type = "post_tool"'));
+  assert.equal(wrongType.install(), false);
+});
+
+test('a file that cannot be read or written is reported, never taken as installed', (t) => {
+  const r = rig(t);
+  fs.mkdirSync(r.file, { recursive: true }); // a folder where the file should be
+  assert.equal(r.install(), false);
+  assert.match(r.logs.join('\n'), /not installed/);
+});
+
+test('a test or dev server does not install: the runner\'s switch, a server inside a pane, or a temporary data folder', () => {
+  const env = { DATA_DIR: '/data' };
+  assert.equal(vibeGuardInstallRefusal(env), null);
+  assert.match(vibeGuardInstallRefusal({ ...env, AM_VIBE_SPAWN_GUARD: '0' }), /AM_VIBE_SPAWN_GUARD is 0/);
+  assert.match(vibeGuardInstallRefusal({ ...env, AM_ID: 'claude-1' }), /inside an Agent Manager pane/);
+  assert.equal(vibeGuardInstallRefusal({ ...env, AM_VIBE_SPAWN_GUARD: '1' }), null);
+  assert.match(vibeGuardInstallRefusal({ DATA_DIR: path.join(os.tmpdir(), 'am-x', 'data') }), /temporary folder/);
+});
+
+test('the marker folder of a launch is private, and only such a folder is removed when the pane exits', (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-markers-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const dir = path.join(tmp, 'am-vibe-seen-run-7');
-  fs.mkdirSync(dir);
+  const dir = makeVibeSeenDir({ tmpdir: tmp });
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
   fs.writeFileSync(path.join(dir, 'child-1'), '');
-  fs.mkdirSync(path.join(tmp, 'am-vibe-seen-run-8'));
-  removeVibeSeenMarkers('run-7', { tmpdir: tmp });
-  assert.deepEqual(fs.readdirSync(tmp), ['am-vibe-seen-run-8']);
-  removeVibeSeenMarkers('../x', { tmpdir: tmp }); // not a run id: nothing is removed
-  removeVibeSeenMarkers('run-9', { tmpdir: tmp }); // no folder: no error
-  assert.deepEqual(fs.readdirSync(tmp), ['am-vibe-seen-run-8']);
+  const other = path.join(tmp, 'keep');
+  fs.mkdirSync(other);
+  removeVibeSeenDir(other); // not a marker folder: kept
+  removeVibeSeenDir(null);
+  removeVibeSeenDir(dir);
+  assert.deepEqual(fs.readdirSync(tmp), ['keep']);
+  removeVibeSeenDir(dir); // already gone: no error
+});
+
+// Review R11-I1: a test server is kept out of the real Vibe home by its temporary data folder, so every
+// suite that starts the server must give it one (or set the switch itself); the runner's switch is the second lock.
+test('every suite that starts the server gives it a temporary data folder, and the runner sets the switch', async () => {
+  const dir = path.dirname(new URL(import.meta.url).pathname);
+  const starters = fs.readdirSync(dir).filter((f) => f.endsWith('.test.mjs'))
+    .filter((f) => /spawn\([^\n]*\n?[^\n]*['"`]src\/index\.js['"`]/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+  assert.ok(starters.length > 30, `found ${starters.length}`);
+  const bare = starters.filter((f) => { const s = fs.readFileSync(path.join(dir, f), 'utf8'); return !(/AM_VIBE_SPAWN_GUARD/.test(s) || (/DATA_DIR/.test(s) && /mkdtemp/.test(s))); });
+  assert.deepEqual(bare, []);
+  const { suiteEnv } = await import('../../scripts/run-suites.mjs');
+  assert.equal(suiteEnv({}, {}).AM_VIBE_SPAWN_GUARD, '0');
+  assert.equal(suiteEnv({ AM_VIBE_SPAWN_GUARD: '1' }, { AM_VIBE_SPAWN_GUARD: '1' }).AM_VIBE_SPAWN_GUARD, '0', 'a suite cannot switch it on');
 });
