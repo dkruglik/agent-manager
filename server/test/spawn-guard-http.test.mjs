@@ -162,3 +162,27 @@ test('a pane launched while jq is missing from the server PATH shows hook-tools-
   const r = await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { runId: env.runId, event: 'acquire', key: 'toolu_1' }, headers: env.marker });
   assert.equal(r.body.decision, 'allow');
 });
+
+// Review R12-C1: every body the Vibe hook sends (server/test/vibe-spawn-guard-hook.test.mjs asserts these
+// exact shapes) must pass the route's validator. A stale run id keeps the answer at "allow, not counted".
+test('the bodies the Vibe hook sends are accepted by the route, hello included', async (t) => {
+  const env = await boot(t);
+  const root = 'e58f9919-568f-0f97-9b1b-bd2d2ca57707';
+  const child = 'child-b9cf20b9837302e2e6c2caa2';
+  const call = 'typescript:7:lSo50OW1S:0:tool:0';
+  const bodies = [
+    { event: 'hello', runId: 'run-1', key: root },
+    { event: 'acquire', runId: 'run-1', key: call, parentKey: null },
+    { event: 'unguarded', runId: 'run-1', key: call },
+    { event: 'start', runId: 'run-1', key: child },
+    { event: 'seen', runId: 'run-1', key: child },
+    { event: 'stop', runId: 'run-1', key: child },
+  ];
+  for (const body of bodies) {
+    const r = await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body, headers: env.marker });
+    assert.equal(r.status, 200, `${body.event}: ${JSON.stringify(r.body)}`);
+    assert.equal(r.body.decision, 'allow');
+  }
+  const bad = await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'bye', runId: 'run-1', key: root }, headers: env.marker });
+  assert.equal(bad.status, 400);
+});

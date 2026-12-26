@@ -135,9 +135,10 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
       if (b.archive) optional(b.archive, 'after', oneOf, ['week', 'month', 'never']);
       if (b.revive) { optional(b.revive, 'enabled', boolean); optional(b.revive, 'days', oneOf, [1, 3, 7]); }
     } else if (route === '/api/agents/:id/spawn-guard') {
-      // `key` is the tool_use_id for acquire and settled, the agent_id for start, stop and seen;
+      // `key` is the tool_use_id (Vibe: tool_call_id) for acquire and settled, the agent_id (Vibe: the
+      // child's session_id) for start, stop and seen, and the root session_id for Vibe's hello;
       // reconcile sends the agent_ids still running. `parentKey` is an agent_id or null (main agent).
-      oneOf(b.event, 'event', ['acquire', 'start', 'stop', 'settled', 'seen', 'reconcile', 'unguarded']);
+      oneOf(b.event, 'event', ['acquire', 'start', 'stop', 'settled', 'seen', 'reconcile', 'unguarded', 'hello']);
       text(b.runId, 'runId', { max: 200 });
       if (b.event === 'reconcile') {
         strings(b.aliveKeys, 'aliveKeys');
