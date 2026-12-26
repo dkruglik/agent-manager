@@ -1,0 +1,95 @@
+// The settings store and a guard shown as placeholders: its saves leave resourceGuard out until
+// the operator edits the guard, an old conflict's note does not come back, and a refused value is known.
+// Run with: node test/guardPlaceholderSaves.test.mjs  (from web/)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const out = path.join(WEB, 'test', `.guard-placeholder-${process.pid}.mjs`); // beside node_modules, so react resolves
+const STUB = `
+export class SettingsConflict extends Error { constructor(m, code, rev, value, guard = null) { super(m); this.code = code; this.rev = rev; this.value = value; this.guard = guard; } }
+export class SettingsRejected extends Error {}
+export const net = { sent: [], next: null };
+export const saveConfig = async (body, base) => {
+  net.sent.push({ body: JSON.parse(JSON.stringify(body)), base });
+  const n = net.next; net.next = null;
+  if (n) throw n;
+  return { ok: true, ...body, rev: 'rev-' + net.sent.length, resourceGuardProblem: null, resourceGuardEnforcing: true };
+};
+export const getConfig = async () => ({});
+export const getSecrets = async () => ({});
+export const saveSecrets = async () => ({});
+export const getDerivedStatus = async () => ({ pending: false });
+`;
+await build({
+  entryPoints: [path.join(WEB, 'src/lib/settingsSaves.ts')],
+  outfile: out, bundle: true, format: 'esm', platform: 'node', packages: 'external',
+  plugins: [{
+    name: 'api-stub',
+    setup(b) {
+      b.onResolve({ filter: /^\.\.\/api$/ }, () => ({ path: 'api-stub', namespace: 'stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: `${STUB}\nglobalThis.__api = { net, SettingsConflict, SettingsRejected };`, loader: 'js' }));
+    },
+  }],
+});
+let S;
+try { S = await import(pathToFileURL(out).href); } finally { fs.rmSync(out, { force: true }); }
+const { net, SettingsConflict, SettingsRejected } = globalThis.__api;
+
+const PLACEHOLDER = { enabled: false, maxLiveSubagents: 3 };
+const cfg = (askAboveUsd, resourceGuard = PLACEHOLDER) => ({ jobs: { askAboveUsd }, resourceGuard });
+const PROBLEM = { rev: 'r0', resourceGuardProblem: 'the stored resourceGuard is not valid', resourceGuardEnforcing: false };
+const tick = () => new Promise((res) => setImmediate(res));
+
+test('a page that read placeholders leaves resourceGuard out of its saves, "Keep mine" included', async () => {
+  S.noteServerRead('config', PROBLEM);
+  await S.configSaver.request(cfg(5));
+  assert.equal('resourceGuard' in net.sent.at(-1).body, false);
+  assert.equal(net.sent.at(-1).body.jobs.askAboveUsd, 5);
+  // The file was corrected by hand: the next save is stale, and "Keep mine" sends the page's copy again.
+  net.next = new SettingsConflict('stale', 'stale', 'r-hand', cfg(1, { enabled: true, maxLiveSubagents: 4 }), { problem: null, enforcing: true });
+  await S.configSaver.request(cfg(6));
+  await tick();
+  await S.overwriteSettings('config');
+  assert.equal(net.sent.at(-1).base, 'r-hand');
+  assert.equal('resourceGuard' in net.sent.at(-1).body, false, 'the placeholder is not stored over the corrected guard');
+});
+
+test('an edit of the guard ends that: the guard is sent', async () => {
+  S.noteServerRead('config', PROBLEM);
+  S.noteGuardEdited();
+  await S.configSaver.request(cfg(7, { enabled: true, maxLiveSubagents: 3 }));
+  assert.deepEqual(net.sent.at(-1).body.resourceGuard, { enabled: true, maxLiveSubagents: 3 });
+});
+
+test('a read without a problem sends the guard as before', async () => {
+  S.noteServerRead('config', { rev: 'r1', resourceGuardProblem: null, resourceGuardEnforcing: true });
+  await S.configSaver.request(cfg(8, { enabled: true, maxLiveSubagents: 2 }));
+  assert.deepEqual(net.sent.at(-1).body.resourceGuard, { enabled: true, maxLiveSubagents: 2 });
+});
+
+test('"Use theirs" does not bring back a note that a later read has cleared (review R6-S3)', async () => {
+  S.noteServerRead('config', { rev: 'r2', resourceGuardProblem: null, resourceGuardEnforcing: true });
+  net.next = new SettingsConflict('stale', 'stale', 'r3', cfg(1), { problem: 'old note', enforcing: true });
+  await S.configSaver.request(cfg(9));
+  await tick();
+  assert.equal(S.settingsSlot('config').conflict.guard.problem, 'old note');
+  S.noteServerRead('config', { rev: 'r3', resourceGuardProblem: null, resourceGuardEnforcing: true });
+  S.adoptServerSettings('config');
+  assert.equal(S.settingsSlot('config').guard.problem, null);
+});
+
+test('a save refused as invalid is marked, so no Retry is offered; the next accepted save clears the mark', async () => {
+  S.noteServerRead('config', { rev: 'r4', resourceGuardProblem: null, resourceGuardEnforcing: true });
+  net.next = new SettingsRejected('the stored resourceGuard is not valid');
+  await S.configSaver.request(cfg(10));
+  await tick();
+  assert.equal(S.settingsSlot('config').rejected, true);
+  await S.configSaver.request(cfg(11));
+  await tick();
+  assert.equal(S.settingsSlot('config').rejected, false);
+});

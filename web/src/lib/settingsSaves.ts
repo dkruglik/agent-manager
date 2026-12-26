@@ -32,13 +32,26 @@ export type SettingsSlot = {
   derivedSlow: boolean;
   /** Config only: why the resource guard settings are not in force, and whether the guard still enforces. Taken from every read and every save answer. */
   guard: { problem: string | null; enforcing: boolean };
+  /** Config only: the page's guard values are placeholders it has not edited, so its saves leave `resourceGuard` out. */
+  guardPlaceholder: boolean;
+  /** The last save was refused as invalid (HTTP 400): sending the same value again cannot succeed. */
+  rejected: boolean;
 };
 type GuardState = { resourceGuardProblem?: string | null; resourceGuardEnforcing?: boolean };
 const guardOf = (r: GuardState) => ({ problem: r.resourceGuardProblem ?? null, enforcing: r.resourceGuardEnforcing ?? false });
+// The server answers a problem it does not enforce through with defaults and the guard off, not the stored values.
+const isPlaceholder = (g: { problem: string | null; enforcing: boolean }) => g.problem !== null && !g.enforcing;
+// A page that only read such placeholders must not store them: a file corrected by hand since would be overwritten,
+// with the guard off. The server keeps the stored value when the key is absent.
+const withoutUneditedGuard = (value: ConfigValue): ConfigValue => {
+  if (!slots.config.guardPlaceholder) return value;
+  const { resourceGuard: _placeholder, ...rest } = value as ConfigValue & { resourceGuard?: unknown };
+  return rest as ConfigValue;
+};
 
 const slots: Record<Kind, SettingsSlot> = {
-  config: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false } },
-  secrets: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false } },
+  config: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false }, guardPlaceholder: false, rejected: false },
+  secrets: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false }, guardPlaceholder: false, rejected: false },
 };
 
 const listeners = new Set<() => void>();
@@ -91,6 +104,7 @@ async function reconcileWith<T, R extends GuardState & { rev?: string | null; re
   slot.derived = current.derived ?? slot.derived;
   slot.readError = current.readError ?? null;
   slot.guard = guardOf(current);
+  if (slot.conflict) slot.conflict.guard = null; // older than this read
   if (shape(valueOf(current)) === shape(sent)) {
     slot.rev = current.rev ?? null;
     announce();
@@ -114,6 +128,7 @@ function noteCommit(kind: Kind, res: GuardState & { rev?: string | null; derived
   slots[kind].derived = res.derived ?? slots[kind].derived;
   slots[kind].conflict = null;
   slots[kind].readError = null;
+  slots[kind].rejected = false;
   slots[kind].guard = guardOf(res);
   if (slots[kind].derived?.pending) followDerived();
 }
@@ -144,6 +159,7 @@ function followDerived() {
   derivedWatch = setTimeout(look, 150);
 }
 function noteFailure(kind: Kind, err: Error) {
+  slots[kind].rejected = err instanceof api.SettingsRejected;
   if (err instanceof api.SettingsConflict) {
     slots[kind].conflict = { rev: err.rev, value: err.value, guard: err.guard };
     // 'unreadable' is not a race, it is a damaged file: there is no revision to
@@ -154,7 +170,7 @@ function noteFailure(kind: Kind, err: Error) {
 }
 
 export const configSaver: SaverHandle<ConfigValue, api.AmConfig> = createSaver<ConfigValue, api.AmConfig>({
-  send: (value) => api.saveConfig(value, slots.config.rev),
+  send: (value) => api.saveConfig(withoutUneditedGuard(value), slots.config.rev),
   onCommit: (_v, res) => { noteCommit('config', res); announce(); },
   onFail: (err) => noteFailure('config', err),
   timeoutMs: TIMEOUT_MS,
@@ -185,9 +201,11 @@ export function noteServerRead(kind: Kind, read: GuardState & { rev?: string | n
   slot.derived = read.derived ?? slot.derived;
   slot.readError = read.readError ?? null;
   slot.guard = guardOf(read);
+  if (slot.conflict) slot.conflict.guard = null; // older than this read
   if (!saverFor(kind).pending()) {
     slot.rev = read.rev ?? null;
     slot.conflict = null;
+    slot.guardPlaceholder = isPlaceholder(slot.guard); // the page shows this read's values
   }
   announce();
 }
@@ -208,12 +226,24 @@ export function overwriteSettings(kind: Kind) {
   return saverFor(kind).request(value);
 }
 
+/** The operator changed a guard field: the page's guard values are theirs now and are saved. */
+export function noteGuardEdited() {
+  if (!slots.config.guardPlaceholder) return;
+  slots.config.guardPlaceholder = false;
+  announce();
+}
+
 /** Give up the local value and take what the server has. */
 export function adoptServerSettings(kind: Kind) {
   const slot = slots[kind];
   const taken = slot.conflict;
   saverFor(kind).reset();
-  if (taken) { slot.rev = taken.rev; slot.conflict = null; if (taken.guard) slot.guard = taken.guard; }
+  if (taken) {
+    slot.rev = taken.rev;
+    slot.conflict = null;
+    if (taken.guard) slot.guard = taken.guard;
+    slot.guardPlaceholder = isPlaceholder(slot.guard); // the page now shows the server's values
+  }
   announce();
   return taken ? taken.value : null;
 }

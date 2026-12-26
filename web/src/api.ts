@@ -363,6 +363,9 @@ export interface DerivedStatus { pending: boolean; error: string | null; at: num
 // which revision is actually stored and what is in it, so the client can show
 // the difference instead of guessing — and never force its own copy over it
 // without being told to.
+/** A settings save the server refused as invalid (HTTP 400): the same value cannot be saved by sending it again. */
+export class SettingsRejected extends Error {}
+
 export class SettingsConflict extends Error {
   code: 'stale' | 'base-required' | 'unreadable';
   rev: string | null;
@@ -404,7 +407,8 @@ const settingsWrite = async <R extends object>(route: string, body: unknown, bas
     // 5xx prose is intentionally generic. The relative filename is its safe,
     // structured diagnostic and tells the operator which settings resource to
     // inspect without exposing an absolute container path.
-    throw new Error(failedPath ? `${failedPath} could not be saved.` : (payload.error || `${r.status}`));
+    const text = failedPath ? `${failedPath} could not be saved.` : (payload.error || `${r.status}`);
+    throw r.status === 400 ? new SettingsRejected(text) : new Error(text);
   }
   return payload as R;
 };

@@ -181,7 +181,7 @@ answer return the text in `resourceGuardProblem` (otherwise `null`) and
 `resourceGuardEnforcing`. At start the guard has no good settings and only
 measures: no cut-back, no stop and no spawn limit. On a running instance that
 had good settings, it keeps enforcing them. The Settings group shows the
-problem with "The guard only measures until this is fixed." or, when it
+problem with "The guard is not enforcing." or, when it
 enforces, "The guard keeps its last good settings until this is fixed." The
 state ends when valid settings are read or saved. While the guard only
 measures, Agent Manager retries the read every 30 seconds. When it keeps its
@@ -351,9 +351,10 @@ The Codex started total can be up to 60 seconds old.
   apply to running panes at the next sample: if your limits are higher than
   the defaults, correct `resourceGuard` in `am-config.json` by hand instead,
   so that no pane is stopped in between. The file is read again within 30
-  seconds. Reload the Settings page before you save anything: a page opened
-  before the correction still holds the defaults with the guard off, and
-  "Keep mine" on its save conflict would store them. To store the guard switched off, send
+  seconds. Then reload the Settings page to see the corrected values. A page
+  opened before the correction still shows the defaults with the guard off;
+  it leaves the guard out of its saves, "Keep mine" included, until you
+  change a guard field on it. To store the guard switched off, send
   `{ "resourceGuard": { "enabled": false } }` to `PUT /api/config`, or tick
   and untick "Guard enabled".
 - On a host that hides `/proc` entries from the server's user, the memory of a

@@ -47,7 +47,7 @@ export default function ResourceGuardSettings({ value, onChange: save, flag, pro
       {problem && (
         <div className="s-help cfg-bad-note" role="status">
           {problem}{' '}
-          {enforcing ? 'The guard keeps its last good settings until this is fixed.' : 'The guard only measures until this is fixed. Read "Settings problem" in the README before you change the values below: they can be placeholders, not the stored ones. While the stored resourceGuard is invalid, ticking "Guard enabled" stores them and applies them to running panes at the next sample; while the file cannot be read, every save is refused.'}
+          {enforcing ? 'The guard keeps its last good settings until this is fixed.' : 'The guard is not enforcing. The values below can be placeholders, not the stored ones; this page saves them only after you change one. While the stored resourceGuard is invalid, ticking "Guard enabled" stores them and applies them to running panes at the next sample; while the file cannot be read, every save is refused. See "Settings problem" in the README.'}
         </div>
       )}
       <div className="setting-row">

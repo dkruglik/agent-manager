@@ -52,7 +52,7 @@ try {
 
   // The note under the title, seeded by stubbing the GET answer in the page: both sentences, and
   // the note goes away once a save answers with no problem.
-  for (const [enforcing, sentence] of [[false, /The guard only measures until this is fixed\./], [true, /The guard keeps its last good settings until this is fixed\./]]) {
+  for (const [enforcing, sentence] of [[false, /The guard is not enforcing\./], [true, /The guard keeps its last good settings until this is fixed\./]]) {
     try {
       const pctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       pctx.setDefaultTimeout(15_000);

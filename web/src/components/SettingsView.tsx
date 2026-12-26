@@ -9,7 +9,7 @@ import { buildLabel } from '../lib/buildLabel';
 import { useSaverState } from '../lib/saveQueue';
 import {
   configSaver, secretsSaver, saverFor, settingsSlot, subscribeSettings, noteServerRead,
-  pendingSettings, overwriteSettings, adoptServerSettings, type Kind,
+  pendingSettings, overwriteSettings, adoptServerSettings, noteGuardEdited, type Kind,
 } from '../lib/settingsSaves';
 import { SunGlyph, MoonGlyph, RefreshGlyph, RefreshOffGlyph, InfoGlyph } from './icons';
 import Logo from './Logo';
@@ -72,7 +72,7 @@ function SaveFlag({ kind, onAdopt }: { kind: Kind; onAdopt: (value: unknown) => 
     return (
       <span className="save-flag save-flag-err" title={state.error || undefined}>
         {state.unresolved ? 'not confirmed' : `not saved${state.error ? ` — ${state.error}` : ''}`}
-        <button className="save-retry" onClick={() => { void saverFor(kind).retry(); }}>Retry</button>
+        {!slot.rejected && <button className="save-retry" onClick={() => { void saverFor(kind).retry(); }}>Retry</button>}
       </span>
     );
   }
@@ -916,7 +916,7 @@ export default function SettingsView({
             {updState.msg && <div className="s-help" style={{ marginTop: 6 }}>{updState.msg}</div>}
 
             {cfg?.resourceGuard && (
-              <ResourceGuardSettings value={cfg.resourceGuard} problem={cfgSlot.guard.problem} enforcing={cfgSlot.guard.enforcing} onChange={(resourceGuard) => setCfg({ ...cfg, resourceGuard })}
+              <ResourceGuardSettings value={cfg.resourceGuard} problem={cfgSlot.guard.problem} enforcing={cfgSlot.guard.enforcing} onChange={(resourceGuard) => { noteGuardEdited(); setCfg({ ...cfg, resourceGuard }); }}
                 flag={<SaveFlag kind="config" onAdopt={(theirs) => {
                   const taken = theirs as api.AmConfig;
                   cfgAsked.current = JSON.stringify(taken);
