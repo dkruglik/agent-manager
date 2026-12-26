@@ -415,7 +415,7 @@ test('a stop sent and waited out, then a dip below the limit and a regrowth, sta
 test('a pane that falls below its limit after the cut-back alone writes no "stop did not end the pane" line', async () => {
   const r = rig();
   r.mb.a = 3000;
-  await r.run(['a']); // stage 1 only: no stop was sent
+  await r.run(['a']); await r.advance(KILL_GRACE_MS + 1000); // stage 1 has finished: the child was ended, no stop of the pane was sent
   r.mb.a = 100; await r.run(['a']);
   assert.equal(r.logs.filter((l) => /the stop did not end the pane/.test(l)).length, 0, r.logs.join('\n'));
 });

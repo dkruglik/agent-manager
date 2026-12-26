@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import * as api from '../api';
+import { getAgentResources } from '../paneResourcesApi';
 import { describeResources, reduceResources, resourceLabel, resourceLine, resourceTitle, type ResourceState } from '../paneResources';
 
 const POLL_MS = 5000;
@@ -13,7 +13,7 @@ export default function PaneResources({ id, active }: { id: string; active: bool
   useEffect(() => {
     if (!active) return;
     let stopped = false;
-    const load = () => api.getAgentResources(id)
+    const load = () => getAgentResources(id)
       .then((res) => { if (!stopped) setState((s) => reduceResources(s, { type: 'ok', res })); })
       .catch(() => { if (!stopped) setState((s) => reduceResources(s, { type: 'failed' })); });
     void load();

@@ -45,15 +45,16 @@ async function boot(t, existingRoot, { withClaude = false } = {}) {
     if (server.exitCode !== null || server.signalCode) return;
     server.kill('SIGTERM');
     await Promise.race([new Promise((r) => server.once('exit', r)), sleep(3000)]);
-    if (server.exitCode === null && !server.signalCode) { server.kill('SIGKILL'); await new Promise((r) => server.once('exit', r)); }
+    if (server.exitCode === null && !server.signalCode) { server.kill('SIGKILL'); await Promise.race([new Promise((r) => server.once('exit', r)), sleep(5000)]); } // bounded: a child that never reports its exit must not hang the teardown
   };
   const panes = [];
   t.after(async () => {
     // A pane's own `sleep 600` outlives the server unless the pane is stopped through the API first.
     for (const id of panes) await call(`/api/sessions/${id}/stop`, 'POST').catch((e) => console.warn(`pane ${id} was not stopped: ${e.message}`));
     await stop();
-    for (let i = 0; i < 5 && fs.existsSync(root); i++) { try { fs.rmSync(root, { recursive: true, force: true }); } catch { await sleep(100); } }
-    assert.equal(fs.existsSync(root), false, `the test folder ${root} is left behind`);
+    let why = '';
+    for (let i = 0; i < 5 && fs.existsSync(root); i++) { try { fs.rmSync(root, { recursive: true, force: true }); } catch (e) { why = ` (${e.code || e.message})`; await sleep(100); } }
+    assert.equal(fs.existsSync(root), false, `the test folder ${root} is left behind${why}`);
   });
   const api = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 80; i++) {

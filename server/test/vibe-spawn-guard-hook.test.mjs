@@ -49,7 +49,7 @@ async function fixture(t, reply = () => [200, ALLOW]) {
 
 // Stand-in processes: the kernel names a process after the file it was started from.
 const BIN = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-hook-'));
-for (const name of ['sh', 'vibe-rs', 'vibe-app-server']) fs.symlinkSync(fs.realpathSync('/bin/sh'), path.join(BIN, name));
+for (const name of ['sh', 'vibe-rs', 'vibe-app-server', 'other-rs', 'other-server']) fs.symlinkSync(fs.realpathSync('/bin/sh'), path.join(BIN, name));
 process.on('exit', () => fs.rmSync(BIN, { recursive: true, force: true }));
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const V = (name) => q(path.join(BIN, name));
@@ -61,13 +61,17 @@ const CHAINS = {
   resumed: (hook) => `${V('sh')} -c ${q(`export AM_PANE_PID=$$; ${V('vibe-rs')} -c ${q(`${V('vibe-app-server')} -c ${q(`${V('sh')} -c ${q(`${hook}; :`)}; :`)}; :`)}; :`)}`,
   // a `vibe -p` started from the pane's tool shell: its vibe-rs is three levels below the pane root
   nested: (hook) => `${V('vibe-rs')} -c ${q(`export AM_PANE_PID=$$; ${V('vibe-app-server')} -c ${q(`${V('sh')} -c ${q(`${V('vibe-rs')} -c ${q(`${V('vibe-app-server')} -c ${q(`${V('sh')} -c ${q(`${hook}; :`)}; :`)}; :`)}; :`)}; :`)}; :`)}`,
+  // the right shape with one wrong name (a renamed Vibe process)
+  wrongServer: (hook) => `${V('vibe-rs')} -c ${q(`export AM_PANE_PID=$$; ${V('other-server')} -c ${q(`${V('sh')} -c ${q(`${hook}; :`)}; :`)}; :`)}`,
+  wrongRoot: (hook) => `${V('other-rs')} -c ${q(`export AM_PANE_PID=$$; ${V('vibe-app-server')} -c ${q(`${V('sh')} -c ${q(`${hook}; :`)}; :`)}; :`)}`,
   // not under Vibe at all
   bare: (hook) => `export AM_PANE_PID=$$; ${hook}; :`,
 };
 
 let runs = 0;
+// Every run must end with status 0, whatever happened: a hook that fails must never block a Vibe tool call.
 function runHook(payload, { port, chain = 'pane', env = {}, seenDir }) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     // The chain's shells always end with 0, so the hook's own exit status is written to a file.
     const statusFile = path.join(BIN, `status-${++runs}`);
     const child = spawn('/bin/sh', ['-c', CHAINS[chain](`sh ${q(HOOK)}; echo $? > ${q(statusFile)}`)], {
@@ -75,12 +79,18 @@ function runHook(payload, { port, chain = 'pane', env = {}, seenDir }) {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let out = ''; let err = '';
+    const limit = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('the hook did not end within 20 s')); }, 20_000);
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
     child.on('close', () => {
-      const raw = fs.readFileSync(statusFile, 'utf8').trim();
-      assert.match(raw, /^\d+$/, 'the hook wrote its exit status');
-      resolve({ code: Number(raw), out: out.trim(), err: err.trim() });
+      clearTimeout(limit);
+      try {
+        assert.ok(fs.existsSync(statusFile), 'the hook wrote its exit status');
+        const raw = fs.readFileSync(statusFile, 'utf8').trim();
+        assert.match(raw, /^\d+$/, 'the hook wrote its exit status');
+        assert.equal(Number(raw), 0, `the hook exits 0 (stderr: ${err.trim()})`);
+        resolve({ code: Number(raw), out: out.trim(), err: err.trim() });
+      } catch (e) { reject(e); }
     });
     child.stdin.on('error', () => {}); // a hook that exits before it reads its payload
     child.stdin.end(JSON.stringify(payload));
@@ -149,7 +159,7 @@ test('a marker folder that is a link, or missing, or not given gets no write: se
     const a = await runHook(P.childTool, { ...am, seenDir: dir });
     const b = await runHook(P.childTool, { ...am, seenDir: dir });
     assert.equal(am.seen.length, before + 2, String(dir));
-    assert.equal(a.code + b.code, 0);
+    assert.equal(a.err + b.err, '', `no stderr line for ${dir}`);
   }
   assert.deepEqual(fs.readdirSync(real), []);
 });
@@ -238,4 +248,91 @@ test('outside Agent Manager the hook exits 0, prints nothing and posts nothing',
   const am = await fixture(t, () => [200, ALLOW]);
   const r = await runHook(P.spawn, { ...am, env: { AM_ID: '' } });
   assert.deepEqual([r.code, r.out, r.err, am.seen.length], [0, '', '', 0]);
+});
+
+// Review R11-S7, R12-S5, R13-S4: the gates and the failure paths, each with what is posted and printed.
+test('an id from the environment that is not plain, or a port that is not a number, ends the hook silently', async (t) => {
+  const am = await fixture(t);
+  for (const env of [{ AM_RUN_ID: 'run 1' }, { AM_RUN_ID: '' }, { AM_ID: 'a/b' }, { AM_PORT: `${am.port};x` }, { AM_PORT: '' }]) {
+    const r = await runHook(P.spawn, { ...am, env });
+    assert.deepEqual([r.out, r.err, am.seen.length], ['', '', 0], JSON.stringify(env));
+  }
+});
+
+test('without jq or curl the hook says so on stderr, posts nothing and allows the call', async (t) => {
+  const am = await fixture(t);
+  for (const missing of ['jq', 'curl']) {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-path-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    for (const tool of ['sh', 'cat', 'jq', 'curl'].filter((x) => x !== missing)) {
+      const real = process.env.PATH.split(':').map((d) => path.join(d, tool)).find((f) => fs.existsSync(f));
+      fs.symlinkSync(real, path.join(bin, tool));
+    }
+    const r = await runHook(P.spawn, { ...am, env: { PATH: bin } });
+    assert.match(r.err, new RegExp(`${missing} not found; subagents are not limited`));
+    assert.deepEqual([r.out, am.seen.length], ['', 0], missing);
+  }
+});
+
+test('a spawn without a tool_call_id is not counted and says so', async (t) => {
+  const am = await fixture(t);
+  const { tool_call_id: _none, ...payload } = P.spawn;
+  const r = await runHook(payload, am);
+  assert.match(r.err, /pre_tool has no tool_call_id/);
+  assert.deepEqual([r.out, am.seen.length], ['', 0]);
+});
+
+test('an agent event without a session id is not counted and says so', async (t) => {
+  const am = await fixture(t);
+  const r = await runHook({ hook_event_name: 'pre_agent', parent_session_id: ROOT }, am);
+  assert.match(r.err, /pre_agent has no session_id/);
+  assert.equal(am.seen.length, 0);
+});
+
+test('a 200 answer that cannot be read allows the spawn, prints no deny and reports it as unguarded', async (t) => {
+  const am = await fixture(t, (body) => (body.event === 'acquire' ? [200, 'not an object'] : [200, ALLOW]));
+  const r = await runHook(P.spawn, am);
+  assert.equal(r.out, '');
+  assert.match(r.err, /unreadable answer; the call is allowed/);
+  assert.deepEqual(am.seen.map((s) => s.body), [{ event: 'acquire', runId: 'run-1', key: CALL, parentKey: null }, { event: 'unguarded', runId: 'run-1', key: CALL }]);
+});
+
+test('a deny answer without a reason still denies', async (t) => {
+  const am = await fixture(t, () => [200, { decision: 'deny' }]);
+  const r = await runHook(P.spawn, am);
+  assert.deepEqual(JSON.parse(r.out), { decision: 'deny', reason: 'denied' });
+});
+
+test('an AM that does not answer an acquire within 3 s allows the spawn', async (t) => {
+  const started = Date.now();
+  const server = http.createServer(() => { /* never answers */ });
+  const port = await freePort();
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  t.after(() => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }));
+  const r = await runHook(P.spawn, { port });
+  assert.equal(r.out, '');
+  assert.match(r.err, /acquire: curl exit 28/);
+  const took = Date.now() - started;
+  assert.ok(took >= 3000 && took < 6000, `took ${took} ms: 3 s for the acquire, 1 s for the unguarded post`);
+});
+
+test('a renamed Vibe process is named in the stderr line, for either level', async (t) => {
+  const am = await fixture(t);
+  const server = await runHook(P.spawn, { ...am, chain: 'wrongServer' });
+  assert.match(server.err, /not under vibe-app-server and vibe-rs \(parent is other-server\)/);
+  const root = await runHook(P.spawn, { ...am, chain: 'wrongRoot' });
+  assert.match(root.err, /not under vibe-app-server and vibe-rs \(above vibe-app-server is other-rs\)/);
+  assert.equal(am.seen.length, 0);
+});
+
+test('a child session id that is not plain is reported each time and leaves no file anywhere', async (t) => {
+  const am = await fixture(t);
+  const dir = seenDir(t);
+  const odd = { ...P.childTool, session_id: '../escape' };
+  await runHook(odd, { ...am, seenDir: dir });
+  const r = await runHook(odd, { ...am, seenDir: dir });
+  assert.equal(am.seen.length, 2);
+  assert.equal(r.err, '');
+  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.equal(fs.existsSync(path.join(path.dirname(dir), 'escape')), false);
 });

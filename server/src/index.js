@@ -25,7 +25,7 @@ import {
 } from './config.js';
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
 import { agentResources, resourceGuardTotal, createCodexTotalCache } from './agent-resources.js';
-import { createResourceGuardKeeper, checkResourceGuard, checkResourceGuardShape, normalizeResourceGuard, checkStoredResourceGuard, RESOURCE_GUARD_DEFAULTS, checkOverride, effectiveResourceGuard } from './resource-guard-config.js';
+import { createResourceGuardKeeper, checkResourceGuard, checkResourceGuardShape, normalizeResourceGuard, checkStoredResourceGuard, RESOURCE_GUARD_DEFAULTS, checkOverride, effectiveResourceGuard, guardSwitchSource } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
 import { startModelCatalog, launchOptions, refreshModelLists, checkLaunchChoice } from './model-catalog.js';
 import { createSkillsService, skillTargetDirs, retiredSkillTargetDirs } from './skills.js';
@@ -2533,7 +2533,7 @@ api.put('/api/config', async (req, res) => {
       return cfg;
     });
     if (!commit.refused) {
-      resourceGuardKeeper.normalize(cfg.resourceGuard, b.resourceGuard === undefined ? 'read' : 'save'); // an omitted guard is the stored one
+      resourceGuardKeeper.normalize(cfg.resourceGuard, guardSwitchSource(b)); // an omitted guard, or one without `enabled`, leaves the switch to the stored value
       // An invalid value left in the file is not echoed; the page reads the problem.
       if (checkStoredResourceGuard(cfg.resourceGuard)) cfg.resourceGuard = resourceGuardKeeper.current();
     }

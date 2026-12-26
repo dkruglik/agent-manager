@@ -16,7 +16,9 @@
 # pane's own; an event or tool the guard does not use. One stderr line and
 # nothing posted: a hook that is not under vibe-app-server and vibe-rs (a
 # changed Vibe). One stderr line after a `seen` post that worked: a marker that
-# cannot be written; the next tool call of that child then posts again. The entry is user-level,
+# cannot be written; the next tool call of that child then posts again. A marker
+# folder that is missing, a link or not this user's is not used, without a
+# stderr line: every tool call of a child then posts. The entry is user-level,
 # so every Vibe of this user runs the script; outside AM it ends at the first test.
 # Rules: docs/plans/subagent_memory_guard.plan.md.
 

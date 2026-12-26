@@ -60,7 +60,8 @@ const withoutUneditedGuard = (value: ConfigValue): ConfigValue => {
   return rest as ConfigValue;
 };
 
-const blankSlot = (): SettingsSlot => ({ rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false }, guardPlaceholder: false, rejected: false });
+const KINDS: Kind[] = ['config', 'secrets'];
+const blankSlot = (): SettingsSlot => ({ rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: guardOf({}), guardPlaceholder: false, rejected: false });
 const slots: Record<Kind, SettingsSlot> = {
   config: blankSlot(),
   secrets: blankSlot(),
@@ -78,17 +79,32 @@ const TIMEOUT_MS = 15_000;
 
 // Compare only the fields that are actually stored: a response carries derived
 // status, the default Space and a revision, none of which are the value.
-const configShape = (value: unknown) => {
-  const c = value as Partial<ConfigValue> | null | undefined;
-  return JSON.stringify({
-    artifacts: c?.artifacts, jobs: c?.jobs, archive: c?.archive, revive: c?.revive,
-  });
+type Stored = (Partial<ConfigValue> & { agentPermissions?: unknown; resourceGuard?: Record<string, unknown> }) | null | undefined;
+const configShape = (value: unknown, guardKeys?: string[]) => {
+  const c = value as Stored;
+  return JSON.stringify([c?.artifacts, c?.jobs, c?.archive, c?.revive, c?.agentPermissions, guardKeys?.map((k) => c?.resourceGuard?.[k])]);
+};
+/**
+ * True when the stored config `read` holds what `sent` asked for. The guard counts only when it was
+ * sent, and by the keys that were sent (the server adds its own); placeholders are never the guard sent.
+ */
+export const configLanded = (sent: unknown, read: GuardState, guardSent: boolean): boolean => {
+  const keys = guardSent ? Object.keys((sent as Stored)?.resourceGuard || {}) : undefined;
+  return configShape(read, keys) === configShape(sent, keys) && !(guardSent && isPlaceholder(guardOf(read)));
 };
 // Key order is not content: the same descriptions rebuilt by a form and the
 // same descriptions read back from disk must compare equal.
 const notesShape = (value: unknown) => JSON.stringify(Object.fromEntries(
   Object.entries((value || {}) as NotesValue).sort(),
 ));
+
+// What every read tells the slot, whoever asked for it.
+function takeRead(slot: SettingsSlot, read: GuardState & { readError?: string | null; derived?: api.DerivedStatus }) {
+  slot.derived = read.derived ?? slot.derived;
+  slot.readError = read.readError ?? null;
+  slot.guard = guardOf(read);
+  if (slot.conflict) slot.conflict.guard = null; // older than this read
+}
 
 /**
  * What the server holds, after our own answer went missing.
@@ -104,20 +120,16 @@ const notesShape = (value: unknown) => JSON.stringify(Object.fromEntries(
  *  - different value, revision moved → someone else is there. That is a
  *    conflict, and replacing it is the operator's call, not a recovery step.
  */
-async function reconcileWith<T, R extends GuardState & { rev?: string | null; readError?: string | null; derived?: api.DerivedStatus }>(
+async function reconcileWith<R extends GuardState & { rev?: string | null; readError?: string | null; derived?: api.DerivedStatus }>(
   kind: Kind,
-  sent: T,
   read: () => Promise<R>,
-  shape: (v: unknown) => string,
+  landed: (current: R) => boolean,
   valueOf: (r: R) => unknown,
 ): Promise<Reconciled<R>> {
   const slot = slots[kind];
   const current = await read();
-  slot.derived = current.derived ?? slot.derived;
-  slot.readError = current.readError ?? null;
-  slot.guard = guardOf(current);
-  if (slot.conflict) slot.conflict.guard = null; // older than this read
-  if (shape(valueOf(current)) === shape(sent)) {
+  takeRead(slot, current);
+  if (landed(current)) {
     slot.rev = current.rev ?? null;
     announce();
     return { outcome: 'committed', result: current };
@@ -136,13 +148,9 @@ async function reconcileWith<T, R extends GuardState & { rev?: string | null; re
 }
 
 function noteCommit(kind: Kind, res: GuardState & { rev?: string | null; derived?: api.DerivedStatus }) {
-  slots[kind].rev = res.rev ?? null;
-  slots[kind].derived = res.derived ?? slots[kind].derived;
-  slots[kind].conflict = null;
-  slots[kind].readError = null;
-  slots[kind].rejected = false;
-  slots[kind].guard = guardOf(res);
-  if (slots[kind].derived?.pending) followDerived();
+  const slot = slots[kind];
+  Object.assign(slot, { rev: res.rev ?? null, derived: res.derived ?? slot.derived, conflict: null, readError: null, rejected: false, guard: guardOf(res) });
+  if (slot.derived?.pending) followDerived();
 }
 
 // A save answers before the work it sets off has finished, so the answer can
@@ -158,7 +166,7 @@ function followDerived() {
     derivedWatch = null;
     api.getDerivedStatus().then((report) => {
       const slow = report.pending && derivedTries >= 2;
-      for (const kind of ['config', 'secrets'] as Kind[]) {
+      for (const kind of KINDS) {
         slots[kind].derived = report;
         slots[kind].derivedSlow = slow;
       }
@@ -171,12 +179,13 @@ function followDerived() {
   derivedWatch = setTimeout(look, 150);
 }
 function noteFailure(kind: Kind, err: Error) {
-  slots[kind].rejected = err instanceof api.SettingsRejected;
+  const slot = slots[kind];
+  slot.rejected = err instanceof api.SettingsRejected;
   if (err instanceof api.SettingsConflict) {
-    slots[kind].conflict = { rev: err.rev, value: err.value, guard: err.guard };
+    slot.conflict = { rev: err.rev, value: err.value, guard: err.guard };
     // 'unreadable' is not a race, it is a damaged file: there is no revision to
     // move to, and nothing may be written over it until a human looks.
-    if (err.code === 'unreadable') slots[kind].readError = err.message;
+    if (err.code === 'unreadable') slot.readError = err.message;
   }
   announce();
 }
@@ -189,7 +198,7 @@ export const configSaver: SaverHandle<ConfigValue, api.AmConfig> = createSaver<C
   // A lost answer may have committed. Ask what is stored before sending
   // anything again: retrying blind either repeats a write that already landed or
   // walks over whatever replaced it.
-  reconcile: (value) => reconcileWith('config', value, api.getConfig, configShape, (c) => c),
+  reconcile: (value) => reconcileWith('config', api.getConfig, (c) => configLanded(value, c, !slots.config.guardPlaceholder), (c) => c),
 });
 
 export const secretsSaver: SaverHandle<NotesValue, api.SecretsData> = createSaver<NotesValue, api.SecretsData>({
@@ -197,7 +206,7 @@ export const secretsSaver: SaverHandle<NotesValue, api.SecretsData> = createSave
   onCommit: (_v, res) => { noteCommit('secrets', res); announce(); },
   onFail: (err) => noteFailure('secrets', err),
   timeoutMs: TIMEOUT_MS,
-  reconcile: (notes) => reconcileWith('secrets', notes, api.getSecrets, notesShape, (d) => d.notes),
+  reconcile: (notes) => reconcileWith('secrets', api.getSecrets, (d) => notesShape(d.notes) === notesShape(notes), (d) => d.notes),
 });
 
 export const saverFor = (kind: Kind) => (kind === 'config' ? configSaver : secretsSaver) as SaverHandle<unknown, unknown>;
@@ -210,10 +219,7 @@ export const saverFor = (kind: Kind) => (kind === 'config' ? configSaver : secre
  */
 export function noteServerRead(kind: Kind, read: GuardState & { rev?: string | null; readError?: string | null; derived?: api.DerivedStatus }) {
   const slot = slots[kind];
-  slot.derived = read.derived ?? slot.derived;
-  slot.readError = read.readError ?? null;
-  slot.guard = guardOf(read);
-  if (slot.conflict) slot.conflict.guard = null; // older than this read
+  takeRead(slot, read);
   if (!saverFor(kind).pending()) {
     slot.rev = read.rev ?? null;
     slot.conflict = null;
@@ -253,9 +259,9 @@ export function adoptServerSettings(kind: Kind) {
   return taken ? taken.value : null;
 }
 
-export const anySettingsFailing = () => (['config', 'secrets'] as Kind[])
+export const anySettingsFailing = () => KINDS
   .filter((k) => saverFor(k).state().status === 'error');
-export const anySettingsOutstanding = () => (['config', 'secrets'] as Kind[])
+export const anySettingsOutstanding = () => KINDS
   .some((k) => saverFor(k).state().outstanding);
 
 // Both savers push their state through the same subscription, so one indicator

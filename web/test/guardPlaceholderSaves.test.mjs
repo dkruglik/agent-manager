@@ -169,3 +169,17 @@ test('"Use theirs" on the secrets page does not end the placeholder state of the
   await S.configSaver.request(cfg(35));
   assert.equal('resourceGuard' in net.sent.at(-1).body, false);
 });
+
+// Review R11-S4: after a lost answer the page asks what is stored. A guard edit that is not in the
+// stored value must not be reported as saved.
+test('a lost answer counts as landed only when the stored value holds what was sent, the guard and the agent permissions included', () => {
+  const stored = { jobs: { askAboveUsd: 5 }, agentPermissions: { a: true }, resourceGuard: { enabled: true, maxLiveSubagents: 4, memorySoftBytes: 1 } };
+  const sent = { jobs: { askAboveUsd: 5 }, agentPermissions: { a: true }, resourceGuard: { enabled: true, maxLiveSubagents: 4 } };
+  const ok = { resourceGuardProblem: null, resourceGuardEnforcing: true };
+  assert.equal(S.configLanded(sent, { ...stored, ...ok }, true), true, 'keys the server adds to the guard do not count');
+  assert.equal(S.configLanded(sent, { ...stored, ...ok, resourceGuard: { ...stored.resourceGuard, maxLiveSubagents: 3 } }, true), false, 'the guard edit is not stored');
+  assert.equal(S.configLanded(sent, { ...stored, ...ok, resourceGuard: { ...stored.resourceGuard, maxLiveSubagents: 3 } }, false), true, 'a guard that was left out of the save is not compared');
+  assert.equal(S.configLanded(sent, { ...stored, resourceGuardProblem: 'bad', resourceGuardEnforcing: false }, true), false, 'placeholders read back are not the guard that was sent');
+  assert.equal(S.configLanded(sent, { ...stored, ...ok, agentPermissions: { a: false } }, true), false);
+  assert.equal(S.configLanded(sent, { ...stored, ...ok, jobs: { askAboveUsd: 6 } }, true), false);
+});

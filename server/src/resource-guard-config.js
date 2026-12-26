@@ -120,8 +120,9 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
     everGood = true;
     lastProblem = null;
     problemText = null;
-    if (hadProblem) log(`[resource-guard] a valid resourceGuard is in force; the guard is ${lastGood.enabled ? 'enforcing' : 'switched off'}`);
-    else if (wasEnabled !== null && wasEnabled !== lastGood.enabled) log(`[resource-guard] the guard is now ${lastGood.enabled ? 'enforcing' : 'switched off'} (${by === 'save' ? 'by a settings save' : 'read from the settings file'})`);
+    const source = by === 'save' ? 'by a settings save' : 'read from the settings file';
+    if (hadProblem) log(`[resource-guard] a valid resourceGuard is in force; the guard is ${lastGood.enabled ? 'enforcing' : 'switched off'} (${source})`);
+    else if (wasEnabled !== null && wasEnabled !== lastGood.enabled) log(`[resource-guard] the guard is now ${lastGood.enabled ? 'enforcing' : 'switched off'} (${source})`);
     return { ...lastGood };
   };
   const unreadable = (reason) => fail(`settings file unreadable: ${reason}`, 'the settings file could not be read');
@@ -166,3 +167,9 @@ export function effectiveResourceGuard(instance, override, { onIgnored } = {}) {
   onIgnored?.(dropAll ? 'all' : 'memory');
   return dropAll ? { ...instance } : kept;
 }
+
+/**
+ * Who switched the guard, for the keeper's log line: 'save' when this settings save sent
+ * `resourceGuard.enabled`, else 'read' (the stored value decided, also for a partial guard).
+ */
+export const guardSwitchSource = (body) => (body?.resourceGuard && Object.hasOwn(body.resourceGuard, 'enabled') ? 'save' : 'read');

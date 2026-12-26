@@ -327,8 +327,6 @@ export interface AgentResources {
     | { rssBytes: null; peakBytes: null; state: null; sampledAt: null; stale: true }
   )) | null;
 }
-export const getAgentResources = (id: string): Promise<AgentResources | null> =>
-  fetch(`/api/agents/${encodeURIComponent(id)}`).then(json).then((a: { resources?: AgentResources }) => a.resources ?? null);
 
 export interface AmConfig {
   resourceGuard?: ResourceGuardSettings;

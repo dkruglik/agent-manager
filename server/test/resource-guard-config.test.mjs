@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   RESOURCE_GUARD_DEFAULTS, normalizeResourceGuard, checkResourceGuard,
-  createResourceGuardKeeper, checkResourceGuardShape, checkOverride, effectiveResourceGuard,
+  createResourceGuardKeeper, checkResourceGuardShape, checkOverride, effectiveResourceGuard, guardSwitchSource,
 } from '../src/resource-guard-config.js';
 
 const GIB = 1024 ** 3;
@@ -203,4 +203,20 @@ test('R10-S5: a read that ends a problem and changes enabled writes one line', (
   keeper.normalize({ enabled: false });
   assert.equal(logs.length, before + 1, logs.join('\n'));
   assert.match(logs.at(-1), /a valid resourceGuard is in force; the guard is switched off/);
+});
+
+// Review R11-S5.
+test('the switch is a save\'s only when the save sent `enabled`; the line that ends a problem names its source too', () => {
+  assert.equal(guardSwitchSource({ resourceGuard: { enabled: false } }), 'save');
+  assert.equal(guardSwitchSource({ resourceGuard: { maxLiveSubagents: 4 } }), 'read', 'a partial guard without enabled did not switch it');
+  assert.equal(guardSwitchSource({ jobs: {} }), 'read');
+  assert.equal(guardSwitchSource({ resourceGuard: null }), 'read');
+  const logs = [];
+  const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
+  keeper.normalize({ maxLiveSubagents: 0 });
+  keeper.normalize({ enabled: true }, 'save');
+  assert.match(logs.at(-1), /a valid resourceGuard is in force; the guard is enforcing \(by a settings save\)$/);
+  keeper.normalize({ maxLiveSubagents: 0 });
+  keeper.normalize({ enabled: false });
+  assert.match(logs.at(-1), /a valid resourceGuard is in force; the guard is switched off \(read from the settings file\)$/);
 });
