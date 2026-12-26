@@ -327,6 +327,11 @@ The Codex started total can be up to 60 seconds old.
 
 ### Known limits
 
+- After each sample AM checks the pane's subagent slots against its processes.
+  If that check takes longer than one sample interval, the pane's limits are
+  not enforced while it runs: you get one "Memory guard is not enforcing
+  <pane>" notification, and the log repeats the state every minute. AM stops
+  waiting for the check after 5 minutes and enforces the limits again.
 - The hook is installed once, when Agent Manager starts. If it could not be
   installed (see the server log), Claude panes show "subagents not counted:
   the spawn hook is not installed" until the cause is fixed and Agent Manager

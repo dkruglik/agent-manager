@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'am-probe-guard-'));
+process.on('exit', () => fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true }));
 process.env.AM_CLAUDE_MODEL_PROBE = '1'; // as the deployed server has it
 const { TERM_ENV } = await import('../src/runner.js');
 const { suiteEnv } = await import('../../scripts/run-suites.mjs');
