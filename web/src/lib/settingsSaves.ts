@@ -43,24 +43,24 @@ const guardOf = (r: GuardState) => ({ problem: r.resourceGuardProblem ?? null, e
 const isPlaceholder = (g: { problem: string | null; enforcing: boolean }) => g.problem !== null && !g.enforcing;
 // A page that only read such placeholders must not store them: a file corrected by hand since would be overwritten,
 // with the guard off. The server keeps the stored value when the key is absent.
-let placeholderGuard: string | null = null; // the guard values of the read that set the mark, as JSON
-const guardShape = (holder: unknown) => JSON.stringify((holder as { resourceGuard?: unknown } | null)?.resourceGuard ?? null);
+let shownGuard = ''; // the guard values of the last read the page shows, as JSON
+const guardText = (holder: unknown) => JSON.stringify((holder as { resourceGuard?: unknown }).resourceGuard);
 const markPlaceholder = (slot: SettingsSlot, shown: unknown) => {
   slot.guardPlaceholder = isPlaceholder(slot.guard);
-  placeholderGuard = slot.guardPlaceholder ? guardShape(shown) : null;
+  shownGuard = guardText(shown);
 };
 // The page's value differs from the placeholders it read: the operator edited the guard. From then
 // on the guard is theirs and is sent, also when a later edit brings back the same values.
 const withoutUneditedGuard = (value: ConfigValue): ConfigValue => {
-  if (!slots.config.guardPlaceholder) return value;
-  if (guardShape(value) !== placeholderGuard) { slots.config.guardPlaceholder = false; return value; }
+  if (!slots.config.guardPlaceholder || guardText(value) !== shownGuard) { slots.config.guardPlaceholder = false; return value; }
   const { resourceGuard: _placeholder, ...rest } = value as ConfigValue & { resourceGuard?: unknown };
   return rest as ConfigValue;
 };
 
+const blankSlot = (): SettingsSlot => ({ rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false }, guardPlaceholder: false, rejected: false });
 const slots: Record<Kind, SettingsSlot> = {
-  config: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false }, guardPlaceholder: false, rejected: false },
-  secrets: { rev: null, conflict: null, derived: null, readError: null, derivedSlow: false, guard: { problem: null, enforcing: false }, guardPlaceholder: false, rejected: false },
+  config: blankSlot(),
+  secrets: blankSlot(),
 };
 
 const listeners = new Set<() => void>();
