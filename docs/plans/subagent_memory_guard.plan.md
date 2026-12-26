@@ -87,10 +87,11 @@ says otherwise:
   it-1 payloads and stand-in processes
   (`server/test/vibe-spawn-guard-hook.test.mjs`,
   `server/test/vibe-spawn-guard-install.test.mjs`). The installer test is a
-  file of its own, not part of the hook test as section 9 lists it.
+  file of its own.
 - Not observed in a live Vibe pane: that a child's own tool calls carry its
-  `session_id` (the `seen` event), what a cancelled child fires, and what a
-  finished child fires on another message. The probe could not run on
+  `session_id` (the `seen` event), what a cancelled child fires, what a
+  finished child fires on another message, and where Vibe shows a hook's
+  stderr line. The probe could not run on
   2026-12-26: a running Vibe reads its hooks only at start, and a new Vibe
   pane stopped at Vibe's update dialog, which the API cannot answer.
 - Added to the plan's design after review round 11: the root's `pre_agent`
@@ -1008,18 +1009,18 @@ presence check in `installClaudeRepinHook`, the real `readSidecar` and
 child that runs a shell command, with a logging user-level hook in a
 temporary `VIBE_HOME` that holds no copy of the sign-in files. It records
 whether the child's `pre_tool` carries the child's `session_id` and a
-`parent_session_id`, what fires when a child is cancelled, and what fires
-when a finished child gets another message. If a child's
+`parent_session_id`, what fires when a child is cancelled, what fires
+when a finished child gets another message, and where Vibe shows a hook's stderr line. If a child's
 tool calls do not identify the child, the `seen` event is dropped from the
 plan, the Vibe sweep rule stays as written, and the known limit in section 1
 is corrected in the same commit. Tests first, new
 `server/test/vibe-spawn-guard-hook.test.mjs`, with the probe payloads as
-fixtures:
+fixtures. The lines below give the behaviours as first written, not the test titles:
 - "pre_tool for agents.spawn posts acquire; a deny answer prints Vibe's deny JSON with the reason" (REQ-6)
 - "pre_tool for another tool by the root posts nothing" (REQ-6)
 - "pre_tool by a child posts seen with the child session id, and not again within 5 minutes" (REQ-7)
 - "a child pre_agent posts start and a child post_agent posts stop with the child session id" (REQ-7)
-- "the root's pre_agent posts hello and counts nothing; its post_agent posts nothing" (REQ-7)
+- "the root's pre_agent posts hello; its post_agent posts nothing" (REQ-7)
 - "an unreachable AM allows the spawn" (REQ-9)
 - "a hook whose ancestry is sh, vibe-app-server, vibe-rs under the pane root posts; the same chain under a tool shell posts nothing" (REQ-22), run with real processes: the test starts the script under stand-in processes with those names
 - "a nested vibe-rs whose parent is a tool shell named sh posts nothing" (REQ-22)

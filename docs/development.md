@@ -158,7 +158,8 @@ acquire, 2 s otherwise; registered 6 s and 3 s), and it fails open the same way.
 one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
 `vibe-rs`, which must be the pane root or its direct child.
 
-**Install.** `installVibeSpawnGuardHook` (`server/src/vibe-spawn-guard-install.js`)
+**Install.** `installVibeSpawnGuardHook` (`server/src/runner.js`, the work is in
+`server/src/vibe-spawn-guard-install.js`)
 appends three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in
 the Vibe home (`$VIBE_HOME`, else `~/.vibe`) at start. The existing content is kept and
 the tables follow it. It writes nothing when the file does not parse, when
