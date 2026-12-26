@@ -100,13 +100,16 @@ export function installVibeSpawnGuard({ file, command, log = console.warn, onSki
  * Why this server must not touch the operator's Vibe hooks, or null. Three refusals: AM_VIBE_SPAWN_GUARD
  * is exactly 0 (an operator's switch; the test runner sets it), the server runs inside an Agent Manager
  * pane (AM_ID), or its DATA_DIR lies in the system temp folder (a test server; an unset DATA_DIR is not checked).
+ * The third does not apply when the Vibe home (`vibeHomeDir`) is itself in the temp folder.
  * A server started by hand outside a pane with a real data folder does install.
  */
-export function vibeGuardInstallRefusal(env = process.env) {
+export function vibeGuardInstallRefusal(env = process.env, vibeHomeDir = null) {
   if (env.AM_VIBE_SPAWN_GUARD === '0') return 'AM_VIBE_SPAWN_GUARD is 0';
   if (env.AM_ID) return 'this server runs inside an Agent Manager pane';
   const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const inside = (dir, root) => { const rel = path.relative(real(root), real(dir)); return !rel.startsWith('..') && !path.isAbsolute(rel); };
+  // A Vibe home that is itself in the temp folder (a test that sets VIBE_HOME) is no operator's file.
+  if (vibeHomeDir && inside(vibeHomeDir, os.tmpdir())) return null;
   if (env.DATA_DIR && inside(env.DATA_DIR, os.tmpdir())) return 'the data folder is in the system temp folder, as for a test server';
   return null;
 }

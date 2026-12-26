@@ -26,8 +26,9 @@ export const saveSecrets = async (body, base) => { net.sent.push({ body, base })
 export const getDerivedStatus = async () => ({ pending: false });
 `;
 await build({
-  entryPoints: [path.join(WEB, 'src/lib/settingsSaves.ts')],
-  outfile: out, bundle: true, format: 'esm', platform: 'node', packages: 'external',
+  // The store and the alert that reads it, in one bundle, so both see the same store.
+  stdin: { contents: `export * from './src/lib/settingsSaves.ts';\nexport { default as SettingsSaveAlert } from './src/components/SettingsSaveAlert.tsx';`, resolveDir: WEB, loader: 'ts' },
+  outfile: out, bundle: true, format: 'esm', platform: 'node', packages: 'external', jsx: 'automatic',
   plugins: [{
     name: 'api-stub',
     setup(b) {
@@ -44,6 +45,8 @@ const PLACEHOLDER = { enabled: false, maxLiveSubagents: 3 };
 const cfg = (askAboveUsd, resourceGuard = PLACEHOLDER) => ({ jobs: { askAboveUsd }, resourceGuard });
 const PROBLEM = { rev: 'r0', resourceGuard: PLACEHOLDER, resourceGuardProblem: 'the stored resourceGuard is not valid', resourceGuardEnforcing: false };
 const tick = () => new Promise((res) => setImmediate(res));
+// One store for the whole file: each test starts with nothing owed and no failure waiting.
+test.beforeEach(() => { net.next = null; S.adoptServerSettings('config'); S.adoptServerSettings('secrets'); });
 
 test('a page that read placeholders leaves resourceGuard out of its saves, "Keep mine" included', async () => {
   S.noteServerRead('config', PROBLEM);
@@ -182,4 +185,58 @@ test('a lost answer counts as landed only when the stored value holds what was s
   assert.equal(S.configLanded(sent, { ...stored, resourceGuardProblem: 'bad', resourceGuardEnforcing: false }, true), false, 'placeholders read back are not the guard that was sent');
   assert.equal(S.configLanded(sent, { ...stored, ...ok, agentPermissions: { a: false } }, true), false);
   assert.equal(S.configLanded(sent, { ...stored, ...ok, jobs: { askAboveUsd: 6 } }, true), false);
+});
+
+// Review R11-S7: what the operator is offered. A refused value has no Retry: sending it again cannot work.
+test('the save alert offers Retry for a failure, "Keep mine" for a conflict, and neither for a value the server refused', async () => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const alert = () => renderToStaticMarkup(createElement(S.SettingsSaveAlert, { onOpen() {} }));
+  S.noteServerRead('config', { rev: 'r40', resourceGuard: PLACEHOLDER, resourceGuardProblem: null, resourceGuardEnforcing: true });
+  net.next = new Error('503');
+  await S.configSaver.request(cfg(50));
+  await tick();
+  assert.match(alert(), />Retry</);
+  net.next = new SettingsRejected('maxLiveSubagents must be an integer from 1 to 64');
+  await S.configSaver.request(cfg(51));
+  await tick();
+  assert.match(alert(), /was not saved — maxLiveSubagents must be/);
+  assert.doesNotMatch(alert(), />Retry<|>Keep mine</);
+  assert.match(alert(), />Open settings</);
+  net.next = new SettingsConflict('stale', 'stale', 'r41', cfg(1), null);
+  await S.configSaver.request(cfg(52));
+  await tick();
+  assert.match(alert(), />Keep mine</);
+  S.adoptServerSettings('config');
+  assert.equal(alert(), '');
+});
+
+// Review R13-S5: the store's two slots, the copy it sends, and a read while a save is owed.
+test('the two settings kinds have separate slots, and a save leaves the page\'s own value untouched', async () => {
+  assert.notEqual(S.settingsSlot('config'), S.settingsSlot('secrets'));
+  S.noteServerRead('config', PROBLEM);
+  const mine = cfg(60);
+  await S.configSaver.request(mine);
+  assert.equal('resourceGuard' in net.sent.at(-1).body, false);
+  assert.deepEqual(mine.resourceGuard, PLACEHOLDER, 'the guard is left out of what is sent, not removed from the page\'s value');
+});
+
+test('a read while an unedited save is owed does not move the base or the placeholder state', async () => {
+  S.noteServerRead('config', PROBLEM);
+  net.next = new Error('503');
+  await S.configSaver.request(cfg(61));
+  await tick();
+  const rev = S.settingsSlot('config').rev;
+  S.noteServerRead('config', { rev: 'r-later', resourceGuard: { enabled: true, maxLiveSubagents: 9 }, resourceGuardProblem: null, resourceGuardEnforcing: true });
+  assert.equal(S.settingsSlot('config').rev, rev, 'the owed save keeps its base');
+  assert.equal(S.settingsSlot('config').guardPlaceholder, true, 'the form still shows the placeholders');
+  await S.configSaver.retry();
+  assert.equal('resourceGuard' in net.sent.at(-1).body, false);
+});
+
+test('a copy of the guard values that were read is not an edit (the form rebuilds the object, in the same key order)', async () => {
+  S.adoptServerSettings('config');
+  S.noteServerRead('config', { ...PROBLEM, resourceGuard: { enabled: false, maxLiveSubagents: 3 } });
+  await S.configSaver.request(cfg(62, { ...{ enabled: false, maxLiveSubagents: 3 } }));
+  assert.equal('resourceGuard' in net.sent.at(-1).body, false);
 });

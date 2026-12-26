@@ -318,7 +318,7 @@ export type SubagentFigures =
   | { alive: number; total: number; limit: number; unguardedAllows: number }
   | { alive: null; total: number; limit: null; unguardedAllows: null }
   | { alive: null; total: null; limit: null; unguardedAllows: null; reason?: 'hook-not-installed' | 'hook-tools-missing' | 'hook-silent'; /** With hook-not-installed: why the server did not install it, when it gave a reason. */ detail?: string };
-/** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. `alive: null` also marks a Claude or Vibe pane whose hook is not active (`reason`: not installed at start, jq or curl missing on the server's PATH, or a Vibe hook that has not called AM in this launch). */
+/** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. `alive: null` also marks a Claude or Vibe pane whose hook is not active (`reason`: not installed at start or the server did not install, jq or curl missing on the server's PATH, or a Vibe hook that has not called AM in this launch or for the pane's last turn). */
 export interface AgentResources {
   subagents: SubagentFigures;
   /** `stale` is true when the last memory sample of the pane failed, so the figures are old; the figures are null when no sample ever worked. */

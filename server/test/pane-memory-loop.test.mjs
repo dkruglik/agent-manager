@@ -254,7 +254,7 @@ test('a relaunched pane does not inherit the slow sweep of the launch before it'
 });
 
 // Review R11-S2.
-test('an abandoned sweep is told so, and the operator is notified once per launch however often a sweep hangs', async () => {
+test('an abandoned sweep is told so, and a second slow sweep of the same launch brings no second notice', async () => {
   const notes = [];
   const flags = [];
   const r = rig({ panes: ['a'], extra: { notifyOperator: async (n) => { notes.push(n); } } });
@@ -271,4 +271,42 @@ test('an abandoned sweep is told so, and the operator is notified once per launc
   await round; // slow again
   assert.equal(notes.length, 1, 'one notice per launch');
   assert.equal(r.logs.filter((l) => /runs longer than one interval/.test(l)).length, 2, 'each slow sweep is logged');
+});
+
+// One round whose sweep hangs: the round returns when its deadline timer fires.
+async function slowRound(r) {
+  const before = r.timers.length;
+  const round = r.fire();
+  for (let i = 0; i < 5; i++) { await new Promise((res) => setImmediate(res)); r.timers.slice(before).filter((t) => t.live && !t.rearm).forEach((t) => { t.live = false; t.fn(); }); }
+  await round;
+}
+
+// Review R11-S7, R12-S5.
+test('an abandoned sweep that ends later changes nothing: the sweep that replaced it is still the pane\'s one', async () => {
+  let endFirst;
+  const r = rig({ panes: ['a'] });
+  const gates = [new Promise((res) => { endFirst = res; }), new Promise(() => {})];
+  r.gates = { get a() { return gates[Math.min(r.sweeps.length - 1, 1)]; } };
+  await markSlow(r);
+  r.setNow(START + 301_000);
+  await r.fire(); // the first is abandoned; the second starts and hangs
+  assert.equal(r.sweeps.length, 2);
+  endFirst();
+  await new Promise((res) => setImmediate(res));
+  await slowRound(r);
+  assert.equal(r.sweeps.length, 2, 'no third sweep while the second runs');
+  assert.equal(r.logs.filter((l) => /has ended after/.test(l)).length, 0, r.logs.join('\n'));
+});
+
+test('a relaunched pane gets its own slow-sweep notice', async () => {
+  const notes = [];
+  const r = rig({ panes: ['a'], extra: { notifyOperator: async (n) => { notes.push(n); } } });
+  r.gates = { a: new Promise(() => {}) };
+  await markSlow(r);
+  assert.equal(notes.length, 1);
+  r.hosts.set('a', { id: 'a', pty: { pid: 99 } }); // the pane was relaunched: a new host
+  r.setNow(START + 301_000);
+  await r.fire(); // the old launch's sweep is dropped; the new launch's sweep starts and hangs
+  await slowRound(r);
+  assert.equal(notes.length, 2, r.logs.join('\n'));
 });

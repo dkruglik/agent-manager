@@ -5,7 +5,7 @@ import { describeResources, reduceResources, resourceLabel, resourceLine, resour
 const POLL_MS = 5000;
 
 /**
- * Pane header, polled every 5 s while the pane runs: subagents alive of limit (Claude only), subagents started
+ * Pane header, polled every 5 s while the pane runs: subagents alive of limit (Claude and Vibe), subagents started
  * (a Codex total can be up to 60 s old), memory now and at peak, "not updated" for old figures, and the over-budget mark with its text label.
  */
 export default function PaneResources({ id, active }: { id: string; active: boolean }) {

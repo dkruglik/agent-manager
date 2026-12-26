@@ -199,6 +199,10 @@ test('a test or dev server does not install: the runner\'s switch, a server insi
   assert.equal(vibeGuardInstallRefusal({ ...env, AM_VIBE_SPAWN_GUARD: '1' }), null);
   assert.match(vibeGuardInstallRefusal({ DATA_DIR: path.join(os.tmpdir(), 'am-x', 'data') }), /system temp folder/);
   assert.equal(vibeGuardInstallRefusal({ DATA_DIR: `${os.tmpdir()}2/data` }), null, 'a sibling of the temp folder is not inside it');
+  const tmpData = { DATA_DIR: path.join(os.tmpdir(), 'am-x', 'data') };
+  assert.equal(vibeGuardInstallRefusal(tmpData, path.join(os.tmpdir(), 'am-x', 'home', '.vibe')), null, 'a Vibe home that is itself temporary is no operator\'s file');
+  assert.match(vibeGuardInstallRefusal(tmpData, '/home/someone/.vibe'), /system temp folder/);
+  assert.match(vibeGuardInstallRefusal({ ...tmpData, AM_VIBE_SPAWN_GUARD: '0' }, path.join(os.tmpdir(), 'h')), /AM_VIBE_SPAWN_GUARD is 0/, 'the switch still wins');
 });
 
 test('the marker folder of a launch is private, and only such a folder is removed when the pane exits', (t) => {
@@ -216,8 +220,6 @@ test('the marker folder of a launch is private, and only such a folder is remove
   removeVibeSeenDir(dir); // already gone: no error
 });
 
-// Review R11-I1: a test server is kept out of the real Vibe home by its temporary data folder, so every
-// suite that starts the server must give it one (or set the switch itself); the runner's switch is the second lock.
 test('a marker folder that cannot be made or removed is logged, never thrown', (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-seen-test-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -243,13 +245,26 @@ test('at start the marker folders of servers that no longer run are removed; tho
   assert.equal(sweepVibeSeenDirs({ tmpdir: path.join(tmp, 'missing'), log: () => {} }), 0);
 });
 
-test('the suites in test/ that start the server with spawn() name a temporary data folder or the switch, and the runner sets the switch', async () => {
-  const dir = path.dirname(fileURLToPath(import.meta.url));
-  const starters = fs.readdirSync(dir).filter((f) => f.endsWith('.test.mjs'))
-    .filter((f) => /spawn\([^\n]*\n?[^\n]*['"`]src\/index\.js['"`]/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
-  assert.ok(starters.length > 30, `found ${starters.length}`);
-  const bare = starters.filter((f) => { const s = fs.readFileSync(path.join(dir, f), 'utf8'); return !(/AM_VIBE_SPAWN_GUARD/.test(s) || (/DATA_DIR/.test(s) && /mkdtemp/.test(s))); });
-  assert.deepEqual(bare, []);
+// Review R11-I1, R12-S3: a test server is kept out of the real Vibe home by its temporary data folder
+// (or by the switch, set to 0 in its own environment); the runner's switch is the second lock.
+// Checked for every file in server/test, server/ and web/test that starts src/index.js.
+test('each file that starts the server gives it a data folder made in the temp folder, or sets the switch to 0; the runner sets the switch', async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repo = path.join(here, '..', '..');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'node_modules' ? [] : walk(path.join(dir, e.name))) : [path.join(dir, e.name)]));
+  const files = [...walk(here), ...fs.readdirSync(path.join(here, '..')).filter((f) => f.endsWith('.test.mjs')).map((f) => path.join(here, '..', f)), ...walk(path.join(repo, 'web', 'test'))]
+    .filter((f) => f.endsWith('.mjs'));
+  // These two name src/index.js only to read or rewrite it as text; they start no server.
+  const readers = new Set(['delegation-delivery.test.mjs', 'dev-preview.test.mjs']);
+  const starts = (text) => /['"`]src\/index\.js['"`]/.test(text) && /\b(spawn|startChild|fork|execFile)\(/.test(text);
+  const starters = files.filter((f) => !readers.has(path.basename(f)) && path.basename(f) !== path.basename(fileURLToPath(import.meta.url)) && starts(fs.readFileSync(f, 'utf8')));
+  for (const known of ['spawn-guard-http.test.mjs', 'codex-coordination-live.test.mjs', 'migration.test.mjs', 'fixture-server.mjs']) {
+    assert.ok(starters.some((f) => path.basename(f) === known), `${known} is found as a file that starts the server`);
+  }
+  const safe = (text) => /AM_VIBE_SPAWN_GUARD['"]?\s*:\s*['"]0['"]/.test(text) || (/DATA_DIR['"]?\s*[:=,]/.test(text) && /mkdtemp(Sync)?\(/.test(text));
+  assert.deepEqual(starters.filter((f) => !safe(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(repo, f)), []);
+  assert.equal(safe('// AM_VIBE_SPAWN_GUARD is mentioned\nspawn(node, ["src/index.js"])'), false, 'a mention in a comment does not count');
+  assert.equal(safe('env: { AM_VIBE_SPAWN_GUARD: \'1\' }'), false, 'the switch set to 1 does not count');
   const { suiteEnv } = await import('../../scripts/run-suites.mjs');
   assert.equal(suiteEnv({}, {}).AM_VIBE_SPAWN_GUARD, '0');
   assert.equal(suiteEnv({ AM_VIBE_SPAWN_GUARD: '1' }, {}).AM_VIBE_SPAWN_GUARD, '0', 'a suite cannot switch it on');

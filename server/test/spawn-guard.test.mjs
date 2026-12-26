@@ -371,17 +371,21 @@ test('a session reads as not reported until a hook call of the current launch ar
   assert.equal(r.guard.read(claude).reported, false, 'a new launch starts unreported');
 });
 
-test('a sweep that was abandoned while it read applies nothing and says so', async () => {
+test('a sweep that is abandoned while it reads applies nothing and says so', async () => {
   const r = rig({ settings: { staleSlotSecs: 900 } });
-  const vibe = { id: 'v1', cli: 'vibe' };
-  await r.guard.handle(vibe, 'run', { event: 'start', runId: 'run', key: 'child-1' });
+  r.wrote['agent-1'] = r.now - 5 * SEC; // its transcript was last written before the slot was seen: stale once 900 s have passed
+  await r.guard.handle(claude, 'run', { event: 'start', runId: 'run', key: 'agent-1' });
   r.tick(901);
-  await r.guard.sweep(vibe, () => true);
-  assert.deepEqual(r.live(vibe), ['child-1'], 'the slot is kept');
-  assert.match(r.logs.join('\n'), /abandoned sweep of v1 applied nothing/);
+  let abandoned = false;
+  const reads = r.wroteReads;
+  const sweep = r.guard.sweep(claude, () => { if (r.wroteReads > reads) abandoned = true; return abandoned; });
+  await sweep; // the flag turns true once the transcript time was read: only a check after the reads sees it
+  assert.equal(abandoned, true, 'the sweep read before it was abandoned');
+  assert.deepEqual(r.live(), ['agent-1'], 'the slot is kept');
+  assert.match(r.logs.join('\n'), /abandoned sweep of .* applied nothing/);
   r.tick(61);
-  await r.guard.sweep(vibe, () => false);
-  assert.deepEqual(r.live(vibe), []);
+  await r.guard.sweep(claude, () => false);
+  assert.deepEqual(r.live(), []);
 });
 
 // Review R12-S1: a hook that worked once and then stopped must not keep the pane reading as counted.

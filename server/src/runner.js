@@ -1660,7 +1660,7 @@ export function installVibeSpawnGuardHook(file = null, command = shq(appScript(V
   const skip = (why) => { vibeSpawnGuardSkip = why; console.warn(`[vibe] spawn-guard hook not installed: ${why}; subagents are not limited in Vibe panes`); };
   try { // never fatal for the server start
     sweepVibeSeenDirs();
-    const refusal = vibeGuardInstallRefusal();
+    const refusal = vibeGuardInstallRefusal(process.env, file ? path.dirname(file) : vibeHome());
     if (refusal) skip(refusal);
     else vibeSpawnGuardInstalled = installVibeSpawnGuard({ file: file ?? path.join(vibeHome(), 'hooks.toml'), command, onSkip: (why) => { vibeSpawnGuardSkip = why; } });
   } catch (e) { skip(e.message); }

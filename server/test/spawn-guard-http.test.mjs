@@ -17,12 +17,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function fakeClaudeDir(root, home) {
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\n[ "$1" = --version ] && { echo 0.0.0; exit 0; } # the server asks each CLI for its version at start\nprintf '%s' "$AM_RUN_ID" > "${root}/run-$AM_ID"\nexec sleep 600\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\n[ "$1" = --version ] && { echo 0.0.0; exit 0; } # the server asks each CLI for its version at start\nprintf '%s' "$AM_VIBE_SEEN_DIR" > "${root}/seen-$AM_ID"\nprintf '%s' "$AM_RUN_ID" > "${root}/run-$AM_ID"\nexec sleep 600\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(home, '.profile'), `export PATH="${bin}:$PATH"\n`);
   return bin;
 }
 
-async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = false, noJq = false } = {}) {
+// The same for `vibe`. Its hook is installed only when the test asks: the runner's switch is 0 for every suite.
+function fakeVibeDir(root, home) {
+  const bin = fakeClaudeDir(root, home);
+  fs.copyFileSync(path.join(bin, 'claude'), path.join(bin, 'vibe'));
+  fs.chmodSync(path.join(bin, 'vibe'), 0o755);
+  return bin;
+}
+
+async function boot(t, { withClaude = false, withVibe = false, vibeHook = false, amConfig = null, blockConfigDir = false, noJq = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-sg-http-'));
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
@@ -33,10 +41,11 @@ async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = f
   if (blockConfigDir) fs.writeFileSync(path.join(root, 'blocker'), 'x');
   const claudeConfigDir = blockConfigDir ? path.join(root, 'blocker', '.claude') : path.join(home, '.claude');
   const port = await freePort();
-  const bin = withClaude ? fakeClaudeDir(root, home) : null;
+  const bin = withVibe ? fakeVibeDir(root, home) : withClaude ? fakeClaudeDir(root, home) : null;
+  const vibeEnv = withVibe ? { VIBE_HOME: path.join(home, '.vibe'), MISTRAL_API_KEY: 'test-key', AM_VIBE_SPAWN_GUARD: vibeHook ? '1' : '0', ...(vibeHook ? { AM_ID: '' } : {}) } : {}; // AM_ID: this suite may itself run inside a pane, which alone refuses the install
   const basePath = cleanCliPath(root, BASE_ENV.PATH, noJq ? ['jq'] : []); // no real agent CLI; `noJq` also hides jq
   const server = spawn(process.execPath, ['src/index.js'], {
-    env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent', AM_LIVE_HOME: home }, // not the operator's home: the disk check runs `du` over it
+    env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent', AM_LIVE_HOME: home, ...vibeEnv }, // not the operator's home: the disk check runs `du` over it
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});
@@ -64,11 +73,13 @@ async function boot(t, { withClaude = false, amConfig = null, blockConfigDir = f
   };
   const marker = { 'x-am-request': '1' };
   const operator = { ...marker, 'x-am-origin': 'operator' };
-  if (withClaude) { // a prompt starts the pane; its launch id is written by the fake claude
-    const id = (await call('/api/sessions', { body: { cli: 'claude', name: 'guard', prompt: 'hello' }, headers: operator })).body.id;
+  if (withClaude || withVibe) { // a prompt starts the pane; its launch id is written by the fake CLI
+    const made = await call('/api/sessions', { body: { cli: withVibe ? 'vibe' : 'claude', name: 'guard', prompt: 'hello' }, headers: operator });
+    assert.ok(made.body?.id, `no session: ${JSON.stringify(made.body)}`);
+    const id = made.body.id;
     const file = path.join(root, `run-${id}`);
     for (let i = 0; i < 100 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i++) await sleep(100);
-    return { call, marker, id, runId: fs.readFileSync(file, 'utf8') };
+    return { call, marker, operator, id, home, runId: fs.readFileSync(file, 'utf8'), seenDir: fs.readFileSync(path.join(root, `seen-${id}`), 'utf8') };
   }
   const id = (await call('/api/sessions', { body: { cli: 'files', path: '.', name: 'guard' }, headers: operator })).body.id;
   return { call, marker, id };
@@ -164,8 +175,9 @@ test('a pane launched while jq is missing from the server PATH shows hook-tools-
   assert.equal(r.body.decision, 'allow');
 });
 
-// Review R12-C1: every body the Vibe hook sends (server/test/vibe-spawn-guard-hook.test.mjs asserts these
-// exact shapes) must pass the route's validator. A stale run id keeps the answer at "allow, not counted".
+// Review R12-C1: the events the Vibe hook sends, with the keys it uses (vibe-spawn-guard-hook.test.mjs asserts
+// the bodies the script builds), must pass the route's validator. The run id is not the pane's, so the
+// answers are plain allows; the Vibe test below posts to a real Vibe pane.
 test('the bodies the Vibe hook sends are accepted by the route, hello included', async (t) => {
   const env = await boot(t);
   const root = 'e58f9919-568f-0f97-9b1b-bd2d2ca57707';
@@ -186,4 +198,33 @@ test('the bodies the Vibe hook sends are accepted by the route, hello included',
   }
   const bad = await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'bye', runId: 'run-1', key: root }, headers: env.marker });
   assert.equal(bad.status, 400);
+});
+
+// Review R12-C1, R13-S5: the pieces joined. A Vibe pane with its hook installed is not counted until the hook calls.
+test('a Vibe pane reads hook-silent until its hook says hello, then counts; the install wrote the tables into the test Vibe home', async (t) => {
+  const env = await boot(t, { withVibe: true, vibeHook: true });
+  const hooks = fs.readFileSync(path.join(env.home, '.vibe', 'hooks.toml'), 'utf8');
+  assert.equal(hooks.match(/am-spawn-guard-/g).length, 3);
+  const before = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.deepEqual(before.body.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-silent' });
+  const hello = await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
+  assert.deepEqual([hello.status, hello.body.decision, hello.body.counted], [200, 'allow', false]);
+  const after = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.deepEqual(after.body.resources.subagents, { alive: 0, total: 0, limit: 3, unguardedAllows: 0 });
+  await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'start', runId: env.runId, key: 'child-1' }, headers: env.marker });
+  const counted = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.deepEqual([counted.body.resources.subagents.alive, counted.body.resources.subagents.total], [1, 1]);
+  // The launch got a private marker folder, and the pane's exit removes it.
+  assert.match(path.basename(env.seenDir), /^am-vibe-seen-\d+-/);
+  assert.equal(fs.statSync(env.seenDir).mode & 0o777, 0o700);
+  await env.call(`/api/sessions/${env.id}/stop`, { headers: env.operator });
+  for (let i = 0; i < 50 && fs.existsSync(env.seenDir); i++) await sleep(100);
+  assert.equal(fs.existsSync(env.seenDir), false, 'the marker folder is removed when the pane exits');
+});
+
+test('a Vibe pane on a server that did not install the hook says so, with the server\'s reason', async (t) => {
+  const env = await boot(t, { withVibe: true });
+  assert.equal(fs.existsSync(path.join(env.home, '.vibe', 'hooks.toml')), false);
+  const row = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.deepEqual(row.body.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed', detail: 'AM_VIBE_SPAWN_GUARD is 0' });
 });
