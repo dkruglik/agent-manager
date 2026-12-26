@@ -48,7 +48,8 @@ export function installVibeSpawnGuard({ file, command, log = console.warn }) {
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     const tmp = `${target}.am-tmp`;
     try {
-      fs.writeFileSync(tmp, next, { mode: fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o600 });
+      fs.rmSync(tmp, { force: true }); // a leftover of a crashed start, with a mode of its own
+      fs.writeFileSync(tmp, next, { flag: 'wx', mode: fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o600 });
       fs.renameSync(tmp, target);
     } catch (e) {
       fs.rmSync(tmp, { force: true });
@@ -56,13 +57,13 @@ export function installVibeSpawnGuard({ file, command, log = console.warn }) {
     }
     log(`[vibe] spawn-guard hook installed in ${file}`);
     return true;
-  } catch (e) { return skipped(`${file}: ${e.message}`); }
+  } catch (e) { return skipped(`${file}: ${e.code ? e.message : e.stack}`); } // no code: a fault in this module, with its stack
 }
 
 /**
- * Why this server must not touch the operator's Vibe hooks, or null. A test or dev server must
- * not write into the real Vibe home: the test runner sets AM_VIBE_SPAWN_GUARD=0, a server started
- * inside an Agent Manager pane has AM_ID, and a test server's data folder is a temporary one.
+ * Why this server must not touch the operator's Vibe hooks, or null. Three refusals: AM_VIBE_SPAWN_GUARD
+ * is exactly 0 (an operator's switch; the test runner sets it), the server runs inside an Agent Manager
+ * pane (AM_ID), or its DATA_DIR lies in the system temp folder (a test server; an unset DATA_DIR is not checked).
  * A server started by hand outside a pane with a real data folder does install.
  */
 export function vibeGuardInstallRefusal(env = process.env) {
@@ -70,7 +71,7 @@ export function vibeGuardInstallRefusal(env = process.env) {
   if (env.AM_ID) return 'this server runs inside an Agent Manager pane';
   const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const inside = (dir, root) => { const rel = path.relative(real(root), real(dir)); return !rel.startsWith('..') && !path.isAbsolute(rel); };
-  if (env.DATA_DIR && inside(env.DATA_DIR, os.tmpdir())) return 'the data folder is in a temporary folder (a test server)';
+  if (env.DATA_DIR && inside(env.DATA_DIR, os.tmpdir())) return 'the data folder is in the system temp folder, as for a test server';
   return null;
 }
 

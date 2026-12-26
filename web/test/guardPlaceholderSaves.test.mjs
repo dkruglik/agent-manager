@@ -42,7 +42,7 @@ const { net, SettingsConflict, SettingsRejected } = globalThis.__api;
 
 const PLACEHOLDER = { enabled: false, maxLiveSubagents: 3 };
 const cfg = (askAboveUsd, resourceGuard = PLACEHOLDER) => ({ jobs: { askAboveUsd }, resourceGuard });
-const PROBLEM = { rev: 'r0', resourceGuardProblem: 'the stored resourceGuard is not valid', resourceGuardEnforcing: false };
+const PROBLEM = { rev: 'r0', resourceGuard: PLACEHOLDER, resourceGuardProblem: 'the stored resourceGuard is not valid', resourceGuardEnforcing: false };
 const tick = () => new Promise((res) => setImmediate(res));
 
 test('a page that read placeholders leaves resourceGuard out of its saves, "Keep mine" included', async () => {
@@ -59,11 +59,12 @@ test('a page that read placeholders leaves resourceGuard out of its saves, "Keep
   assert.equal('resourceGuard' in net.sent.at(-1).body, false, 'the placeholder is not stored over the corrected guard');
 });
 
-test('an edit of the guard ends that: the guard is sent', async () => {
+test('a guard value that differs from the placeholders read is an edit: it is sent, and so is every later one', async () => {
   S.noteServerRead('config', PROBLEM);
-  S.noteGuardEdited();
   await S.configSaver.request(cfg(7, { enabled: true, maxLiveSubagents: 3 }));
   assert.deepEqual(net.sent.at(-1).body.resourceGuard, { enabled: true, maxLiveSubagents: 3 });
+  await S.configSaver.request(cfg(7, PLACEHOLDER)); // unticked again: the operator's choice now
+  assert.deepEqual(net.sent.at(-1).body.resourceGuard, PLACEHOLDER);
 });
 
 test('a read without a problem sends the guard as before', async () => {
@@ -94,11 +95,10 @@ test('a save refused as invalid is marked, so no Retry is offered; the next acce
   assert.equal(S.settingsSlot('config').rejected, false);
 });
 
-// Review R11-I4: once the operator edited the guard, nothing but a page reload of values may leave it out again.
+// Review R11-I4: once the operator edited the guard, only taking the server's values (a reload, "Use theirs") may leave it out again.
 const EDITED = { enabled: true, maxLiveSubagents: 3 };
 test('an edited guard survives a conflict and a background read: "Keep mine" sends it', async () => {
   S.noteServerRead('config', PROBLEM);
-  S.noteGuardEdited();
   net.next = new SettingsConflict('stale', 'stale', 'r-other', cfg(1), { problem: PROBLEM.resourceGuardProblem, enforcing: false });
   await S.configSaver.request(cfg(20, EDITED));
   await tick();
@@ -109,7 +109,6 @@ test('an edited guard survives a conflict and a background read: "Keep mine" sen
 
 test('an edited guard survives a failed save and a background read: Retry sends it', async () => {
   S.noteServerRead('config', PROBLEM);
-  S.noteGuardEdited();
   net.next = new Error('503');
   await S.configSaver.request(cfg(21, EDITED));
   await tick();

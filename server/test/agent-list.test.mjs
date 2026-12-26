@@ -144,7 +144,7 @@ const vibe = await agentResources({ id: 'v', cli: 'vibe' }, ports());
 check('vibe subagents are counted like claude\'s', JSON.stringify(vibe.subagents), JSON.stringify(claude.subagents));
 const vibeSilent = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => true, readSpawn: () => ({ alive: 0, total: 0, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: false }) }));
 check('vibe whose hook has not called yet: nulls with the reason hook-silent', JSON.stringify(vibeSilent.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-silent' }));
-const claudeQuiet = await agentResources({ id: 'c', cli: 'claude' }, ports({ readSpawn: () => ({ alive: 0, total: 0, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: false }) }));
+const claudeQuiet = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => true, readSpawn: () => ({ alive: 0, total: 0, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: false }) }));
 check('claude is counted without a first call, as before', claudeQuiet.subagents.alive, 0);
 const vibeNoHook = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => 'hook-not-installed' }));
 check('vibe without its hook: nulls with the reason', JSON.stringify(vibeNoHook.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' }));

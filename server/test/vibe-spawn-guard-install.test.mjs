@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'smol-toml';
 import { installVibeSpawnGuard, makeVibeSeenDir, removeVibeSeenDir, vibeGuardInstallRefusal } from '../src/vibe-spawn-guard-install.js';
 
@@ -91,11 +92,43 @@ test('a partial set of AM tables, or one of another type, is not taken as instal
   assert.equal(wrongType.install(), false);
 });
 
-test('a file that cannot be read or written is reported, never taken as installed', (t) => {
+test('a file that cannot be read is reported, never taken as installed', (t) => {
   const r = rig(t);
   fs.mkdirSync(r.file, { recursive: true }); // a folder where the file should be
   assert.equal(r.install(), false);
   assert.match(r.logs.join('\n'), /not installed/);
+});
+
+// Review R12-I3: the write itself.
+test('a file that cannot be replaced is reported with unchanged bytes and no temp file left', { skip: process.getuid?.() === 0 }, (t) => {
+  const r = rig(t, OWN);
+  const dir = path.dirname(r.file);
+  fs.chmodSync(dir, 0o500);
+  let installed;
+  try { installed = r.install(); } finally { fs.chmodSync(dir, 0o700); }
+  assert.equal(installed, false);
+  assert.match(r.logs.join('\n'), /writing .* failed/);
+  assert.equal(fs.readFileSync(r.file, 'utf8'), OWN);
+  assert.deepEqual(fs.readdirSync(dir), ['hooks.toml']);
+});
+
+test('the file keeps its mode, a new file is private, a linked file stays a link, and no temp file is left', (t) => {
+  const kept = rig(t, OWN);
+  fs.chmodSync(kept.file, 0o640);
+  assert.equal(kept.install(), true);
+  assert.equal(fs.statSync(kept.file).mode & 0o777, 0o640);
+  assert.deepEqual(fs.readdirSync(path.dirname(kept.file)), ['hooks.toml']);
+  const fresh = rig(t);
+  fresh.install();
+  assert.equal(fs.statSync(fresh.file).mode & 0o777, 0o600);
+  const linked = rig(t);
+  const real = path.join(path.dirname(path.dirname(linked.file)), 'real.toml');
+  fs.mkdirSync(path.dirname(linked.file), { recursive: true });
+  fs.writeFileSync(real, OWN);
+  fs.symlinkSync(real, linked.file);
+  assert.equal(linked.install(), true);
+  assert.ok(fs.lstatSync(linked.file).isSymbolicLink());
+  assert.equal(parse(fs.readFileSync(real, 'utf8')).hooks.length, 4);
 });
 
 test('a test or dev server does not install: the runner\'s switch, a server inside a pane, or a temporary data folder', () => {
@@ -104,7 +137,8 @@ test('a test or dev server does not install: the runner\'s switch, a server insi
   assert.match(vibeGuardInstallRefusal({ ...env, AM_VIBE_SPAWN_GUARD: '0' }), /AM_VIBE_SPAWN_GUARD is 0/);
   assert.match(vibeGuardInstallRefusal({ ...env, AM_ID: 'claude-1' }), /inside an Agent Manager pane/);
   assert.equal(vibeGuardInstallRefusal({ ...env, AM_VIBE_SPAWN_GUARD: '1' }), null);
-  assert.match(vibeGuardInstallRefusal({ DATA_DIR: path.join(os.tmpdir(), 'am-x', 'data') }), /temporary folder/);
+  assert.match(vibeGuardInstallRefusal({ DATA_DIR: path.join(os.tmpdir(), 'am-x', 'data') }), /system temp folder/);
+  assert.equal(vibeGuardInstallRefusal({ DATA_DIR: `${os.tmpdir()}2/data` }), null, 'a sibling of the temp folder is not inside it');
 });
 
 test('the marker folder of a launch is private, and only such a folder is removed when the pane exits', (t) => {
@@ -124,8 +158,8 @@ test('the marker folder of a launch is private, and only such a folder is remove
 
 // Review R11-I1: a test server is kept out of the real Vibe home by its temporary data folder, so every
 // suite that starts the server must give it one (or set the switch itself); the runner's switch is the second lock.
-test('every suite that starts the server gives it a temporary data folder, and the runner sets the switch', async () => {
-  const dir = path.dirname(new URL(import.meta.url).pathname);
+test('the suites in test/ that start the server with spawn() name a temporary data folder or the switch, and the runner sets the switch', async () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
   const starters = fs.readdirSync(dir).filter((f) => f.endsWith('.test.mjs'))
     .filter((f) => /spawn\([^\n]*\n?[^\n]*['"`]src\/index\.js['"`]/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
   assert.ok(starters.length > 30, `found ${starters.length}`);
@@ -133,5 +167,6 @@ test('every suite that starts the server gives it a temporary data folder, and t
   assert.deepEqual(bare, []);
   const { suiteEnv } = await import('../../scripts/run-suites.mjs');
   assert.equal(suiteEnv({}, {}).AM_VIBE_SPAWN_GUARD, '0');
-  assert.equal(suiteEnv({ AM_VIBE_SPAWN_GUARD: '1' }, { AM_VIBE_SPAWN_GUARD: '1' }).AM_VIBE_SPAWN_GUARD, '0', 'a suite cannot switch it on');
+  assert.equal(suiteEnv({ AM_VIBE_SPAWN_GUARD: '1' }, {}).AM_VIBE_SPAWN_GUARD, '0', 'a suite cannot switch it on');
+  assert.equal(suiteEnv({}, { AM_VIBE_SPAWN_GUARD: '1' }).AM_VIBE_SPAWN_GUARD, '0', 'nor can the shell');
 });

@@ -149,7 +149,7 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
   const sweeping = new Map(); // session id -> { done, host, startedAt } of its running sweep
   const slowSweeps = new Map(); // session id -> clock of the last line: panes whose tick is skipped for a sweep that outlasts an interval
   const notify = ports.notifyOperator || (async () => {});
-  const slowNotified = new Map(); // session id -> host that already got the slow-sweep notice
+  const slowNotified = new WeakSet(); // pane launches (hosts) that already got the slow-sweep notice
   const secs = (run) => Math.round((clock() - run.startedAt) / 1000);
   let failedRounds = 0; // rounds in a row that could not read the process list
 
@@ -218,8 +218,8 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
     slowSweeps.set(id, clock());
     const text = `the sweep of ${id} runs longer than one interval; its limits are not enforced until it ends or ${SWEEP_ABANDON_MS / 60_000} minutes have passed`;
     log(`[resource-guard] ${text}`);
-    if (slowNotified.get(id) === host) return false; // one notice per pane launch
-    slowNotified.set(id, host);
+    if (slowNotified.has(host)) return false; // one notice per pane launch
+    slowNotified.add(host);
     Promise.resolve().then(() => notify({ title: `Memory guard is not enforcing ${session.name || id}`, body: `${text[0].toUpperCase()}${text.slice(1)}.` }))
       .catch((e) => log(`[resource-guard] the notice about the sweep of ${id} failed: ${reason(e)}`));
     return false;

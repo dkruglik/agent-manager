@@ -65,16 +65,19 @@ const CHAINS = {
   bare: (hook) => `export AM_PANE_PID=$$; ${hook}; :`,
 };
 
+let runs = 0;
 function runHook(payload, { port, chain = 'pane', env = {}, seenDir }) {
   return new Promise((resolve) => {
-    const child = spawn('/bin/sh', ['-c', CHAINS[chain](`sh ${q(HOOK)}`)], {
+    // The chain's shells always end with 0, so the hook's own exit status is written to a file.
+    const statusFile = path.join(BIN, `status-${++runs}`);
+    const child = spawn('/bin/sh', ['-c', CHAINS[chain](`sh ${q(HOOK)}; echo $? > ${q(statusFile)}`)], {
       env: { PATH: process.env.PATH, AM_ID: 'vibe-1', AM_RUN_ID: 'run-1', AM_PORT: String(port), AM_CLI: 'vibe', ...(seenDir ? { AM_VIBE_SEEN_DIR: seenDir } : {}), ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let out = ''; let err = '';
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
-    child.on('exit', (code) => resolve({ code, out: out.trim(), err: err.trim() }));
+    child.on('exit', () => resolve({ code: Number(fs.readFileSync(statusFile, 'utf8')), out: out.trim(), err: err.trim() }));
     child.stdin.end(JSON.stringify(payload));
   });
 }
@@ -152,6 +155,7 @@ test('a marker folder that cannot be written still posts seen and the hook exits
   fs.chmodSync(dir, 0o500);
   const r = await runHook(P.childTool, { ...am, seenDir: dir });
   assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /cannot write a marker/);
   assert.equal(am.seen.length, 1);
 });
 
@@ -170,11 +174,16 @@ test('the root\'s own pre_agent posts hello; its post_agent posts nothing', asyn
   assert.deepEqual(am.seen.map((s) => s.body), [{ event: 'hello', runId: 'run-1', key: ROOT }]);
 });
 
-test('a hook under processes with other names posts nothing and says so on stderr', async (t) => {
+test('a hook that is not under vibe-app-server posts nothing and says so on stderr; the silent exits write nothing', async (t) => {
   const am = await fixture(t);
   const r = await runHook(P.spawn, { ...am, chain: 'bare' });
   assert.equal(am.seen.length, 0);
   assert.match(r.err, /not under vibe-app-server and vibe-rs/);
+  assert.equal(r.code, 0);
+  const nested = await runHook(P.spawn, { ...am, chain: 'nested' });
+  const otherCli = await runHook(P.spawn, { ...am, env: { AM_CLI: 'claude' } });
+  const rootTool = await runHook(P.rootTool, am);
+  assert.equal(nested.err + otherCli.err + rootTool.err, '');
 });
 
 test('the script file is executable: hooks.toml runs it directly', () => {

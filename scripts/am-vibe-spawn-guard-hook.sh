@@ -13,7 +13,9 @@
 # and a failed acquire tries one `unguarded` post (1 s) so AM can count it.
 # No jq or curl, or a payload without the needed id: one stderr line, allow.
 # Silent exits, nothing posted: not an AM Vibe pane; a Vibe that is not the
-# pane's own; an event or tool the guard does not use. The entry is user-level,
+# pane's own; an event or tool the guard does not use. One stderr line and
+# nothing posted: a hook that is not under vibe-app-server and vibe-rs (a
+# changed Vibe), and a marker that cannot be written. The entry is user-level,
 # so every Vibe of this user runs the script; outside AM it ends at the first test.
 # Rules: docs/plans/subagent_memory_guard.plan.md.
 

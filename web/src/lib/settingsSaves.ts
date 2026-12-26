@@ -32,7 +32,7 @@ export type SettingsSlot = {
   derivedSlow: boolean;
   /** Config only: why the resource guard settings are not in force, and whether the guard still enforces. Taken from every read and every save answer. */
   guard: { problem: string | null; enforcing: boolean };
-  /** Config only: the page's guard values are placeholders it has not edited, so its saves leave `resourceGuard` out. */
+  /** Config only: the page's guard values are the placeholders it read, unedited, so its saves leave `resourceGuard` out. */
   guardPlaceholder: boolean;
   /** The last save was refused as invalid (HTTP 400): sending the same value again cannot succeed. */
   rejected: boolean;
@@ -43,8 +43,17 @@ const guardOf = (r: GuardState) => ({ problem: r.resourceGuardProblem ?? null, e
 const isPlaceholder = (g: { problem: string | null; enforcing: boolean }) => g.problem !== null && !g.enforcing;
 // A page that only read such placeholders must not store them: a file corrected by hand since would be overwritten,
 // with the guard off. The server keeps the stored value when the key is absent.
+let placeholderGuard: string | null = null; // the guard values of the read that set the mark, as JSON
+const guardShape = (holder: unknown) => JSON.stringify((holder as { resourceGuard?: unknown } | null)?.resourceGuard ?? null);
+const markPlaceholder = (slot: SettingsSlot, shown: unknown) => {
+  slot.guardPlaceholder = isPlaceholder(slot.guard);
+  placeholderGuard = slot.guardPlaceholder ? guardShape(shown) : null;
+};
+// The page's value differs from the placeholders it read: the operator edited the guard. From then
+// on the guard is theirs and is sent, also when a later edit brings back the same values.
 const withoutUneditedGuard = (value: ConfigValue): ConfigValue => {
   if (!slots.config.guardPlaceholder) return value;
+  if (guardShape(value) !== placeholderGuard) { slots.config.guardPlaceholder = false; return value; }
   const { resourceGuard: _placeholder, ...rest } = value as ConfigValue & { resourceGuard?: unknown };
   return rest as ConfigValue;
 };
@@ -205,7 +214,7 @@ export function noteServerRead(kind: Kind, read: GuardState & { rev?: string | n
   if (!saverFor(kind).pending()) {
     slot.rev = read.rev ?? null;
     slot.conflict = null;
-    slot.guardPlaceholder = isPlaceholder(slot.guard); // the page shows this read's values
+    if (kind === 'config') markPlaceholder(slot, read); // the page shows this read's values
   }
   announce();
 }
@@ -226,13 +235,6 @@ export function overwriteSettings(kind: Kind) {
   return saverFor(kind).request(value);
 }
 
-/** The operator changed a guard field: the page's guard values are theirs now and are saved. */
-export function noteGuardEdited() {
-  if (!slots.config.guardPlaceholder) return;
-  slots.config.guardPlaceholder = false;
-  announce();
-}
-
 /** Give up the local value and take what the server has. */
 export function adoptServerSettings(kind: Kind) {
   const slot = slots[kind];
@@ -242,7 +244,7 @@ export function adoptServerSettings(kind: Kind) {
     slot.rev = taken.rev;
     slot.conflict = null;
     if (taken.guard) slot.guard = taken.guard;
-    slot.guardPlaceholder = isPlaceholder(slot.guard); // the page now shows the server's values
+    if (kind === 'config') markPlaceholder(slot, taken.value); // the page now shows the server's values
   }
   announce();
   return taken ? taken.value : null;

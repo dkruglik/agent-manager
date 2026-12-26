@@ -9,7 +9,7 @@ import { buildLabel } from '../lib/buildLabel';
 import { useSaverState } from '../lib/saveQueue';
 import {
   configSaver, secretsSaver, saverFor, settingsSlot, subscribeSettings, noteServerRead,
-  pendingSettings, overwriteSettings, adoptServerSettings, noteGuardEdited, type Kind,
+  pendingSettings, overwriteSettings, adoptServerSettings, type Kind,
 } from '../lib/settingsSaves';
 import { SunGlyph, MoonGlyph, RefreshGlyph, RefreshOffGlyph, InfoGlyph } from './icons';
 import Logo from './Logo';
@@ -916,7 +916,7 @@ export default function SettingsView({
             {updState.msg && <div className="s-help" style={{ marginTop: 6 }}>{updState.msg}</div>}
 
             {cfg?.resourceGuard && (
-              <ResourceGuardSettings value={cfg.resourceGuard} problem={cfgSlot.guard.problem} enforcing={cfgSlot.guard.enforcing} onChange={(resourceGuard) => { noteGuardEdited(); setCfg({ ...cfg, resourceGuard }); }}
+              <ResourceGuardSettings value={cfg.resourceGuard} problem={cfgSlot.guard.problem} enforcing={cfgSlot.guard.enforcing} onChange={(resourceGuard) => setCfg({ ...cfg, resourceGuard })}
                 flag={<SaveFlag kind="config" onAdopt={(theirs) => {
                   const taken = theirs as api.AmConfig;
                   cfgAsked.current = JSON.stringify(taken);

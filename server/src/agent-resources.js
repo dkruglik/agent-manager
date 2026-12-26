@@ -5,8 +5,9 @@ import { PANE_STATE } from './pane-memory.js';
 // the list's `resourceGuard` total. Pure: the guard, the sampler and the Codex
 // roster come in as ports, so index.js only wires them.
 //
-// Null rules: `alive` is a number for Claude, null for
-// every other CLI. `total` is the guard's count for Claude, the roster
+// Null rules: `alive` is a number for Claude and Vibe, null for
+// every other CLI, and null with a `reason` when the pane's hook is not active (not installed,
+// jq or curl missing, or a Vibe hook that has not called yet). `total` is the guard's count for Claude, the roster
 // length for Codex, null otherwise. `limit` and `unguardedAllows` exist where
 // AM counts live subagents (alive is a number). `memory` is null with no local
 // PTY host or before the first sample; when that first sample failed it is an

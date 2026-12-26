@@ -313,12 +313,12 @@ export interface ResourceGuardSettings {
   staleSlotSecs: number;
 }
 export type MemoryState = 'ok' | 'over-soft' | 'over-hard';
-/** Subagent figures of one agent. Claude's are counted; Codex has a total only; every other CLI is not counted. */
+/** Subagent figures of one agent. Claude's and Vibe's are counted; Codex has a total only; every other CLI is not counted. */
 export type SubagentFigures =
   | { alive: number; total: number; limit: number; unguardedAllows: number }
   | { alive: null; total: number; limit: null; unguardedAllows: null }
   | { alive: null; total: null; limit: null; unguardedAllows: null; reason?: 'hook-not-installed' | 'hook-tools-missing' | 'hook-silent' };
-/** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. `alive: null` also marks a Claude pane whose hook is not active (`reason`: not installed at start, or jq or curl missing on the server's PATH). */
+/** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. `alive: null` also marks a Claude or Vibe pane whose hook is not active (`reason`: not installed at start, jq or curl missing on the server's PATH, or a Vibe hook that has not called AM in this launch). */
 export interface AgentResources {
   subagents: SubagentFigures;
   /** `stale` is true when the last memory sample of the pane failed, so the figures are old; the figures are null when no sample ever worked. */
