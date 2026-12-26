@@ -43,16 +43,17 @@ const guardOf = (r: GuardState) => ({ problem: r.resourceGuardProblem ?? null, e
 const isPlaceholder = (g: { problem: string | null; enforcing: boolean }) => g.problem !== null && !g.enforcing;
 // A page that only read such placeholders must not store them: a file corrected by hand since would be overwritten,
 // with the guard off. The server keeps the stored value when the key is absent.
-// The guard values of the last read the page shows, as JSON. The page shows what it passes to
-// noteServerRead and what "Use theirs" adopts; nothing else sets its form.
+// The guard values of the server answer the page's form started from, as JSON: the last read
+// noted while nothing was owed, or what "Use theirs" adopted.
 let shownGuard: string | undefined;
 const guardText = (holder: unknown) => JSON.stringify((holder as { resourceGuard?: unknown } | null)?.resourceGuard);
 const markPlaceholder = (slot: SettingsSlot, shown: unknown) => {
   slot.guardPlaceholder = isPlaceholder(slot.guard);
   shownGuard = guardText(shown);
 };
-// A value to send that differs from the placeholders read: the operator edited the guard. From that
-// save on the guard is theirs and is sent. An edit undone before any save went out is not seen.
+// A value to send that differs from the placeholders read: the operator edited the guard. Until a read or
+// "Use theirs" shows placeholders again, the guard is theirs and is sent. An edit undone before a
+// save carried it (merged behind a save in flight) is not seen.
 const withoutUneditedGuard = (value: ConfigValue): ConfigValue => {
   if (!slots.config.guardPlaceholder || guardText(value) !== shownGuard) { slots.config.guardPlaceholder = false; return value; }
   const { resourceGuard: _placeholder, ...rest } = value as ConfigValue & { resourceGuard?: unknown };
@@ -246,7 +247,7 @@ export function adoptServerSettings(kind: Kind) {
     slot.rev = taken.rev;
     slot.conflict = null;
     if (taken.guard) slot.guard = taken.guard;
-    if (kind === 'config') markPlaceholder(slot, taken.value); // the page now shows the server's values
+    if (kind === 'config' && taken.value) markPlaceholder(slot, taken.value); // the page now shows the server's values; without a value its form stays
   }
   announce();
   return taken ? taken.value : null;

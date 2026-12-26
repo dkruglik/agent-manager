@@ -136,6 +136,19 @@ test('the file keeps its mode, a new file is private, a linked file stays a link
   assert.equal(parse(fs.readFileSync(real, 'utf8')).hooks.length, 4);
 });
 
+test('a temp name that cannot be used is reported as the write error; another server\'s temp file is left alone', (t) => {
+  const r = rig(t, OWN);
+  const other = `${r.file}.am-tmp-1`;
+  fs.writeFileSync(other, 'another server is writing');
+  assert.equal(r.install(), true);
+  assert.equal(fs.readFileSync(other, 'utf8'), 'another server is writing');
+  const blocked = rig(t, OWN);
+  fs.mkdirSync(`${blocked.file}.am-tmp-${process.pid}`);
+  assert.equal(blocked.install(), false);
+  assert.match(blocked.logs.join('\n'), /writing .* failed/);
+  assert.equal(fs.readFileSync(blocked.file, 'utf8'), OWN);
+});
+
 test('a test or dev server does not install: the runner\'s switch, a server inside a pane, or a temporary data folder', () => {
   const env = { DATA_DIR: '/data' };
   assert.equal(vibeGuardInstallRefusal(env), null);

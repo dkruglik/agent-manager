@@ -48,7 +48,7 @@ export function installVibeSpawnGuard({ file, command, log = console.warn }) {
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     const tmp = `${target}.am-tmp-${process.pid}`; // its own name: a second server starting now has another
     try {
-      fs.rmSync(tmp, { force: true }); // a leftover of a crashed start with this pid, with a mode of its own
+      fs.rmSync(tmp, { force: true }); // a leftover of a crashed start with this pid, with a mode of its own; one with another pid stays
       fs.writeFileSync(tmp, next, { flag: 'wx', mode: fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o600 });
       fs.renameSync(tmp, target);
     } catch (e) {

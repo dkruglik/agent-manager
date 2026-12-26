@@ -22,7 +22,7 @@ export const saveConfig = async (body, base) => {
 };
 export const getConfig = async () => ({});
 export const getSecrets = async () => ({});
-export const saveSecrets = async () => ({});
+export const saveSecrets = async (body, base) => { net.sent.push({ body, base }); const n = net.next; net.next = null; if (n) throw n; return { ok: true, rev: 'srev-' + net.sent.length }; };
 export const getDerivedStatus = async () => ({ pending: false });
 `;
 await build({
@@ -132,7 +132,7 @@ test('"Use theirs" on placeholders marks them unedited again; on real values it 
   assert.equal(S.settingsSlot('config').guardPlaceholder, false, 'an enforced last good value is not a placeholder');
 });
 
-// Review R13-I1, I2, S1.
+// The placeholder state through "Use theirs" and through the secrets page (review R13-I1, I2, S1; R14-S1, S2).
 test('after "Use theirs" on placeholders the next save leaves the guard out', async () => {
   S.noteServerRead('config', { rev: 'r20', resourceGuard: { enabled: true, maxLiveSubagents: 5 }, resourceGuardProblem: null, resourceGuardEnforcing: true });
   net.next = new SettingsConflict('stale', 'stale', 'r21', cfg(1), { problem: 'bad', enforcing: false });
@@ -150,10 +150,22 @@ test('a secrets read does not end the placeholder state of the config page', asy
   assert.equal('resourceGuard' in net.sent.at(-1).body, false);
 });
 
-test('"Use theirs" on a conflict that carries no value does not throw', async () => {
+test('"Use theirs" on a conflict that carries no value does not throw, and the placeholder state stays', async () => {
   S.noteServerRead('config', PROBLEM);
   net.next = new SettingsConflict('stale', 'stale', null, null, null);
   await S.configSaver.request(cfg(33));
   await tick();
   assert.doesNotThrow(() => S.adoptServerSettings('config'));
+  await S.configSaver.request(cfg(34)); // the form is unchanged: still the placeholders it read
+  assert.equal('resourceGuard' in net.sent.at(-1).body, false);
+});
+
+test('"Use theirs" on the secrets page does not end the placeholder state of the config page', async () => {
+  S.noteServerRead('config', PROBLEM);
+  net.next = new SettingsConflict('stale', 'stale', 's9', { a: 'theirs' }, null);
+  await S.secretsSaver.request({ a: 'mine' });
+  await tick();
+  S.adoptServerSettings('secrets');
+  await S.configSaver.request(cfg(35));
+  assert.equal('resourceGuard' in net.sent.at(-1).body, false);
 });
