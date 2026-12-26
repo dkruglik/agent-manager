@@ -9,6 +9,8 @@ export const formatBytes = (n: number): string =>
 
 export interface ResourceText {
   subagents: string;
+  /** Why the server did not install the spawn hook, in its own words; null when it gave none. Tooltip and accessible name only. */
+  why: string | null;
   started: string;
   /** null before the first sample, or with no local PTY host. */
   memory: string | null;
@@ -36,22 +38,27 @@ export function describeResources(r: AgentResources | null | undefined, pollStal
   const notCounted = 'reason' in s && s.reason === 'hook-not-installed' ? 'subagents not counted: the spawn hook is not installed'
     : 'reason' in s && s.reason === 'hook-tools-missing' ? 'subagents not counted: jq or curl is missing'
       : 'reason' in s && s.reason === 'hook-silent' ? 'subagents not counted: the spawn hook has not reported yet' : 'subagents not counted';
+  const why = 'detail' in s && s.detail ? s.detail : null;
   const subagents = s.alive === null ? notCounted : `${s.alive} of ${s.limit} subagents alive`;
   const started = s.total === null ? 'started not counted' : `${s.total} started`;
   const unguarded = s.unguardedAllows ? `${s.unguardedAllows} allowed without the guard` : null;
   const m = r.memory;
   const stale = pollStale || !!m?.stale;
-  if (!m) return { subagents, started, memory: null, stale, unguarded, mark: null };
-  if (m.rssBytes === null || m.peakBytes === null) return { subagents, started, memory: 'memory not measured', stale, unguarded, mark: null };
+  if (!m) return { subagents, why, started, memory: null, stale, unguarded, mark: null };
+  if (m.rssBytes === null || m.peakBytes === null) return { subagents, why, started, memory: 'memory not measured', stale, unguarded, mark: null };
   const mark = m.state === 'over-hard' ? { label: 'over hard memory limit', level: 'hard' as const }
     : m.state === 'over-soft' ? { label: 'over soft memory limit', level: 'soft' as const } : null;
-  return { subagents, started, memory: `${formatBytes(m.rssBytes)} now, ${formatBytes(m.peakBytes)} peak`, stale, unguarded, mark };
+  return { subagents, why, started, memory: `${formatBytes(m.rssBytes)} now, ${formatBytes(m.peakBytes)} peak`, stale, unguarded, mark };
 }
 
 /** The figures as one line, as the header shows them. */
 export const resourceLine = (d: ResourceText): string =>
   [d.subagents, d.started, d.memory, d.unguarded].filter(Boolean).join(' · ');
 
+/** The tooltip: the header line, with the server's reason after the "not counted" text when it gave one. */
+export const resourceTitle = (d: ResourceText): string =>
+  [d.why ? `${d.subagents} (${d.why})` : d.subagents, d.started, d.memory, d.unguarded].filter(Boolean).join(' · ');
+
 /** The header's accessible name (the header is a labelled group whose children are hidden from a screen reader; the tooltip repeats the figures); it carries "not updated" and the over-budget label too. */
 export const resourceLabel = (d: ResourceText): string =>
-  `Resources: ${[resourceLine(d), d.stale ? 'not updated' : null, d.mark?.label].filter(Boolean).join(' · ')}`;
+  `Resources: ${[resourceTitle(d), d.stale ? 'not updated' : null, d.mark?.label].filter(Boolean).join(' · ')}`;

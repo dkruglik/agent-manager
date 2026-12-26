@@ -1,5 +1,6 @@
 // Installs the subagent guard hook for Mistral Vibe (scripts/am-vibe-spawn-guard-hook.sh)
 // in the user-level hooks.toml, which Vibe loads without a trust step.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,15 +12,54 @@ const PREFIX = 'am-spawn-guard';
 // 1 s for the `unguarded` post, under 1 s for process starts. No `strict`: a failing hook allows the call.
 const TABLES = [[`${PREFIX}-pre-tool`, 'pre_tool', 6], [`${PREFIX}-pre-agent`, 'pre_agent', 3], [`${PREFIX}-post-agent`, 'post_agent', 3]];
 
+const OWN_NAMES = new Set(TABLES.map(([name]) => name));
+const TMP_MARK = '.am-tmp-';
+const STALE_TMP_MS = 10 * 60_000;
+
+// The file to write for `file`: the target of a link, also of one whose target does not exist yet.
+function writeTarget(file) {
+  try { return fs.realpathSync(file); } catch { /* not there, or a link to nothing */ }
+  try { return path.resolve(path.dirname(file), fs.readlinkSync(file)); } catch { return file; }
+}
+
+// Temp files of starts that crashed long ago. A fresh one may belong to a server that starts now.
+function removeStaleTemps(target, now) {
+  const dir = path.dirname(target);
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.startsWith(`${path.basename(target)}${TMP_MARK}`)) continue;
+    try { if (now - fs.statSync(path.join(dir, name)).mtimeMs > STALE_TMP_MS) fs.rmSync(path.join(dir, name), { force: true }); } catch { /* gone, or not ours to remove */ }
+  }
+}
+
+// Writes `next` beside `target` and renames it over it: no half-written file. `unchanged()` is asked
+// right before the rename, so an edit made meanwhile is not lost. Returns null, or why nothing was written.
+function replaceFile(target, next, unchanged) {
+  const tmp = `${target}${TMP_MARK}${process.pid}-${crypto.randomBytes(4).toString('hex')}`; // no other server has this name
+  try {
+    const mode = fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o600;
+    const fd = fs.openSync(tmp, 'wx', mode);
+    try { fs.writeSync(fd, next); fs.fchmodSync(fd, mode); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } // fchmod: the umask must not narrow a kept mode
+    if (!unchanged()) { fs.rmSync(tmp, { force: true }); return 'it changed while Agent Manager was installing; restart Agent Manager'; }
+    fs.renameSync(tmp, target);
+    return null;
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* the write error is the one to report */ }
+    return `writing failed (${e.message})`;
+  }
+}
+
 /**
- * Adds AM's hook tables to `file` when they are not there. The existing content is kept byte for
- * byte and the tables follow it. Nothing is written unless the result parses: a file that does not
- * parse, one that defines `hooks` in another form than `[[hooks]]` tables (which cannot be followed
- * by such tables), and AM tables that are incomplete or name another command are left as they are.
- * `command` is a shell command line. Returns true when the three tables are in the file.
+ * Adds AM's hook tables to `file` when they are not there. The existing text is kept (as read in
+ * UTF-8) and the tables follow it; the file is replaced by a rename, so it is a new file on disk.
+ * Nothing is written unless the result parses: a file that does not parse, one that defines `hooks`
+ * in another form than `[[hooks]]` tables (which cannot be followed by such tables), and AM tables
+ * that are incomplete or name another command are left as they are. Only tables with AM's three
+ * exact names count as AM's. `command` is a shell command line. Returns true when the three tables
+ * are in the file; otherwise false, with the reason logged and handed to `onSkip`.
+ * `beforeReplace` is a seam for tests: it runs between the write of the temp file and the rename.
  */
-export function installVibeSpawnGuard({ file, command, log = console.warn }) {
-  const skipped = (why) => { log(`[vibe] spawn-guard hook not installed: ${why}; subagents are not limited in Vibe panes`); return false; };
+export function installVibeSpawnGuard({ file, command, log = console.warn, onSkip = () => {}, beforeReplace = () => {}, now = Date.now }) {
+  const skipped = (why, stack = '') => { onSkip(why); log(`[vibe] spawn-guard hook not installed: ${why}; subagents are not limited in Vibe panes${stack}`); return false; };
   try {
     let text = '';
     try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
@@ -28,7 +68,7 @@ export function installVibeSpawnGuard({ file, command, log = console.warn }) {
     const firstLine = (e) => String(e.message).split('\n')[0];
     let doc;
     try { doc = parse(text); } catch (e) { return skipped(`${file} does not parse (${firstLine(e)})`); }
-    const isOwn = (h) => typeof h?.name === 'string' && h.name.startsWith(PREFIX);
+    const isOwn = (h) => OWN_NAMES.has(h?.name);
     const own = Array.isArray(doc.hooks) ? doc.hooks.filter(isOwn) : [];
     const complete = (hooks) => TABLES.every(([name, type]) => hooks.some((h) => h.name === name && h.type === type && h.command === command));
     if (own.length) {
@@ -42,22 +82,18 @@ export function installVibeSpawnGuard({ file, command, log = console.warn }) {
       return skipped(`${file} cannot take [[hooks]] tables (${firstLine(e)}); add the tables by hand`);
     }
     if (!Array.isArray(after.hooks) || !complete(after.hooks.filter(isOwn))) return skipped(`${file} cannot take [[hooks]] tables; add the tables by hand`);
-    // The whole new text goes to a file beside it and replaces the old one in one step: no half-written file.
-    let target = file;
-    try { target = fs.realpathSync(file); } catch { /* not there yet */ }
+    const target = writeTarget(file);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    const tmp = `${target}.am-tmp-${process.pid}`; // its own name: a second server starting now has another
-    try {
-      fs.rmSync(tmp, { force: true }); // a leftover of a crashed start with this pid, with a mode of its own; one with another pid stays
-      fs.writeFileSync(tmp, next, { flag: 'wx', mode: fs.existsSync(target) ? fs.statSync(target).mode & 0o777 : 0o600 });
-      fs.renameSync(tmp, target);
-    } catch (e) {
-      try { fs.rmSync(tmp, { force: true }); } catch { /* the write error below is the one to report */ }
-      return skipped(`writing ${file} failed (${e.message})`);
-    }
+    removeStaleTemps(target, now());
+    const unchanged = () => {
+      beforeReplace();
+      try { return fs.readFileSync(target, 'utf8') === text; } catch (e) { return e.code === 'ENOENT' && text === ''; }
+    };
+    const failed = replaceFile(target, next, unchanged);
+    if (failed) return skipped(`${file}: ${failed}`);
     log(`[vibe] spawn-guard hook installed in ${file}`);
     return true;
-  } catch (e) { return skipped(`${file}: ${e.syscall ? e.message : e.stack}`); } // not a file system error: a fault in this module, with its stack
+  } catch (e) { return e.syscall ? skipped(`${file}: ${e.message}`) : skipped(`${file}: ${e.message}`, `\n${e.stack}`); } // not a file system error: a fault in this module, with its stack after the sentence
 }
 
 /**
@@ -76,9 +112,12 @@ export function vibeGuardInstallRefusal(env = process.env) {
 }
 
 const SEEN_PREFIX = 'am-vibe-seen-';
-/** A private folder (mode 0700) for the hook's "seen" markers of one pane launch, or null when it cannot be made. */
+/**
+ * A private folder (mode 0700) for the hook's "seen" markers of one pane launch, or null when it
+ * cannot be made. Its name carries this server's pid, so a later start can tell whose it was.
+ */
 export function makeVibeSeenDir({ tmpdir = os.tmpdir(), log = console.warn } = {}) {
-  try { return fs.mkdtempSync(path.join(tmpdir, SEEN_PREFIX)); } catch (e) {
+  try { return fs.mkdtempSync(path.join(tmpdir, `${SEEN_PREFIX}${process.pid}-`)); } catch (e) {
     log(`[vibe] no marker folder for this launch (${e.message}); a subagent's tool calls are then reported each time`);
     return null;
   }
@@ -90,4 +129,25 @@ export function removeVibeSeenDir(dir, { log = console.warn } = {}) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {
     log(`[vibe] the marker folder ${dir} could not be removed: ${e.message}`);
   }
+}
+
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+/**
+ * Removes the marker folders of servers that no longer run (a crash leaves them): this user's
+ * folders whose name carries the pid of a dead process. Returns how many were removed. Never throws.
+ */
+export function sweepVibeSeenDirs({ tmpdir = os.tmpdir(), alive = pidAlive, log = console.warn } = {}) {
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(tmpdir)) {
+      const pid = Number(new RegExp(`^${SEEN_PREFIX}(\\d+)-`).exec(name)?.[1]);
+      const dir = path.join(tmpdir, name);
+      if (!pid || pid === process.pid || alive(pid)) continue;
+      const st = fs.lstatSync(dir);
+      if (!st.isDirectory() || st.uid !== process.getuid?.()) continue;
+      removeVibeSeenDir(dir, { log });
+      removed += 1;
+    }
+  } catch (e) { log(`[vibe] old marker folders were not checked: ${e.message}`); }
+  return removed;
 }

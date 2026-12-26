@@ -383,3 +383,32 @@ test('a sweep that was abandoned while it read applies nothing and says so', asy
   await r.guard.sweep(vibe, () => false);
   assert.deepEqual(r.live(vibe), []);
 });
+
+// Review R12-S1: a hook that worked once and then stopped must not keep the pane reading as counted.
+test('a session whose hook called once reads as silent when a later turn brought no call, says so once, and recovers with the next call', async () => {
+  const r = rig();
+  const vibe = { id: 'v2', cli: 'vibe' };
+  const silent = (promptedAt) => r.guard.read(vibe, { promptedAt }).silent;
+  assert.equal(silent(null), true, 'never called');
+  await r.guard.handle(vibe, 'run', { event: 'hello', runId: 'run', key: 'root' });
+  assert.equal(silent(r.now), false, 'the turn that called');
+  r.tick(600);
+  const prompted = r.now; // a turn starts, and its hook call does not come
+  assert.equal(silent(prompted), false, 'the call may still come');
+  r.tick(61);
+  assert.equal(silent(prompted), true);
+  assert.equal(silent(prompted), true);
+  assert.equal(r.logs.filter((l) => /v2 had a turn .* no hook call/.test(l)).length, 1, 'logged once');
+  assert.equal(r.guard.read(vibe).silent, false, 'a reader that knows no turn time goes by the first call alone');
+  await r.guard.handle(vibe, 'run', { event: 'hello', runId: 'run', key: 'root' });
+  assert.equal(silent(prompted), false);
+});
+
+test('hello with a key counts nothing: no slot, no total, counted false', async () => {
+  const r = rig();
+  const vibe = { id: 'v3', cli: 'vibe' };
+  const answer = await r.guard.handle(vibe, 'run', { event: 'hello', runId: 'run', key: 'root' });
+  assert.equal(answer.counted, false);
+  const read = r.guard.read(vibe);
+  assert.deepEqual([read.alive, read.total, read.live.length, read.pending.length], [0, 0, 0, 0]);
+});

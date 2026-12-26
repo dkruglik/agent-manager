@@ -93,7 +93,7 @@ const GIB = 1024 ** 3;
 const sample = { rssBytes: 2 * GIB, peakBytes: 3 * GIB, state: 'over-soft', sampledAt: Date.UTC(2026, 11, 23, 10, 0, 0), failed: false };
 const ports = (over = {}) => ({
   readMemory: () => sample,
-  readSpawn: () => ({ alive: 2, total: 5, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: true }),
+  readSpawn: () => ({ alive: 2, total: 5, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: true, silent: false }),
   settingsOf: () => settings,
   codexTotal: async () => null,
   ...over,
@@ -142,12 +142,19 @@ check('state follows the limits of this request', raised.memory.state, 'ok');
 console.log('  scenario: a Vibe pane counts subagents through its hook, and says so when the hook is missing');
 const vibe = await agentResources({ id: 'v', cli: 'vibe' }, ports());
 check('vibe subagents are counted like claude\'s', JSON.stringify(vibe.subagents), JSON.stringify(claude.subagents));
-const vibeSilent = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => true, readSpawn: () => ({ alive: 0, total: 0, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: false }) }));
+const vibeSilent = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => true, readSpawn: () => ({ alive: 0, total: 0, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: false, silent: true }) }));
 check('vibe whose hook has not called yet: nulls with the reason hook-silent', JSON.stringify(vibeSilent.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-silent' }));
-const claudeQuiet = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => true, readSpawn: () => ({ alive: 0, total: 0, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: false }) }));
+const claudeQuiet = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => true, readSpawn: () => ({ alive: 0, total: 0, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: false, silent: true }) }));
 check('claude is counted without a first call, as before', claudeQuiet.subagents.alive, 0);
 const vibeNoHook = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => 'hook-not-installed' }));
 check('vibe without its hook: nulls with the reason', JSON.stringify(vibeNoHook.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' }));
+const turnAsked = [];
+const turn = Date.UTC(2026, 11, 26, 9, 0, 0);
+await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => true, readSpawn: (_s, o) => { turnAsked.push(o); return { alive: 0, total: 0, limit: 3, unguardedAllows: 0, silent: false }; } }), { promptedAt: turn });
+await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => true, readSpawn: (_s, o) => { turnAsked.push(o); return { alive: 0, total: 0, limit: 3, unguardedAllows: 0, silent: true }; } }), { promptedAt: turn });
+check('the turn time reaches the guard for vibe only (claude makes no call per turn)', JSON.stringify(turnAsked), JSON.stringify([{ promptedAt: turn }, { promptedAt: null }]));
+const vibeWhy = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => 'hook-not-installed', spawnDetail: () => 'hooks.toml does not parse' }));
+check('a hook that was not installed carries the server\'s reason as detail', JSON.stringify(vibeWhy.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed', detail: 'hooks.toml does not parse' }));
 console.log('  scenario: the Codex total is cached for 60 s and skipped for a session with no running host');
 let clock = 1000, reads = 0;
 const cache = createCodexTotalCache({ roster: async () => { reads++; return { agents: [{}, {}] }; }, now: () => clock, log: () => {} });

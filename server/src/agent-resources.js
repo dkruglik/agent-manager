@@ -16,9 +16,9 @@ import { PANE_STATE } from './pane-memory.js';
 // which would look guarded. The same goes for a Claude or Vibe pane launched without the hook
 // installed (`spawnInstalled(id)` is false or a reason string): its counter would
 // read 0 of 3 while nothing is counted; it carries `reason` beside the nulls:
-// 'hook-not-installed' (the hook is missing), 'hook-tools-missing' (`jq` or
+// 'hook-not-installed' (the hook is missing; `detail` then holds the server's reason when it has one), 'hook-tools-missing' (`jq` or
 // `curl` is not on the server's PATH) or, for Vibe, 'hook-silent' (no hook call of
-// this launch has arrived yet).
+// this launch has arrived, or none for the pane's last turn).
 // `spawnInstalled` is null when no pane runs.
 //
 // Three shapes share the name `resourceGuard` elsewhere: the instance settings
@@ -57,23 +57,28 @@ export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TO
   return read;
 }
 
-export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal, spawnInstalled = () => null }) {
+// `promptedAt` (ms or null): when the session's last turn began, from its transcript.
+export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal, spawnInstalled = () => null, spawnDetail = () => null }, { promptedAt = null } = {}) {
   const cfg = settingsOf(session);
   let subagents = { alive: null, total: null, limit: null, unguardedAllows: null };
   // spawnInstalled gives true, null, or the reason (false reads as 'hook-not-installed').
   const counted = session.cli === 'claude' || session.cli === 'vibe';
   const status = counted ? spawnInstalled(session.id) : null;
   const hookMissing = status === false || typeof status === 'string';
-  // A Vibe hook that does nothing (another process shape after an update) is silent: until a call of
-  // this launch arrives, the pane must not read as "0 of 3". Vibe calls at the start of every turn.
-  const spawn = counted && !hookMissing ? readSpawn(session) : null;
-  const silent = session.cli === 'vibe' && status === true && !!spawn && spawn.reported === false;
+  // A Vibe hook that does nothing (another process shape after an update) is silent: the pane must
+  // not read as "0 of 3" then. Vibe calls at the start of every turn, so the guard gets the turn time;
+  // Claude's hook calls only on a spawn, so it gets none and is never silent.
+  const perTurn = session.cli === 'vibe';
+  const spawn = counted && !hookMissing ? readSpawn(session, { promptedAt: perTurn ? promptedAt : null }) : null;
+  const silent = perTurn && status === true && !!spawn && spawn.silent === true;
   const m = isAgentCli(session.cli) || session.cli === 'shell' ? readMemory(session.id) : null;
   if (silent) {
     subagents.reason = 'hook-silent';
   } else if (hookMissing) {
     // The same nulls as an uncounted CLI, plus the reason, so the client can say why.
     subagents.reason = status === 'hook-tools-missing' ? status : 'hook-not-installed';
+    const detail = subagents.reason === 'hook-not-installed' ? spawnDetail(session.id) : null;
+    if (detail) subagents.detail = detail; // why the server did not install it, as its log says
   } else if (counted) {
     const s = spawn;
     subagents = { alive: s.alive, total: s.total, limit: s.limit, unguardedAllows: s.unguardedAllows };

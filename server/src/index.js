@@ -47,7 +47,7 @@ import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js'
 import {
   attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
-  promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
+  promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession, setResourceGuardSource, paneMemoryRead, paneMemoryTotal,
 } from './runner.js';
@@ -1365,10 +1365,12 @@ async function agentEvidence(session, bulk) {
 // 30 s retry while no read was good): these GET paths do no file read. A hand
 // edit applies at the next of those moments.
 const codexTotal = createCodexTotalCache({ roster: subagentRoster });
+const promptedAtOf = (row) => (row.lastPromptAt ? Date.parse(row.lastPromptAt) : null);
 const resourcePorts = (instance = resourceGuardKeeper.current()) => ({
   readMemory: paneMemoryRead,
-  readSpawn: (s) => spawnGuard.read(s),
+  readSpawn: (s, opts) => spawnGuard.read(s, opts),
   spawnInstalled: spawnGuardInstalled,
+  spawnDetail: spawnGuardDetail,
   settingsOf: (s) => effectiveResourceGuard(instance, s.resourceGuard),
   codexTotal,
 });
@@ -1395,7 +1397,7 @@ api.get('/api/agents', async (req, res) => {
     if (state !== null) row.state = state;
     row.trace = evidence.trace;
     row.activityError = evidence.error;
-    row.resources = await agentResources(s, ports);
+    row.resources = await agentResources(s, ports, { promptedAt: promptedAtOf(row) });
     return row;
     }));
     agents.push(...batch);
@@ -1426,7 +1428,7 @@ api.get('/api/agents/:id', async (req, res) => {
   row.trace = evidence.trace;
   row.activityError = evidence.error;
   row.digest = evidence.digest;
-  row.resources = await agentResources(s, resourcePorts());
+  row.resources = await agentResources(s, resourcePorts(), { promptedAt: promptedAtOf(row) });
   // Detail only (never agentRow, which the list shares): code and length, no text.
   row.busyLine = busyLine(s.id);
   res.json(row);

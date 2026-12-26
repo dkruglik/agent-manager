@@ -12,7 +12,7 @@ const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-pane-resources-'));
 const out = path.join(tmp, 'paneResources.mjs');
 await build({ entryPoints: [path.join(WEB, 'src/paneResources.ts')], outfile: out, bundle: true, format: 'esm', platform: 'neutral' });
-const { describeResources, reduceResources, resourceLabel } = await import(pathToFileURL(out).href);
+const { describeResources, reduceResources, resourceLabel, resourceTitle } = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
 
 const GIB = 1073741824;
@@ -113,4 +113,13 @@ test("the header's accessible name carries the figures, the over-budget label an
   assert.match(soft, /1\.2 GiB now.* · over soft memory limit$/);
   const hard = resourceLabel(describeResources(res({ memory: { ...res().memory, state: 'over-hard' } }), true));
   assert.match(hard, / · not updated · over hard memory limit$/);
+});
+
+test('the server\'s reason for a hook that was not installed is in the tooltip and the accessible name, not in the header line', () => {
+  const why = '/home/x/.vibe/hooks.toml does not parse (Invalid TOML)';
+  const d = describeResources(res({ subagents: { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed', detail: why } }));
+  assert.equal(d.subagents, 'subagents not counted: the spawn hook is not installed');
+  assert.match(resourceTitle(d), /the spawn hook is not installed \(.*does not parse.*\) · /);
+  assert.match(resourceLabel(d), /does not parse/);
+  assert.equal(resourceTitle(describeResources(res())), '2 of 3 subagents alive · 5 started · 1.2 GiB now, 1.8 GiB peak');
 });

@@ -29,7 +29,7 @@ import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
 import { withCpuHints } from './resources.js';
 import { createPaneMemorySampler, createSamplingLoop, TOTAL_STATE } from './pane-memory.js';
-import { installVibeSpawnGuard, makeVibeSeenDir, removeVibeSeenDir, vibeGuardInstallRefusal } from './vibe-spawn-guard-install.js';
+import { installVibeSpawnGuard, makeVibeSeenDir, removeVibeSeenDir, sweepVibeSeenDirs, vibeGuardInstallRefusal } from './vibe-spawn-guard-install.js';
 import { readProcessTree, readProcessSnapshot, sliceTree, readStartTime } from './proc-tree.js';
 import { createMemoryEnforcer } from './memory-enforcer.js';
 import { createSpawnGuard } from './spawn-guard.js';
@@ -325,6 +325,11 @@ export function spawnGuardStatus(id) {
   return host && !stopping.has(id) ? host.spawnGuardHook : null;
 }
 export const spawnGuardInstalled = spawnGuardStatus;
+/** Why this pane's hook was not installed, as the server log says it, or null. */
+export function spawnGuardDetail(id) {
+  const host = hosts.get(id);
+  return host && !stopping.has(id) ? host.spawnGuardDetail ?? null : null;
+}
 
 /** This pane's launch identity (AM_RUN_ID), or null when nothing is running. */
 export function runIdOf(id) {
@@ -1647,14 +1652,18 @@ export function warnIfToolsMissing({ lookup = onPath, now = Date.now, warn = con
 // True when the last install found or wrote the hook entries (the spawn-guard ones included).
 let spawnGuardHookInstalled = false;
 let vibeSpawnGuardInstalled = false;
+let vibeSpawnGuardSkip = null; // why the last install wrote nothing, for the pane's "not counted" text
 /** Adds the subagent guard tables to Vibe's user-level hooks.toml (see vibe-spawn-guard-install.js). */
 export function installVibeSpawnGuardHook(file = null, command = shq(appScript(VIBE_SPAWN_GUARD_HOOK))) {
   vibeSpawnGuardInstalled = false;
+  vibeSpawnGuardSkip = null;
+  const skip = (why) => { vibeSpawnGuardSkip = why; console.warn(`[vibe] spawn-guard hook not installed: ${why}; subagents are not limited in Vibe panes`); };
   try { // never fatal for the server start
+    sweepVibeSeenDirs();
     const refusal = vibeGuardInstallRefusal();
-    if (refusal) console.warn(`[vibe] spawn-guard hook not installed: ${refusal}; subagents are not limited in Vibe panes`);
-    else vibeSpawnGuardInstalled = installVibeSpawnGuard({ file: file ?? path.join(vibeHome(), 'hooks.toml'), command });
-  } catch (e) { console.warn(`[vibe] spawn-guard hook not installed: ${e.message}; subagents are not limited in Vibe panes`); }
+    if (refusal) skip(refusal);
+    else vibeSpawnGuardInstalled = installVibeSpawnGuard({ file: file ?? path.join(vibeHome(), 'hooks.toml'), command, onSkip: (why) => { vibeSpawnGuardSkip = why; } });
+  } catch (e) { skip(e.message); }
   return vibeSpawnGuardInstalled;
 }
 // The PATH checked is the server's; the pane's login shell may change it.
@@ -2644,10 +2653,16 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   };
   // Claude Code 2.1.341 can consult the main Git checkout's trust from a
   // worktree. Trust the resolved cwd under Claude's config lock before spawn.
-  if (session.cli === 'claude') trustWorkspaceDir(realWork, realRoot);
-  const term = pty.spawn('bash', ['-lc', full], {
-    name: 'xterm-256color', cols, rows, cwd: workdir, env,
-  });
+  let term;
+  try {
+    if (session.cli === 'claude') trustWorkspaceDir(realWork, realRoot);
+    term = pty.spawn('bash', ['-lc', full], {
+      name: 'xterm-256color', cols, rows, cwd: workdir, env,
+    });
+  } catch (e) {
+    removeVibeSeenDir(vibeSeenDir); // no pane, so no exit handler would remove it
+    throw e;
+  }
   const vt = ghostty.createTerminal({ cols, rows, scrollbackLimit: SCROLLBACK_BYTES });
   const loadedHistory = loadTerminalHistory(HISTORY_DIR, session.id);
   // Older agent checkpoints may contain startup repaint frames or a turn that
@@ -2673,6 +2688,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     runId,
     vibeSeenDir,
     spawnGuardHook: spawnGuardLaunchStatus(session.cli), // true, or the reason the pane is not limited
+    spawnGuardDetail: session.cli === 'vibe' && !vibeSpawnGuardInstalled ? vibeSpawnGuardSkip : null,
     pty: term,
     vt,
     cols,

@@ -14,12 +14,14 @@ import { KEY_STATE, MAX_LIVE, UNKNOWN_PARENT, applyReconcile, applySweep, reconc
 
 export const PENDING_SLOT_MS = 60_000;
 export const SWEEP_PERIOD_MS = 60_000;
+export const SILENT_AFTER_MS = 60_000;
 export const TOTAL_DENY_TEXT = 'Host memory is over its limit; wait, then retry.';
 export const denyText = (alive) => `${alive} subagents are alive; wait for one to finish, then retry.`;
 
 const fresh = () => ({
   pending: new Map(), live: new Map(), total: 0, unguardedAllows: 0,
-  known: new Map(), lastSweepAt: null, fullLogged: false, reported: false, // reported: a hook call of this launch arrived
+  known: new Map(), lastSweepAt: null, fullLogged: false,
+  reported: false, lastCallAt: null, silentLogged: false, // a hook call of this launch arrived, and when the last one did
   // known: subagent id -> KEY_STATE, capped (spawn-guard-sync.js)
 });
 const isKey = (v) => typeof v === 'string' && v.length > 0;
@@ -169,11 +171,23 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     applySweep(st, keys, wrote, clock(), staleMs, transcripts);
   }
 
-  function read(session) {
+  // `promptedAt` (ms, or null when unknown) is when the pane's last turn began. A hook that calls at
+  // the start of every turn (Vibe) is silent when no call came, or when a turn began more than
+  // SILENT_AFTER_MS after the last call and the same time has passed since.
+  function isSilent(session, st, promptedAt) {
+    if (!st.reported) return true;
+    if (promptedAt == null || promptedAt - st.lastCallAt <= SILENT_AFTER_MS || clock() - promptedAt <= SILENT_AFTER_MS) return false;
+    if (!st.silentLogged) log(`[spawn-guard] ${session.id} had a turn and no hook call since ${new Date(st.lastCallAt).toISOString()}: its subagents are not counted`);
+    st.silentLogged = true;
+    return true;
+  }
+
+  function read(session, { promptedAt = null } = {}) {
     const st = states.get(session.id) || fresh();
     const alive = aliveOf(st);
     return {
       alive, total: st.total, limit: limitOf(session), unguardedAllows: st.unguardedAllows, reported: st.reported,
+      silent: isSilent(session, st, promptedAt),
       pending: [...st.pending.keys()],
       live: [...st.live].map(([key, s]) => ({ key, ...s })),
     };
@@ -188,7 +202,7 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
       log(`[spawn-guard] ${event} for ${session ? session.id : 'an unknown session'} ignored: run id does not match the pane's current launch`);
       return { decision: 'allow', alive: session ? read(session).alive : 0, limit: limitOf(session), counted: false };
     }
-    stateOf(session).reported = true;
+    Object.assign(stateOf(session), { reported: true, lastCallAt: clock(), silentLogged: false });
     let result = { counted: true };
     if (event === 'hello') result = { counted: false }; // only the sign of life above
     else if (event === 'acquire') result = acquire(session, body);

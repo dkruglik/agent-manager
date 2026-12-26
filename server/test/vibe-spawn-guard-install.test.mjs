@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'smol-toml';
-import { installVibeSpawnGuard, makeVibeSeenDir, removeVibeSeenDir, vibeGuardInstallRefusal } from '../src/vibe-spawn-guard-install.js';
+import { installVibeSpawnGuard, makeVibeSeenDir, removeVibeSeenDir, sweepVibeSeenDirs, vibeGuardInstallRefusal } from '../src/vibe-spawn-guard-install.js';
 
 const COMMAND = "'/app/scripts/am-vibe-spawn-guard-hook.sh'";
 function rig(t, content) {
@@ -107,25 +107,27 @@ test('a file that cannot be replaced is reported with unchanged bytes and no tem
   let installed;
   try { installed = r.install(); } finally { fs.chmodSync(dir, 0o700); }
   assert.equal(installed, false);
-  assert.match(r.logs.join('\n'), /writing .* failed/);
+  assert.match(r.logs.join('\n'), /writing failed \(EACCES/);
   assert.equal(fs.readFileSync(r.file, 'utf8'), OWN);
   assert.deepEqual(fs.readdirSync(dir), ['hooks.toml']);
 });
 
-test('the file keeps its mode, a new file is private, a linked file stays a link, and no temp file is left', (t) => {
+test('the file keeps its mode whatever the umask, and no temp file is left', (t) => {
   const kept = rig(t, OWN);
-  fs.writeFileSync(`${kept.file}.am-tmp-${process.pid}`, 'left by a crashed start', { mode: 0o666 });
-  fs.chmodSync(kept.file, 0o600);
-  assert.equal(kept.install(), true);
-  assert.equal(fs.statSync(kept.file).mode & 0o777, 0o600, 'not the mode of the leftover');
-  fs.writeFileSync(kept.file, OWN);
   fs.chmodSync(kept.file, 0o640);
-  assert.equal(kept.install(), true);
+  const umask = process.umask(0o077);
+  try { assert.equal(kept.install(), true); } finally { process.umask(umask); }
   assert.equal(fs.statSync(kept.file).mode & 0o777, 0o640);
   assert.deepEqual(fs.readdirSync(path.dirname(kept.file)), ['hooks.toml']);
+});
+
+test('a new file is private', (t) => {
   const fresh = rig(t);
   fresh.install();
   assert.equal(fs.statSync(fresh.file).mode & 0o777, 0o600);
+});
+
+test('a linked file stays a link, also when its target does not exist yet', (t) => {
   const linked = rig(t);
   const real = path.join(path.dirname(path.dirname(linked.file)), 'real.toml');
   fs.mkdirSync(path.dirname(linked.file), { recursive: true });
@@ -134,19 +136,59 @@ test('the file keeps its mode, a new file is private, a linked file stays a link
   assert.equal(linked.install(), true);
   assert.ok(fs.lstatSync(linked.file).isSymbolicLink());
   assert.equal(parse(fs.readFileSync(real, 'utf8')).hooks.length, 4);
+  const dangling = rig(t);
+  const later = path.join(path.dirname(path.dirname(dangling.file)), 'later.toml');
+  fs.mkdirSync(path.dirname(dangling.file), { recursive: true });
+  fs.symlinkSync(later, dangling.file);
+  assert.equal(dangling.install(), true);
+  assert.ok(fs.lstatSync(dangling.file).isSymbolicLink(), 'the link is not replaced by a file');
+  assert.equal(parse(fs.readFileSync(later, 'utf8')).hooks.length, 3);
 });
 
-test('a temp name that cannot be used is reported as the write error; another server\'s temp file is left alone', (t) => {
+test('a temp file another server is writing is left alone; one left long ago by a crashed start is removed', (t) => {
   const r = rig(t, OWN);
-  const other = `${r.file}.am-tmp-1`;
-  fs.writeFileSync(other, 'another server is writing');
+  const fresh = `${r.file}.am-tmp-1-aaaa`;
+  const old = `${r.file}.am-tmp-2-bbbb`;
+  fs.writeFileSync(fresh, 'another server is writing');
+  fs.writeFileSync(old, 'left by a crash');
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  fs.utimesSync(old, hourAgo, hourAgo);
   assert.equal(r.install(), true);
-  assert.equal(fs.readFileSync(other, 'utf8'), 'another server is writing');
-  const blocked = rig(t, OWN);
-  fs.mkdirSync(`${blocked.file}.am-tmp-${process.pid}`);
-  assert.equal(blocked.install(), false);
-  assert.match(blocked.logs.join('\n'), /writing .* failed/);
-  assert.equal(fs.readFileSync(blocked.file, 'utf8'), OWN);
+  assert.deepEqual(fs.readdirSync(path.dirname(r.file)).sort(), ['hooks.toml', 'hooks.toml.am-tmp-1-aaaa']);
+});
+
+test('a file the operator changed while the install ran is not overwritten', (t) => {
+  const r = rig(t, OWN);
+  const edited = `${OWN}\n# edited meanwhile\n`;
+  const installed = installVibeSpawnGuard({ file: r.file, command: COMMAND, log: (m) => r.logs.push(m), beforeReplace: () => fs.writeFileSync(r.file, edited) });
+  assert.equal(installed, false);
+  assert.match(r.logs.join('\n'), /changed while/);
+  assert.equal(fs.readFileSync(r.file, 'utf8'), edited);
+  assert.deepEqual(fs.readdirSync(path.dirname(r.file)), ['hooks.toml']);
+});
+
+test('a folder that cannot be made is reported', (t) => {
+  const r = rig(t);
+  fs.writeFileSync(path.dirname(r.file), 'a file where the Vibe home should be');
+  assert.equal(r.install(), false);
+  assert.match(r.logs.join('\n'), /not installed/);
+  assert.doesNotMatch(r.logs.join('\n'), /\n\s+at /, 'a file system error is reported without a stack');
+});
+
+test('a table of the operator whose name only starts like AM\'s does not block the install', (t) => {
+  const mine = '[[hooks]]\nname = "am-spawn-guard-mine"\ntype = "pre_tool"\ncommand = "true"\n';
+  const r = rig(t, mine);
+  assert.equal(r.install(), true);
+  assert.equal(parse(fs.readFileSync(r.file, 'utf8')).hooks.length, 4);
+});
+
+test('the reason of a skip is handed to the caller, without the log\'s frame', (t) => {
+  const r = rig(t, 'hooks = [');
+  const reasons = [];
+  assert.equal(installVibeSpawnGuard({ file: r.file, command: COMMAND, log: () => {}, onSkip: (why) => reasons.push(why) }), false);
+  assert.equal(reasons.length, 1);
+  assert.match(reasons[0], /hooks\.toml does not parse/);
+  assert.doesNotMatch(reasons[0], /subagents are not limited/);
 });
 
 test('a test or dev server does not install: the runner\'s switch, a server inside a pane, or a temporary data folder', () => {
@@ -176,6 +218,31 @@ test('the marker folder of a launch is private, and only such a folder is remove
 
 // Review R11-I1: a test server is kept out of the real Vibe home by its temporary data folder, so every
 // suite that starts the server must give it one (or set the switch itself); the runner's switch is the second lock.
+test('a marker folder that cannot be made or removed is logged, never thrown', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-seen-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const logs = [];
+  assert.equal(makeVibeSeenDir({ tmpdir: path.join(tmp, 'missing'), log: (m) => logs.push(m) }), null);
+  assert.match(logs[0], /no marker folder/);
+  const a = makeVibeSeenDir({ tmpdir: tmp });
+  const b = makeVibeSeenDir({ tmpdir: tmp });
+  assert.notEqual(a, b, 'each launch has its own folder');
+  assert.match(path.basename(a), new RegExp(`^am-vibe-seen-${process.pid}-`));
+  assert.doesNotThrow(() => removeVibeSeenDir(path.join(tmp, 'am-vibe-seen-0-gone')));
+  assert.doesNotThrow(() => removeVibeSeenDir(null));
+});
+
+test('at start the marker folders of servers that no longer run are removed; those of a running server stay', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-seen-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  for (const name of ['am-vibe-seen-111-aaaaaa', 'am-vibe-seen-222-bbbbbb', `am-vibe-seen-${process.pid}-cccccc`, 'am-vibe-seen-old-style', 'other']) fs.mkdirSync(path.join(tmp, name));
+  fs.writeFileSync(path.join(tmp, 'am-vibe-seen-111-aaaaaa', 'child-1'), '');
+  fs.writeFileSync(path.join(tmp, 'am-vibe-seen-333-file'), 'not a folder');
+  assert.equal(sweepVibeSeenDirs({ tmpdir: tmp, alive: (pid) => pid === 222 }), 1);
+  assert.deepEqual(fs.readdirSync(tmp).sort(), ['am-vibe-seen-222-bbbbbb', 'am-vibe-seen-333-file', `am-vibe-seen-${process.pid}-cccccc`, 'am-vibe-seen-old-style', 'other'].sort());
+  assert.equal(sweepVibeSeenDirs({ tmpdir: path.join(tmp, 'missing'), log: () => {} }), 0);
+});
+
 test('the suites in test/ that start the server with spawn() name a temporary data folder or the switch, and the runner sets the switch', async () => {
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const starters = fs.readdirSync(dir).filter((f) => f.endsWith('.test.mjs'))
