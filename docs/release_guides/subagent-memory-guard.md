@@ -16,7 +16,7 @@ Each agent session now has a limit on live subagents and a memory budget. Both a
 
 ## Before deploy
 
-1. Make sure `jq` and `curl` are on the `PATH` of the Agent Manager server process. Without them the spawn limit does not count Claude subagents, and Claude panes show "subagents not counted: jq or curl is missing". Check as the user that runs the server:
+1. Make sure `jq` and `curl` are on the `PATH` of the Agent Manager server process. Without them the spawn limit does not count Claude or Vibe subagents, and those panes show "subagents not counted: jq or curl is missing". Check as the user that runs the server:
 
 ```bash
 command -v jq curl
@@ -27,11 +27,11 @@ Expected: two paths, one per tool.
 2. Plan for the restart. A restart of Agent Manager ends every pane, as any restart does. Finish or park running work first.
 
 3. At start Agent Manager merges six hook entries into Claude's `settings.json` (`$CLAUDE_CONFIG_DIR/settings.json`). It appends to the existing hook lists and does not remove anything. The entries are listed in `docs/development.md`, section "Spawn-guard hook".
-4. At start Agent Manager also adds three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in the Vibe home (`$VIBE_HOME`, else `~/.vibe`). The existing content is kept and the tables follow it. Nothing is written when the file does not parse, defines `hooks` in another form than `[[hooks]]` tables, or already holds `am-spawn-guard` tables; the server log then says why, and Vibe panes show "subagents not counted: the spawn hook is not installed". Vibe reads its hooks when it starts: relaunch each Vibe pane after the deploy.
+4. At start Agent Manager also adds three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in the Vibe home (`$VIBE_HOME`, else `~/.vibe`). The existing content is kept and the tables follow it. Nothing is written when the file does not parse, defines `hooks` in another form than `[[hooks]]` tables, or holds `am-spawn-guard` tables that are incomplete or name another script path; the server log then says why, and Vibe panes show "subagents not counted: the spawn hook is not installed". Vibe reads its hooks when it starts: relaunch each Vibe pane after the deploy. On later starts the complete tables are found and left as they are, without a log line.
 
 ### Environment variables
 
-Nothing to set. One optional variable is new: `AM_VIBE_SPAWN_GUARD=0` keeps the server from adding its tables to Vibe's `hooks.toml` (the test runner sets it; leave it unset in production). `.env.example` is unchanged, and no secrets are added. The defaults are in `server/src/resource-guard-config.js` and are changed in Settings, not in the environment.
+Nothing to set. One optional variable is new: `AM_VIBE_SPAWN_GUARD=0` keeps the server from adding its tables to Vibe's `hooks.toml` (the test runner sets it; leave it unset in production). The server also does not add them when it runs inside an Agent Manager pane or when its data folder is in the system temp folder. `.env.example` is unchanged, and no secrets are added. The defaults are in `server/src/resource-guard-config.js` and are changed in Settings, not in the environment.
 
 ### Other requirements
 
@@ -130,7 +130,7 @@ Or deploy the previous build. The hook entries left in Claude's `settings.json` 
 
 ## Known limits
 
-- TODO(operator): the Vibe spawn hook has not run in a live Vibe pane. After deploy, relaunch a Vibe pane, give it one prompt and check that its header shows "0 of 3 subagents alive" and not "subagents not counted: the spawn hook has not reported yet". Then repeat check 3 (the six-subagent run) in that Vibe pane. Three questions are answered only by the plan's separate live probe (plan section 9, it-7), not by that run: whether a subagent's own tool calls carry its session id, what a cancelled subagent reports, and what a finished subagent reports when it gets another message.
+- TODO(operator): the Vibe spawn hook has not run in a live Vibe pane. After deploy, relaunch a Vibe pane, give it one prompt and check that its header shows "0 of 3 subagents alive" and not "subagents not counted: the spawn hook has not reported yet". Then repeat check 3 (the six-subagent run) in that Vibe pane. Three questions are answered only by the plan's separate live probe (plan section 9, it-7), not by that run: whether a subagent's own tool calls carry its session id, what a cancelled subagent reports, what a finished subagent reports when it gets another message, and where Vibe shows a hook's stderr line.
 - TODO(operator): Codex native subagent cap (plan it-8) is not built. The key belongs in Codex's managed config, which needs an image change that was not approved in this run. Approve the image change or drop the iteration.
 - TODO(operator): run the four manual checks above after deploy; none was run in the build run.
 - If the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures until "Guard enabled" is ticked in Settings or the file is corrected. Check after deploy that Settings shows no problem note (check 1).

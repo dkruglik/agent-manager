@@ -163,14 +163,20 @@ appends three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in
 the Vibe home (`$VIBE_HOME`, else `~/.vibe`) at start. The existing content is kept and
 the tables follow it. It writes nothing when the file does not parse, when
 `hooks` is defined in another form than `[[hooks]]` tables (such a file cannot
-take them; add the tables by hand), or when it already holds such tables. A
+take them; add the tables by hand), or when it holds such tables that are incomplete or name another script
+path. Complete tables are left as they are, without a log line. A
 server that runs inside an Agent Manager pane (`AM_ID` is set), with
 `AM_VIBE_SPAWN_GUARD=0`, or with its data folder in the system temp folder
 does not install: a test or dev server must not
 change the operator's Vibe hooks. The test runner sets that variable for
 every suite.
 
-**Gates.** The script exits 0 with empty stdout unless all of these hold:
+**Vibe gates.** The Vibe script exits 0 with empty stdout unless `AM_ID`,
+`AM_RUN_ID`, `AM_PANE_PID` and `AM_PORT` pass the same checks, `AM_CLI` is
+`vibe`, `jq` and `curl` exist, and the hook runs under `vibe-app-server` under
+a `vibe-rs` that is the pane's process or its direct child.
+
+**Gates of the Claude script.** The script exits 0 with empty stdout unless all of these hold:
 `AM_ID` and `AM_RUN_ID` are set and contain only letters, digits, `_` and `-`;
 `AM_PANE_PID` and `AM_PORT` are numbers; `AM_CLI` is `claude`; `jq` and `curl`
 exist; `CLAUDE_CODE_ENTRYPOINT` is `cli`; and `CLAUDE_PID` is the pane's
@@ -181,7 +187,7 @@ one stderr line, and still exits 0, when `jq` or `curl` is missing, when
 no `tool_use_id`. It also writes one line when a subagent start or stop has
 no `agent_id`, and when `jq` cannot build the request body.
 
-**Fail open.** The `PreToolUse`, `PostToolUse` and `PostToolUseFailure`
+**Fail open (Claude entries).** The `PreToolUse`, `PostToolUse` and `PostToolUseFailure`
 entries are registered with the matcher `Agent`; `SubagentStart`,
 `SubagentStop` and `Stop` have no matcher. The timeout is 6 s for
 `PreToolUse` and 3 s for the other events. No answer within

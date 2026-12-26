@@ -1,6 +1,6 @@
 ---
 name: Subagent and memory guard per session
-overview: "Agent Manager (AM) guards every pane, whatever its prompts say. It samples the memory of each pane's process tree; a soft limit marks the pane and notifies; a hard limit, on agent panes only, stops the heaviest child and then the pane; a total limit across panes denies new subagents and acts on a heavy agent pane. A hook in Claude Code and Vibe asks AM before each subagent spawn, and AM denies it above 3 live subagents per session while the hook can reach AM. Codex gets its native thread cap at the default value. Built so far: everything except the Vibe hook (it-7) and the Codex cap (it-8); see 'Build status' in the body. The API and the UI show subagents alive, total started, and memory now and at peak. Reason: an unattended run started 12 subagents with 4 writing at once, and prompt rules cannot stop that."
+overview: "Agent Manager (AM) guards every pane, whatever its prompts say. It samples the memory of each pane's process tree; a soft limit marks the pane and notifies; a hard limit, on agent panes only, stops the heaviest child and then the pane; a total limit across panes denies new subagents and acts on a heavy agent pane. A hook in Claude Code and Vibe asks AM before each subagent spawn, and AM denies it above 3 live subagents per session while the hook can reach AM. Codex gets its native thread cap at the default value. Built so far: everything except the Codex cap (it-8); the Vibe hook (it-7) is built and not yet run in a live Vibe pane; see 'Build status' in the body. The API and the UI show subagents alive, total started, and memory now and at peak. Reason: an unattended run started 12 subagents with 4 writing at once, and prompt rules cannot stop that."
 todos:
   - id: it-0-approvals
     content: "Approvals: decisions in section 2 accepted on 2026-12-22, 2026-12-23 and 2026-12-24; no new npm dependency"
@@ -33,7 +33,7 @@ todos:
     content: "API fields on GET /api/agents and GET /api/agents/:id; terminal pane header and Settings group. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-10-docs-verify
-    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane. README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); review blocker R4-C1 (a Settings save in the measure-only state stored the guard switched off) fixed 2026-12-24. Full npm run verify on 0ed06ea: 328 of 330 suites pass, the two failures also fail on main. Open: the four manual runs; manual run 1 is Claude-only until it-7 is built."
+    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane. README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); review blocker R4-C1 (a Settings save in the measure-only state stored the guard switched off) fixed 2026-12-24. Full npm run verify on 0ed06ea: 328 of 330 suites pass, the two failures also fail on main. Open: the four manual runs; manual run 1 was not yet run in a Vibe pane."
     status: in_progress
 isProject: false
 ---
@@ -705,7 +705,7 @@ never stopped for memory that a shell pane or many small panes hold.
 6. Seen, Vibe: the Vibe hook also runs on every `pre_tool`. For a call whose
    payload has a `parent_session_id` it posts `{ event: 'seen', key }` with
    the child's `session_id`, at most once per 5 minutes per child (a marker
-   file under `$TMPDIR` named by the run id and the child). AM renews
+   file per child in `$AM_VIBE_SEEN_DIR`, a private folder AM makes per launch). AM renews
    `lastSeenAt`. It records the live slot if it has none and the key is
    not in `stopped`; `total` rises only when the key is new to `everLive`.
    A child that gets another message fires `pre_agent` again, which is a
@@ -756,7 +756,7 @@ names its own CLI, and the hook belongs to the pane's own CLI.
   the first `vibe-rs` and never climbs past it. A child agent runs in the
   pane's own `vibe-app-server`, so its hooks pass. If a Vibe update changes
   the shape, every hook goes silent; manual run 1 and the it-7 live
-  recording catch that (`alive` stays 0).
+  recording catch that (the pane shows "not counted", reason `hook-silent`).
 
 A `claude -p` or `vibe -p` started through a shell tool, and a CLI run
 outside AM, therefore take no slot.
@@ -772,7 +772,7 @@ file that does not parse is left unchanged and logged. Both run at server
 start. A user-level Vibe hooks file needs no trust step (section 1). Every
 Claude hook entry has a timeout: 6 s for `PreToolUse`, which waits up to 3 s
 for AM, and 3 s for the other events. The Vibe `seen` marker files live in one
-folder per run under `$TMPDIR`; AM removes that folder when the pane exits.
+private folder per launch (`AM_VIBE_SEEN_DIR`); AM removes that folder when the pane exits.
 
 **F9. Operation log.** Every hook call is a write and is recorded in the
 operation log like other writes (section 1). That is about four short
@@ -844,8 +844,8 @@ instance `memoryTotalBytes`:
 ```
 
 - `alive`: a number for Claude panes, and for Vibe panes;
-  `null` for every other CLI, and with a `reason` when the Claude hook is
-  not active.
+  `null` for every other CLI, and with a `reason` when the pane's hook is
+  not active (`hook-not-installed`, `hook-tools-missing`, Vibe: `hook-silent`).
 - `total`: Claude (and Vibe) from the guard, Codex from the roster, `null` for
   every other CLI.
 - `memory` is `null` for a session with no local PTY host, and for a pane
@@ -1295,9 +1295,9 @@ statted at most once a minute per pane, and only for live slots past
 | REQ-5 | "no signal is sent" | `server/test/memory-enforcer.test.mjs` | it-4 |
 | REQ-6 | "the answer is `deny` with the reason" | `server/test/spawn-guard.test.mjs`, `spawn-guard-http.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-6, it-7 |
 | REQ-7 | "a new spawn is allowed", "B is dropped" | `server/test/spawn-guard.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-6, it-7 |
-| REQ-8 | "the session reports 0 alive" | `server/test/spawn-guard.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-7 |
+| REQ-8 | "the session reports 0 alive" | `server/test/spawn-guard.test.mjs`, `vibe-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-install.test.mjs` (the marker folder) | it-5, it-7 |
 | REQ-9 | "exits 0 with no decision output" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs`, `spawn-guard-http.test.mjs` | it-5, it-6, it-7 |
-| REQ-10 | "the AM tables appear once" | `server/test/repin.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-6, it-7 |
+| REQ-10 | "the AM tables appear once" | `server/test/repin.test.mjs`, `vibe-spawn-guard-install.test.mjs` | it-6, it-7 |
 | REQ-11 | "the answer is HTTP 400", "it is allowed" | `server/test/resource-guard-config.test.mjs`, `resource-guard-api.test.mjs`, `memory-enforcer.test.mjs`, `spawn-guard.test.mjs` | it-2, it-4, it-5 |
 | REQ-12 | "it is denied, and another session's 2nd spawn is allowed" | `server/test/resource-guard-api.test.mjs`, `spawn-guard.test.mjs` | it-2, it-5 |
 | REQ-13 | "`agents.max_concurrent_threads_per_session` is 3" | `server/test/repin.test.mjs` (the Codex-cap test comes with it-8, not built) | it-8 |
