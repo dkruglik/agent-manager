@@ -54,11 +54,14 @@ the signed-in Claude Code to read its model picker (see
 unless the variable is `1`, which only the Docker entrypoint sets, and only
 for the server, not its sessions.
 
-Every suite also runs with `AM_VIBE_SPAWN_GUARD=0`, so a test server never
-adds the spawn-guard tables to your Vibe `hooks.toml`. A server started inside
-an Agent Manager pane does not add them either. A suite run directly, outside
-Agent Manager, that starts a server with your real `HOME` would: set
-`AM_VIBE_SPAWN_GUARD=0` for such a run.
+Every suite also runs with `AM_VIBE_SPAWN_GUARD=0` (only the exact value `0`
+switches it off), so a test server never adds the spawn-guard tables to your
+Vibe `hooks.toml`. Two more rules cover a suite run directly: a server whose
+data folder is in the system temp folder does not add them, and neither does
+a server started inside an Agent Manager pane. A test checks that every suite
+that starts the server gives it such a data folder. A dev server started by
+hand outside a pane, with a real data folder, does add them, to `$VIBE_HOME`
+or `~/.vibe`.
 
 ## Run one suite
 

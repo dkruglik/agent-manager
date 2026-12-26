@@ -148,18 +148,25 @@ not seen).
 `scripts/am-vibe-spawn-guard-hook.sh` is the Vibe hook. On `pre_tool` for
 `agents.spawn` it asks for a slot and prints Vibe's deny JSON
 (`{"decision":"deny","reason":…}`). A child's `pre_agent` and `post_agent`
-report its start and end; a child's own `pre_tool` reports it as seen, at most
-once per 5 minutes (marker files in `$TMPDIR/am-vibe-seen-<run id>`, removed
-when the pane exits). Vibe gives a hook no pid of the CLI, so the script accepts
+report its start and end. A child's own `pre_tool` reports it as seen; after a
+report that reached AM the next one waits 5 minutes (marker files in
+`$AM_VIBE_SEEN_DIR`, a private folder AM makes per pane launch and removes
+when the pane exits). The root's `pre_agent` posts `hello`: until a call of
+the launch arrives, the pane shows "subagents not counted: the spawn hook has
+not reported yet". The timeouts are those of the Claude script (3 s for the
+acquire, 2 s otherwise; registered 6 s and 3 s), and it fails open the same way. Vibe gives a hook no pid of the CLI, so the script accepts
 one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
 `vibe-rs`, which must be the pane root or its direct child.
 
 **Install.** `installVibeSpawnGuardHook` (`server/src/vibe-spawn-guard-install.js`)
 appends three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in
-the Vibe home (`$VIBE_HOME`, else `~/.vibe`) at start. It changes no existing
-byte, and writes nothing when the file does not parse or already holds such
-tables. A server that runs inside an Agent Manager pane (`AM_ID` is set), or
-with `AM_VIBE_SPAWN_GUARD=0`, does not install: a test or dev server must not
+the Vibe home (`$VIBE_HOME`, else `~/.vibe`) at start. The existing content is kept and
+the tables follow it. It writes nothing when the file does not parse, when
+`hooks` is defined in another form than `[[hooks]]` tables (such a file cannot
+take them; add the tables by hand), or when it already holds such tables. A
+server that runs inside an Agent Manager pane (`AM_ID` is set), with
+`AM_VIBE_SPAWN_GUARD=0`, or with its data folder in the system temp folder
+does not install: a test or dev server must not
 change the operator's Vibe hooks. The test runner sets that variable for
 every suite.
 

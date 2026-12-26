@@ -1,6 +1,6 @@
 # Release guide: subagent and memory guard per session
 
-Branch: `feature/subagent-memory-guard` · MR: not opened yet · Plan: `docs/plans/subagent_memory_guard.plan.md` it-2 to it-6, it-9 and it-10 (it-7 and it-8 not built) · Date: 2026-12-23
+Branch: `feature/subagent-memory-guard` · MR: not opened yet · Plan: `docs/plans/subagent_memory_guard.plan.md` it-2 to it-7, it-9 and it-10 (it-7 not yet run in a live Vibe pane; it-8 not built) · Date: 2026-12-23
 
 Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopback, for example `http://localhost:7860`), `<AM_PORT>` is its port (exported as `AM_PORT`), `<AM_ID>` is the id of a Claude agent pane (exported as `AM_ID`), `<SHELL_ID>` is the id of a shell pane. Ids come from `GET /api/agents`.
 
@@ -8,7 +8,7 @@ Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopb
 
 Each agent session now has a limit on live subagents and a memory budget. Both are on by default after deploy. Details: README section "Limit subagents and memory per session".
 
-- Subagents: a Claude pane may have 3 subagents alive at once. The next spawn is denied with a text that tells the agent to wait and retry. This works through hooks that Agent Manager installs into Claude's `settings.json` at server start. Cursor, Codex, Vibe and the other CLIs have no spawn limit.
+- Subagents: a Claude pane or a Vibe pane may have 3 subagents alive at once. The next spawn is denied with a text that tells the agent to wait and retry. This works through hooks that Agent Manager installs at server start: into Claude's `settings.json`, and into `hooks.toml` in the Vibe home. The Vibe hook was tested against recorded Vibe 3.2.7 payloads only; it has not run in a live Vibe pane. Cursor, Codex and the other CLIs have no spawn limit.
 - Memory: each pane has a soft limit of 1.5 GiB (the pane is marked and you get one notification) and a hard limit of 2.5 GiB (the heaviest child process is stopped, then the pane if it is still over). Across all panes, shell panes included, the total is 4.5 GiB; at the total, new subagents are denied. Shell panes and CLIs without a process name (Antigravity, opencode, pi, Hermes, OpenClaw, fx) are measured and marked, never stopped. Codex shows only a started total.
 - A pane that cannot be stopped is announced and left alone until it is back under its limit; see the README.
 - Where to see it: `resources` in `GET /api/agents` and `GET /api/agents/<id>`, and the header of each pane.
@@ -27,10 +27,11 @@ Expected: two paths, one per tool.
 2. Plan for the restart. A restart of Agent Manager ends every pane, as any restart does. Finish or park running work first.
 
 3. At start Agent Manager merges six hook entries into Claude's `settings.json` (`$CLAUDE_CONFIG_DIR/settings.json`). It appends to the existing hook lists and does not remove anything. The entries are listed in `docs/development.md`, section "Spawn-guard hook".
+4. At start Agent Manager also adds three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in the Vibe home (`$VIBE_HOME`, else `~/.vibe`). The existing content is kept and the tables follow it. Nothing is written when the file does not parse, defines `hooks` in another form than `[[hooks]]` tables, or already holds `am-spawn-guard` tables; the server log then says why, and Vibe panes show "subagents not counted: the spawn hook is not installed". Vibe reads its hooks when it starts: relaunch each Vibe pane after the deploy.
 
 ### Environment variables
 
-None. No variable is new or changed, `.env.example` is unchanged, and no secrets are added. The defaults are in `server/src/resource-guard-config.js` and are changed in Settings, not in the environment.
+Nothing to set. One optional variable is new: `AM_VIBE_SPAWN_GUARD=0` keeps the server from adding its tables to Vibe's `hooks.toml` (the test runner sets it; leave it unset in production). `.env.example` is unchanged, and no secrets are added. The defaults are in `server/src/resource-guard-config.js` and are changed in Settings, not in the environment.
 
 ### Other requirements
 
@@ -125,11 +126,11 @@ Expected: the pane is marked (`over-soft` or `over-hard`) and nothing in it is s
 
 Switch the guard off: set `resourceGuard.enabled` to false in Settings > Resource guard. It takes effect at the next sample, with no restart. With it off, Agent Manager sends no signal, stops no pane and denies no spawn; it still measures and shows the fields.
 
-Or deploy the previous build. The hook entries left in Claude's `settings.json` are harmless without the server route: the hook allows the spawn when Agent Manager does not answer. They are listed in `docs/development.md`, section "Spawn-guard hook". There is nothing to undo in data.
+Or deploy the previous build. The hook entries left in Claude's `settings.json` are harmless without the server route: the hook allows the spawn when Agent Manager does not answer. They are listed in `docs/development.md`, section "Spawn-guard hook". The three `am-spawn-guard-*` tables left in Vibe's `hooks.toml` are harmless in the same way while the script file exists. If the previous build's folder no longer holds `scripts/am-vibe-spawn-guard-hook.sh`, every Vibe tool call runs a missing command: remove the three tables by hand then. There is nothing to undo in data.
 
 ## Known limits
 
-- TODO(operator): the Vibe spawn hook is built and tested against recorded Vibe 3.2.7 payloads, but it has not run in a live Vibe pane. After deploy, relaunch each Vibe pane (Vibe reads its hooks at start), then run manual check 1 in a Vibe pane. Three open questions are answered only by that run: whether a subagent's own tool calls carry its session id, what a cancelled subagent reports, and what a finished subagent reports when it gets another message.
+- TODO(operator): the Vibe spawn hook has not run in a live Vibe pane. After deploy, relaunch a Vibe pane, give it one prompt and check that its header shows "0 of 3 subagents alive" and not "subagents not counted: the spawn hook has not reported yet". Then repeat check 3 (the six-subagent run) in that Vibe pane. Three questions are answered only by the plan's separate live probe (plan section 9, it-7), not by that run: whether a subagent's own tool calls carry its session id, what a cancelled subagent reports, and what a finished subagent reports when it gets another message.
 - TODO(operator): Codex native subagent cap (plan it-8) is not built. The key belongs in Codex's managed config, which needs an image change that was not approved in this run. Approve the image change or drop the iteration.
 - TODO(operator): run the four manual checks above after deploy; none was run in the build run.
 - If the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures until "Guard enabled" is ticked in Settings or the file is corrected. Check after deploy that Settings shows no problem note (check 1).

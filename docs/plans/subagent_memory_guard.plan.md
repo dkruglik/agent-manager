@@ -93,14 +93,21 @@ says otherwise:
   finished child fires on another message. The probe could not run on
   2026-12-26: a running Vibe reads its hooks only at start, and a new Vibe
   pane stopped at Vibe's update dialog, which the API cannot answer.
-- Added to the plan's design: a server that runs inside an Agent Manager
-  pane (`AM_ID` set) or with `AM_VIBE_SPAWN_GUARD=0` does not install the
+- Added to the plan's design after review round 11: the root's `pre_agent`
+  posts `hello`, and a Vibe pane reads "subagents not counted" (reason
+  `hook-silent`) until a hook call of its launch arrives; the `seen` markers
+  live in a private folder AM makes per launch (`AM_VIBE_SEEN_DIR`), not in a
+  folder under `$TMPDIR` named by the run id; the installer writes only when
+  the resulting file parses.
+- Also added: a server that runs inside an Agent Manager
+  pane (`AM_ID` set), with `AM_VIBE_SPAWN_GUARD=0`, or with its data folder in
+  a temporary folder does not install the
   Vibe tables, so a test or dev server cannot change the operator's Vibe
   hooks. AM tables that name another script path are left alone and
   reported, and the pane then shows "subagents not counted".
 - `codex-requirements.toml` is unchanged; REQ-13 is not met, and
   `server/test/repin.test.mjs` holds no Codex-cap test.
-- Manual run 1 of section 10 is run in a Claude pane only until it-7 is built.
+- Manual run 1 of section 10 was not yet run in a Vibe pane.
 
 As built: where the code differs from, or adds to, the text below. Items 1 to
 6 and 10 are described in `README.md` ("Limit subagents and memory per
@@ -354,7 +361,7 @@ Known limits, stated up front:
 | Hard-limit action | Accepted 2026-12-22: stop the heaviest descendant that is not the CLI (with its own descendants); if the pane is still a target afterwards, stop the pane. A pane is a target for its own hard limit or for the total (next rows) |
 | Hook cannot reach AM | Accepted 2026-12-22: allow the spawn and log it |
 | Default memory budget | Accepted 2026-12-22: soft 1.5 GiB, hard 2.5 GiB per pane |
-| CLI scope | Accepted 2026-12-22: hooks for Claude and Vibe; Codex gets the native cap; Cursor has the memory budget only. Built so far: the Claude hook (see "Build status") |
+| CLI scope | Accepted 2026-12-22: hooks for Claude and Vibe; Codex gets the native cap; Cursor has the memory budget only. Built: the Claude hook and the Vibe hook; not built: the Codex cap (see "Build status") |
 | Panes the hard limit acts on | Accepted 2026-12-23: agent CLIs only. A shell pane is sampled, marked and notified; AM never stops anything in it |
 | Total limit | Accepted 2026-12-23, bounded 2026-12-24: the sum counts every pane. At or above the total (default 4.5 GiB, kept) AM denies new spawns and notifies (at most once in 10 minutes). It runs the hard-limit action only on an agent pane that is itself at or above its soft limit: the heaviest of those. An agent pane under its soft limit is never stopped for the total. Author's reading of the decision, for the owner to confirm at the review: (a) with a per-agent override the heaviest pane of all can be under its raised soft limit, and the heaviest pane over its own soft limit is then taken; (b) the pane taken for the total goes through both stages, so it can be stopped while under its own hard limit; (c) while the total stays over its limit, agent panes over their soft limit are taken one after another |
 | Default subagent limit | 3 live subagents per session, nested ones included (from the task) |

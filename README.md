@@ -327,17 +327,20 @@ The Codex started total can be up to 60 seconds old.
 
 ### Known limits
 
-- After each sample AM checks the pane's subagent slots against its processes.
-  If that check takes longer than one sample interval, the pane's limits are
-  not enforced while it runs: you get one "Memory guard is not enforcing
-  <pane>" notification, and the log repeats the state every minute. AM stops
-  waiting for the check after 5 minutes and enforces the limits again.
+- After a sample AM checks the pane's stale subagent slots (for Claude
+  against the subagents' transcript times). If that check takes longer than
+  one sample interval, the pane's limits are not enforced while it runs: you
+  get one "Memory guard is not enforcing <pane>" notification per pane
+  launch, and the log repeats the state every minute. AM stops waiting for
+  the check after 5 minutes and enforces the limits again; a check that
+  hangs every time repeats this cycle.
 - The hook is installed once, when Agent Manager starts. If it could not be
-  installed (see the server log), Claude panes show "subagents not counted:
+  installed (see the server log), Claude panes (and likewise Vibe panes,
+  for the Vibe hook) show "subagents not counted:
   the spawn hook is not installed" until the cause is fixed and Agent Manager
   is restarted. The install creates Claude's config directory and
   `settings.json` when they do not exist.
-- If `jq` or `curl` is missing on the server's `PATH`, Claude panes show
+- If `jq` or `curl` is missing on the server's `PATH`, Claude and Vibe panes show
   "subagents not counted: jq or curl is missing". Install the tool and relaunch
   the pane. The check runs at each pane launch, with a 60 second cache. It uses
   the server's `PATH`; a login profile that changes `PATH` inside the pane is
@@ -370,9 +373,19 @@ The Codex started total can be up to 60 seconds old.
   Manager starts: three tables whose names start with `am-spawn-guard`,
   appended after whatever the file holds. Vibe reads its hooks when it
   starts, so a Vibe pane that was already running is limited only after it is
-  relaunched. If the file does not parse, or holds such tables for another
-  script path, nothing is written and Vibe panes show "subagents not
-  counted: the spawn hook is not installed" (see the server log).
+  relaunched. Nothing is written when the file does not parse, when it
+  defines `hooks` in another form than `[[hooks]]` tables, or when it holds
+  such tables for another script path (for example from a second Agent
+  Manager that shares the Vibe home); Vibe panes then show "subagents not
+  counted: the spawn hook is not installed" (see the server log). To let the
+  server install again, remove the `am-spawn-guard` tables by hand and
+  restart it. `AM_VIBE_SPAWN_GUARD=0` keeps the server from installing.
+- A Vibe pane shows "subagents not counted: the spawn hook has not reported
+  yet" until its hook has called Agent Manager, which it does at the start
+  of each turn. If the text stays after a prompt, the hook is not running:
+  relaunch the pane, and see the process-shape limit below.
+- The Vibe hook was built from recorded Vibe 3.2.7 hook calls and has not
+  yet run in a live Vibe pane.
 - A Vibe subagent that makes no tool call and gets no message for
   `staleSlotSecs` loses its slot while it may still run.
 - The Vibe hook accepts one process shape (the hook under `vibe-app-server`
