@@ -117,19 +117,23 @@ export function createPaneMemorySampler({ ports, settings }) {
   };
 }
 
+const SWEEP_REPEAT_MS = 60_000; // a slow sweep is logged again this often
+const SWEEP_ABANDON_MS = 300_000; // and no longer waited for after this long
+
 /**
  * One shared timer for every pane. Each round takes one /proc snapshot, slices
  * it per pane for the sampler, then runs `afterSample(session, host, { startedAt })`
  * (the enforcer tick) and, without holding up the next pane's sample,
  * `sweep(session, host)`. A pane never has two sweeps at once, and its next
- * enforcer step waits for its sweep. Rounds never overlap, a fault in one pane
+ * enforcer step waits for its sweep, for at most 5 minutes. Rounds never overlap, a fault in one pane
  * is logged and the others go on, and the timer is re-armed whatever happens.
  * A pane launched during a round is sampled by a second round right after it.
  *
  * Ports: readSnapshot(), sliceTree(snapshot, pid), targets() -> [{ session, host }],
  * isCurrent(target) (optional: false once the host has exited or been replaced),
  * setTimer(fn, ms) -> handle (unref'd by the caller or here), clearTimer(h),
- * intervalMs() (read every round), log(line), clock().
+ * intervalMs() (read every round), log(line), clock(), notifyOperator({ title, body })
+ * (optional: told once when a pane's sweep outlasts an interval).
  */
 export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
   const { readSnapshot, targets, setTimer, clearTimer, intervalMs } = ports;
@@ -141,8 +145,10 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
   let dueAt = 0;
   let running = false;
   let launchedDuringRound = false;
-  const sweeping = new Map(); // session id -> promise of its running sweep
-  const slowSweeps = new Set(); // panes whose tick was skipped for a sweep that outlasts an interval (logged once)
+  const sweeping = new Map(); // session id -> { done, host, startedAt } of its running sweep
+  const slowSweeps = new Map(); // session id -> clock of the last line: panes whose tick is skipped for a sweep that outlasts an interval
+  const notify = ports.notifyOperator || (async () => {});
+  const secs = (run) => Math.round((clock() - run.startedAt) / 1000);
   let failedRounds = 0; // rounds in a row that could not read the process list
 
   const arm = (ms) => {
@@ -153,10 +159,23 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
 
   function startSweep({ session, host }) {
     if (!sweep || sweeping.has(session.id)) return;
-    const done = Promise.resolve().then(() => sweep(session, host))
+    const run = { host, startedAt: clock() };
+    run.done = Promise.resolve().then(() => sweep(session, host))
       .catch((e) => log(`[resource-guard] sweep of ${session.id} failed: ${reason(e)}`))
-      .finally(() => { if (sweeping.get(session.id) === done) sweeping.delete(session.id); });
-    sweeping.set(session.id, done);
+      .finally(() => {
+        if (sweeping.get(session.id) !== run) return; // abandoned: its end changes nothing
+        sweeping.delete(session.id);
+        if (slowSweeps.delete(session.id)) log(`[resource-guard] the sweep of ${session.id} has ended after ${secs(run)} s; its limits are enforced again`);
+      });
+    sweeping.set(session.id, run);
+  }
+
+  // Drops a sweep the loop no longer waits for. It may still be running; its end is ignored.
+  function abandon(id, line) {
+    sweeping.delete(id);
+    slowSweeps.delete(id);
+    log(`[resource-guard] ${line}`);
+    return true;
   }
 
   // One deadline for the whole round's sweep waits: one interval in total, however many
@@ -174,15 +193,30 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
     return d;
   }
 
-  // Waits for the pane's previous sweep until the round's deadline; false: it is still running,
-  // the pane's tick is skipped this round (logged once per pane until its sweep has ended).
-  async function sweepFinished(id, deadline) {
-    const running = sweeping.get(id);
-    if (!running) { slowSweeps.delete(id); return true; }
-    if (slowSweeps.has(id)) return false; // already marked slow and still running: no new wait, no new reaction
-    const done = await Promise.race([running.then(() => true), deadline.wait()]);
-    if (done) { slowSweeps.delete(id); return true; }
-    if (!slowSweeps.has(id)) { slowSweeps.add(id); log(`[resource-guard] the sweep of ${id} runs longer than one interval; its limits are not enforced until it ends`); }
+  // Waits for the pane's previous sweep until the round's deadline; false: it is still running and
+  // the pane's tick is skipped this round. A slow sweep is announced once (log and notice), logged
+  // again every minute, and abandoned after SWEEP_ABANDON_MS or when the pane was relaunched, so a
+  // sweep that never ends cannot switch a pane's limits off for good.
+  async function sweepFinished({ session, host }, deadline) {
+    const id = session.id;
+    const run = sweeping.get(id);
+    if (!run) return true;
+    if (run.host !== host) return abandon(id, `the sweep of ${id} belongs to an earlier launch and is abandoned`);
+    if (slowSweeps.has(id)) { // marked slow and still running: no new wait
+      if (clock() - run.startedAt >= SWEEP_ABANDON_MS) return abandon(id, `the sweep of ${id} is abandoned after ${secs(run)} s; its limits are enforced again`);
+      if (clock() - slowSweeps.get(id) >= SWEEP_REPEAT_MS) {
+        slowSweeps.set(id, clock());
+        log(`[resource-guard] the sweep of ${id} has run for ${secs(run)} s; its limits are still not enforced`);
+      }
+      return false;
+    }
+    const done = await Promise.race([run.done.then(() => true), deadline.wait()]);
+    if (done) return true;
+    slowSweeps.set(id, clock());
+    const text = `the sweep of ${id} runs longer than one interval; its limits are not enforced until it ends or ${SWEEP_ABANDON_MS / 60_000} minutes have passed`;
+    log(`[resource-guard] ${text}`);
+    notify({ title: `Memory guard is not enforcing ${session.name || id}`, body: `${text[0].toUpperCase()}${text.slice(1)}.` })
+      .catch((e) => log(`[resource-guard] the notice about the sweep of ${id} failed: ${reason(e)}`));
     return false;
   }
 
@@ -198,7 +232,7 @@ export function createSamplingLoop({ ports, sampler, afterSample, sweep }) {
       const readTree = snapshotError ? async () => { throw snapshotError; } : (pid) => ports.sliceTree(snapshot, pid);
       await sampler.sample(session, host, readTree);
       if (!isCurrent(target)) return;
-      if (!(await sweepFinished(session.id, deadline))) return;
+      if (!(await sweepFinished(target, deadline))) return;
       await afterSample(session, host, { startedAt });
       startSweep(target);
     } catch (e) { log(`[resource-guard] sample of ${session && session.id} failed: ${reason(e)}`); }

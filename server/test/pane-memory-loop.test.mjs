@@ -196,3 +196,59 @@ test('a pane already marked slow whose sweep still runs is skipped at once: no n
   await Promise.race([r.fire(), new Promise((_, rej) => setTimeout(() => rej(new Error('the round waited for the stuck sweep')), 500).unref())]);
   assert.equal(r.timers.slice(mark).filter((t) => !t.rearm).length, 0, 'no wait timer');
 });
+
+// Review R6-S1: a sweep that never ends must not switch a pane's limits off silently and for good.
+async function markSlow(r) {
+  r.loop.start();
+  await r.fire(); // the sweep starts
+  const before = r.timers.length;
+  const round = r.fire();
+  for (let i = 0; i < 5; i++) { await new Promise((res) => setImmediate(res)); r.timers.slice(before).filter((t) => t.live && !t.rearm).forEach((t) => { t.live = false; t.fn(); }); }
+  await round; // the round's deadline passed: the pane is marked slow
+}
+const START = 1_000_000;
+
+test('a sweep that outlasts an interval: one notice, a line per minute with the elapsed time, a line when it ends', async () => {
+  const notes = [];
+  let end;
+  const r = rig({ panes: ['a'], extra: { notifyOperator: async (n) => { notes.push(n); } } });
+  r.gates = { a: new Promise((res) => { end = res; }) };
+  await markSlow(r);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].title, /^Memory guard is not enforcing a$/);
+  assert.match(notes[0].body, /limits are not enforced until it ends or 5 minutes have passed/);
+  r.setNow(START + 61_000);
+  await r.fire();
+  await r.fire(); // the same minute: no second line
+  assert.equal(r.logs.filter((l) => /the sweep of a has run for 61 s; its limits are still not enforced/.test(l)).length, 1, r.logs.join('\n'));
+  const ticks = r.after.length;
+  end();
+  await new Promise((res) => setImmediate(res));
+  await r.fire();
+  assert.ok(r.logs.some((l) => /the sweep of a has ended after 61 s; its limits are enforced again/.test(l)), r.logs.join('\n'));
+  assert.equal(r.after.length, ticks + 1, 'the pane is enforced again');
+  assert.equal(notes.length, 1);
+});
+
+test('a sweep still running after 5 minutes is abandoned: the pane is enforced again and can sweep again', async () => {
+  const r = rig({ panes: ['a'] });
+  r.gates = { a: new Promise(() => {}) };
+  await markSlow(r);
+  const ticks = r.after.length;
+  r.setNow(START + 301_000);
+  await r.fire();
+  assert.ok(r.logs.some((l) => /the sweep of a is abandoned after 301 s; its limits are enforced again/.test(l)), r.logs.join('\n'));
+  assert.equal(r.after.length, ticks + 1);
+  assert.equal(r.sweeps.length, 2, 'a new sweep started');
+});
+
+test('a relaunched pane does not inherit the slow sweep of the launch before it', async () => {
+  const r = rig({ panes: ['a'] });
+  r.gates = { a: new Promise(() => {}) };
+  await markSlow(r);
+  const ticks = r.after.length;
+  r.hosts.set('a', { id: 'a', pty: { pid: 77 } });
+  await r.fire();
+  assert.equal(r.after.length, ticks + 1, 'the new launch is enforced');
+  assert.ok(r.logs.some((l) => /the sweep of a belongs to an earlier launch and is abandoned/.test(l)), r.logs.join('\n'));
+});

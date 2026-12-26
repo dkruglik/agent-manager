@@ -284,6 +284,7 @@ const memoryLoop = createSamplingLoop({
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: clearTimeout,
     intervalMs: () => instanceGuard().sampleIntervalSecs * 1000,
+    notifyOperator: (n) => notifyGuard(n),
   },
   sampler: paneMemory,
   afterSample: (session, host, { startedAt }) => memoryEnforcer.tick(session, host, { startedAt }),
