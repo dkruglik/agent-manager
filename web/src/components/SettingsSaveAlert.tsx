@@ -37,10 +37,12 @@ export default function SettingsSaveAlert({ onOpen, hidden }: { onOpen: () => vo
               : `${LABEL[kind]} you changed was not saved.`}
       </span>
       <button className="mini-btn" onClick={onOpen}>Open settings</button>
-      <button
-        className="mini-btn primary"
-        onClick={() => { void (conflicted ? overwriteSettings(kind) : saverFor(kind).retry()); }}
-      >{conflicted ? 'Keep mine' : 'Retry'}</button>
+      {(conflicted || !settingsSlot(kind).rejected) && (
+        <button
+          className="mini-btn primary"
+          onClick={() => { void (conflicted ? overwriteSettings(kind) : saverFor(kind).retry()); }}
+        >{conflicted ? 'Keep mine' : 'Retry'}</button>
+      )}
     </div>
   );
 }

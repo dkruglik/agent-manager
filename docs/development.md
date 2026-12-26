@@ -123,6 +123,103 @@ Dockerfile edit. A failed tarball download or checksum leaves the binary out
 (shown unavailable); an unreachable pointer URL fails the build, since `ADD`
 has no optional form.
 
+## Spawn-guard hook
+
+`scripts/am-spawn-guard-hook.sh` is the Claude hook of the
+[resource guard](../README.md#limit-subagents-and-memory-per-session). On
+`PreToolUse` for `Agent` it asks AM for a slot over
+`POST /api/agents/:id/spawn-guard` and prints Claude's deny JSON when the
+session is at its limit. `PostToolUse`, `PostToolUseFailure`, `SubagentStart`,
+`SubagentStop` and `Stop` only report, so AM can count live subagents.
+
+**Install.** `installClaudeRepinHook` in `server/src/runner.js` merges the six
+entries into `$CLAUDE_CONFIG_DIR/settings.json` at start. It appends to the
+existing hook lists, skips an entry whose command already names the script, and
+leaves the file alone if it cannot be read or `hooks` is not an object. It
+creates the directory and `settings.json` when they do not exist, and does
+nothing when `CLAUDE_CONFIG_DIR` is unset. If the install failed (see the server
+log), Claude panes show "subagents not counted: the spawn hook is not
+installed" until the cause is fixed and Agent Manager is restarted. If `jq` or
+`curl` is missing on the server's `PATH`, they show "subagents not counted: jq
+or curl is missing" instead; install the tool and relaunch the pane (checked at
+each launch, 60 second cache; a `PATH` changed by a login profile in the pane is
+not seen).
+
+`scripts/am-vibe-spawn-guard-hook.sh` is the Vibe hook. On `pre_tool` for
+`agents.spawn` it asks for a slot and prints Vibe's deny JSON
+(`{"decision":"deny","reason":…}`). A child's `pre_agent` and `post_agent`
+report its start and end. A child's own `pre_tool` reports it as seen; after a
+report that reached AM the next one waits 5 minutes (marker files in
+`$AM_VIBE_SEEN_DIR`, a private folder AM makes per pane launch and removes
+when the pane exits; the folder's name carries the server's pid, and a server
+start removes the folders of servers that no longer run). The root's
+`pre_agent` posts `hello`: until a call of the launch arrives, the pane shows
+"subagents not counted: the spawn hook has not reported yet". The same text
+returns when a turn began more than 60 s after the last call and 60 s have
+passed since (`SILENT_AFTER_MS` in `server/src/spawn-guard.js`; the turn time
+is the transcript's last prompt time). The timeouts are those of the Claude script (3 s for the
+acquire, 2 s otherwise; registered 6 s and 3 s), and it fails open the same way. Vibe gives a hook no pid of the CLI, so the script accepts
+one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
+`vibe-rs`, which must be the pane root or its direct child.
+
+**Install.** `installVibeSpawnGuardHook` (`server/src/runner.js`, the work is in
+`server/src/vibe-spawn-guard-install.js`)
+appends three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in
+the Vibe home (`$VIBE_HOME`, else `~/.vibe`) at start. The existing text is
+kept and the tables follow it. The new text is written to a temp file beside
+the target (`hooks.toml.am-tmp-<pid>-<random>`, the target's mode, synced) and
+renamed over it; a link is followed, also one whose target does not exist yet.
+It writes nothing when the file does not parse, when `hooks` is defined in
+another form than `[[hooks]]` tables (such a file cannot take them; add the
+tables by hand), when the file changed between the read and the rename, or
+when it holds one of AM's three table names but not all three with this
+script path. Only those three exact names count as AM's. Three complete
+tables are left as they are, without a log line. Each skip is logged, and
+its reason is the `detail` of the pane's `hook-not-installed`. Temp files
+older than 10 minutes are removed at the next install.
+
+The server does not install in three cases, so that a test or dev server
+cannot change the operator's Vibe hooks: `AM_VIBE_SPAWN_GUARD=0` (the test
+runner sets it for every suite), a server inside an Agent Manager pane
+(`AM_ID` is set), and a data folder in the system temp folder. The third
+does not apply when the Vibe home is in the temp folder too: such a home is a
+test's own.
+
+**Vibe gates.** The Vibe script exits 0 with empty stdout unless `AM_ID`,
+`AM_RUN_ID`, `AM_PANE_PID` and `AM_PORT` pass the same checks, `AM_CLI` is
+`vibe`, `jq` and `curl` exist, and the hook runs under `vibe-app-server` under
+a `vibe-rs` that is the pane's process or its direct child.
+
+**Gates of the Claude script.** The script exits 0 with empty stdout unless all of these hold:
+`AM_ID` and `AM_RUN_ID` are set and contain only letters, digits, `_` and `-`;
+`AM_PANE_PID` and `AM_PORT` are numbers; `AM_CLI` is `claude`; `jq` and `curl`
+exist; `CLAUDE_CODE_ENTRYPOINT` is `cli`; and `CLAUDE_PID` is the pane's
+process or its direct child. The last two keep a nested `claude` started by a
+tool from taking slots. `AM_HOST` defaults to `127.0.0.1`. The script writes
+one stderr line, and still exits 0, when `jq` or `curl` is missing, when
+`/proc/$CLAUDE_PID/stat` cannot be read, and when a `PreToolUse` for `Agent` has
+no `tool_use_id`. It also writes one line when a subagent start or stop has
+no `agent_id`, and when `jq` cannot build the request body.
+
+**Fail open (Claude entries).** The `PreToolUse`, `PostToolUse` and `PostToolUseFailure`
+entries are registered with the matcher `Agent`; `SubagentStart`,
+`SubagentStop` and `Stop` have no matcher. The timeout is 6 s for
+`PreToolUse` and 3 s for the other events. No answer within
+the script's own limit (3 s for an acquire, 2 s for other events) or a non-200 status on an acquire allows the spawn. The script writes
+one stderr line with the curl exit code and the HTTP status, and sends one
+`unguarded` event. AM counts it only if that event reaches AM; with AM down
+nothing is counted. A 200 answer with an unreadable body allows the spawn with
+one stderr line and one `unguarded` event.
+
+**Limits.** A `Stop` reports the running subagents (`aliveKeys`), at most 64.
+With more, AM answers HTTP 400 and the reconcile is dropped.
+
+**Test.**
+
+```bash
+cd server && node ../scripts/run-suites.mjs claude-spawn-guard-hook
+```
+
 ## Architecture
 
 ```

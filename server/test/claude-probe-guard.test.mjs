@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'am-probe-guard-'));
+process.on('exit', () => fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true }));
 process.env.AM_CLAUDE_MODEL_PROBE = '1'; // as the deployed server has it
 const { TERM_ENV } = await import('../src/runner.js');
 const { suiteEnv } = await import('../../scripts/run-suites.mjs');
@@ -23,4 +24,6 @@ test('the test runner forces the probe off, whatever the shell or the task has',
   assert.equal(suiteEnv({ AM_CLAUDE_MODEL_PROBE: '1' }, {}).AM_CLAUDE_MODEL_PROBE, '0');
   assert.equal(suiteEnv({ AM_TEST_DIST: '/d' }, { HOME: '/h' }).HOME, '/h');
   assert.equal(suiteEnv({ AM_TEST_DIST: '/d' }, {}).AM_TEST_DIST, '/d');
+  assert.equal(suiteEnv({}, { BIND_HOST: '0.0.0.0' }).BIND_HOST, '127.0.0.1', 'no suite server listens on a wildcard address');
+  assert.equal(suiteEnv({}, {}).BIND_HOST, '127.0.0.1');
 });

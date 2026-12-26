@@ -1,5 +1,6 @@
 import { ApiError, invalid } from './api-errors.js';
 import { validateSchedule } from './crons.js';
+import { UNKNOWN_PARENT } from './spawn-guard-sync.js';
 
 const object = (value, field) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid(field, 'must be an object');
@@ -114,6 +115,7 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
     if (!prompt && ((mediaType && mediaType !== 'application/json') || (!mediaType && hasBody))) {
       throw new ApiError(415, 'unsupported-media-type', 'Use application/json for this request.');
     }
+    if (route === '/api/agents/:id/resource-guard') return; // null clears; the route checks the body
     const b = prompt && typeof req.body === 'string' ? {} : object(req.body === undefined ? {} : req.body, 'body');
     if (prompt) {
       optional(b, 'from'); optional(b, route === '/api/agents' || route === '/api/agents/adopt' ? 'prompt' : 'text', text, { empty: true });
@@ -132,6 +134,23 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
       if (b.jobs) optional(b.jobs, 'askAboveUsd', number, 0, Number.MAX_SAFE_INTEGER, false);
       if (b.archive) optional(b.archive, 'after', oneOf, ['week', 'month', 'never']);
       if (b.revive) { optional(b.revive, 'enabled', boolean); optional(b.revive, 'days', oneOf, [1, 3, 7]); }
+    } else if (route === '/api/agents/:id/spawn-guard') {
+      // Claude: `key` is the tool_use_id for acquire, unguarded and settled, the agent_id for start and stop;
+      // reconcile sends the agent_ids still running. Vibe: the tool_call_id for acquire and unguarded, the
+      // child's session_id for start, stop and seen, the root session_id for hello; no settled, no reconcile. `parentKey` is an agent_id or null (main agent).
+      oneOf(b.event, 'event', ['acquire', 'start', 'stop', 'settled', 'seen', 'reconcile', 'unguarded', 'hello']);
+      text(b.runId, 'runId', { max: 200 });
+      if (b.event === 'reconcile') {
+        strings(b.aliveKeys, 'aliveKeys');
+        if (b.aliveKeys.length > 64) throw invalid('aliveKeys', 'at most 64 ids');
+        b.aliveKeys.forEach((k) => text(k, 'aliveKeys', { max: 200 }));
+      } else text(b.key, 'key', { max: 200 });
+      // The hook sends `parentKey` with an acquire; the guard does not read it (the parent comes from
+      // the subagent's sidecar). It is validated so the hook's body stays accepted, and the reserved id stays out.
+      if (b.parentKey !== undefined && b.parentKey !== null) {
+        text(b.parentKey, 'parentKey', { max: 200 });
+        if (b.parentKey === UNKNOWN_PARENT) throw invalid('parentKey', 'is reserved');
+      }
     } else if (route === '/api/secrets') {
       optional(b, 'notes', object);
       for (const value of Object.values(b.notes || {})) text(value, 'notes entry', { empty: true });

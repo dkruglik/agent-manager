@@ -379,10 +379,80 @@ s = JSON.parse(fs.readFileSync(settings, 'utf8'));
 check('no duplicate entry', s.hooks.SessionStart.length, 1);
 check('no duplicate attention entry', s.hooks.Notification.length, 1);
 
+console.log('\nspawn-guard hook entries (it-6)');
+{
+  const SG = '/app/scripts/am-spawn-guard-hook.sh';
+  const own = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: '/mine/pre.sh' }] }], Stop: [{ hooks: [{ type: 'command', command: '/mine/stop.sh' }] }] } };
+  fs.writeFileSync(settings, JSON.stringify(own));
+  const args = ['/app/scripts/am-repin-hook.sh', '/app/scripts/am-input-required-hook.sh', '/app/scripts/am-claude-approval-hook.sh', SG];
+  check('installing twice: first returns true', runner.installClaudeRepinHook(...args), true);
+  check('installing twice: second returns true', runner.installClaudeRepinHook(...args), true);
+  const h = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
+  const count = (event, script) => (h[event] || []).filter((m) => (m.hooks || []).some((x) => x.command.includes(script))).length;
+  for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart', 'SubagentStop', 'Stop']) {
+    check(`one spawn-guard entry on ${event}`, count(event, 'am-spawn-guard-hook.sh'), 1);
+  }
+  check('own PreToolUse entry kept', h.PreToolUse.some((m) => m.hooks.some((x) => x.command === '/mine/pre.sh')), true);
+  check('own Stop entry kept', h.Stop.some((m) => m.hooks.some((x) => x.command === '/mine/stop.sh')), true);
+  check('PreToolUse spawn-guard matcher is Agent', h.PreToolUse.find((m) => m.hooks.some((x) => x.command.includes('am-spawn-guard-hook.sh')))?.matcher, 'Agent');
+  check('Stop entry for the older input hook is still single', count('Stop', 'am-input-required-hook.sh'), 1);
+
+  // The older AM hooks are already installed (a server from before this change).
+  fs.rmSync(settings);
+  runner.installClaudeRepinHook(...args);
+  const older = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  for (const event of Object.keys(older.hooks)) {
+    older.hooks[event] = older.hooks[event].filter((m) => !m.hooks.some((x) => x.command.includes('am-spawn-guard-hook.sh')));
+    if (!older.hooks[event].length) delete older.hooks[event];
+  }
+  fs.writeFileSync(settings, JSON.stringify(older));
+  const before = older.hooks;
+  check('older install has no spawn-guard entry', JSON.stringify(before).includes('am-spawn-guard-hook.sh'), false);
+  check('older hooks present: install still succeeds', runner.installClaudeRepinHook(...args), true);
+  const after = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
+  check('new entries added next to the older ones', (after.SubagentStop || []).length, 1);
+  check('older entries kept', after.SessionStart.length, before.SessionStart.length);
+  check('older PreToolUse approval entry kept', after.PreToolUse.some((m) => m.matcher === 'AskUserQuestion'), true);
+  check('the PreToolUse array holds both', after.PreToolUse.length, 2);
+}
+
+console.log('\na config directory that does not exist yet gets a settings file with the hook entries');
+{
+  const fresh = path.join(TMP, 'fresh', 'nested', 'claude');
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = fresh;
+  try {
+    check('install on a missing directory returns true', runner.installClaudeRepinHook('/x/am-repin-hook.sh', '/x/am-input-required-hook.sh', '/x/am-claude-approval-hook.sh', '/x/am-spawn-guard-hook.sh'), true);
+    const h = JSON.parse(fs.readFileSync(path.join(fresh, 'settings.json'), 'utf8')).hooks;
+    check('the settings file holds the repin entry', h.SessionStart.length, 1);
+    check('the settings file holds the spawn-guard entries', h.SubagentStop.length, 1);
+    check('a config directory the install creates is private (0700)', (fs.statSync(fresh).mode & 0o777).toString(8), '700');
+  } finally { process.env.CLAUDE_CONFIG_DIR = saved; }
+}
+
 console.log('\ninstaller refuses to clobber a corrupt settings file');
 fs.writeFileSync(settings, '{ not json');
 check('corrupt file left alone', runner.installClaudeRepinHook('/x.sh'), false);
 check('corrupt content untouched', fs.readFileSync(settings, 'utf8'), '{ not json');
+check('a settings.json that does not parse is left unchanged by the full install', runner.installClaudeRepinHook('/x.sh', '/x.sh', '/x.sh', '/x.sh'), false);
+check('a settings.json that does not parse is left unchanged: content', fs.readFileSync(settings, 'utf8'), '{ not json');
+
+console.log('\nevery "hooks not installed" result is logged with its reason and names the spawn-guard hook');
+{
+  const lines = [];
+  const warn = console.warn;
+  console.warn = (...a) => { lines.push(a.join(' ')); };
+  try {
+    check('corrupt file: install returns false', runner.installClaudeRepinHook('/x.sh', '/x.sh', '/x.sh', '/x.sh'), false);
+    check('corrupt file: logged with the file and the spawn-guard hook', lines.some((l) => l.includes('settings.json') && l.includes('spawn-guard')), true);
+    const saved = process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    lines.length = 0;
+    check('CLAUDE_CONFIG_DIR unset: install returns false', runner.installClaudeRepinHook(), false);
+    check('CLAUDE_CONFIG_DIR unset: logged', lines.some((l) => l.includes('CLAUDE_CONFIG_DIR') && l.includes('spawn-guard')), true);
+    process.env.CLAUDE_CONFIG_DIR = saved;
+  } finally { console.warn = warn; }
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 fs.rmSync(TMP, { recursive: true, force: true });

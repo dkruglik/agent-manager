@@ -11,7 +11,7 @@ import fsp from 'node:fs/promises';
 import { remoteState, setPaused } from './remote.js';
 import { fxSessionForPid } from './fx-process.js';
 import { cursorChatForPid, cursorRepin } from './cursor-conversation.js';
-import { vibeSessionForPid, vibeRepin, vibeSessionDir } from './vibe-conversation.js';
+import { vibeSessionForPid, vibeRepin, vibeSessionDir, vibeHome } from './vibe-conversation.js';
 import { procIdentity } from './proc-util.js';
 import { cliById, cliVersion, isRemote, launchFlags, INTERNAL_HOST, PORT, STATE_DIR, WORKSPACES_DIR } from './config.js';
 import { update, list } from './sessions.js';
@@ -28,6 +28,14 @@ import {
 import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
 import { withCpuHints } from './resources.js';
+import { createPaneMemorySampler, createSamplingLoop, TOTAL_STATE } from './pane-memory.js';
+import { installVibeSpawnGuard, makeVibeSeenDir, removeVibeSeenDir, sweepVibeSeenDirs, vibeGuardInstallRefusal } from './vibe-spawn-guard-install.js';
+import { readProcessTree, readProcessSnapshot, sliceTree, readStartTime } from './proc-tree.js';
+import { createMemoryEnforcer } from './memory-enforcer.js';
+import { createSpawnGuard } from './spawn-guard.js';
+import { createSubagentPorts } from './subagent-ports.js';
+import { sendToAll } from './push.js';
+import { RESOURCE_GUARD_DEFAULTS, effectiveResourceGuard } from './resource-guard-config.js';
 
 // libghostty-vt ships prebuilts for linux x64/arm64 and macOS arm64. Loading it
 // is guarded so a platform without a prebuilt still boots and says so, rather
@@ -202,6 +210,93 @@ const MAX_ROWS = 500;
 const hosts = new Map(); // session id -> host
 const stopping = new Set();
 
+// Per-pane memory sampler (resource guard). index.js supplies the instance
+// settings; until then the defaults apply. One sampler and one shared timer
+// for the process: every sampleIntervalSecs one /proc snapshot is sliced per pane.
+let instanceGuard = () => RESOURCE_GUARD_DEFAULTS;
+export function setResourceGuardSource(fn) { instanceGuard = fn; }
+const guardIgnoredLogged = new Set();
+const notifyGuard = async ({ title, body }) => {
+  const result = await sendToAll({ title, body, url: '/' });
+  if (!result || result.sent === 0) console.warn(`[resource-guard] "${title}" reached no device (${result ? `${result.failed} failed, ${result.devices} subscribed` : 'no result'})`);
+  return result;
+};
+const guardSettings = (session) => (session
+  ? effectiveResourceGuard(instanceGuard(), session.resourceGuard, {
+    onIgnored: (what) => {
+      if (guardIgnoredLogged.has(session.id)) return;
+      guardIgnoredLogged.add(session.id);
+      const dropped = what === 'all' ? 'the whole override is ignored' : 'its memory keys are ignored';
+      console.warn(`[resource-guard] override of ${session.id} no longer fits the instance limits; ${dropped}`);
+    },
+  })
+  : instanceGuard());
+const paneMemory = createPaneMemorySampler({
+  ports: { readProcessTree, notifyOperator: notifyGuard, clock: Date.now },
+  settings: guardSettings,
+});
+// Hard and total limit: signals only descendants of a pane's PTY; stops a pane through stop().
+const memoryEnforcer = createMemoryEnforcer({
+  ports: {
+    signalProcess: (pid, signal) => process.kill(pid, signal),
+    stopPane: (id) => stop(id),
+    notifyOperator: notifyGuard,
+    readStartTime,
+    clock: Date.now,
+    setTimer: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+    clearTimer: clearTimeout,
+    stopEscalateMs: () => stopEscalateMs(),
+  },
+  settings: guardSettings,
+  sampler: paneMemory,
+});
+// Subagent slots per session (spawn-guard.js). The sidecar and transcript ports
+// are read-only file reads (subagent-ports.js).
+const subagentPorts = createSubagentPorts();
+export const spawnGuard = createSpawnGuard({
+  settings: guardSettings,
+  clock: Date.now,
+  isOverTotal: () => paneMemory.total().state === TOTAL_STATE.OVER,
+  readSidecar: subagentPorts.readSidecar,
+  readLastWrote: subagentPorts.readLastWrote,
+  subagentDir: subagentPorts.subagentDir,
+});
+export const paneMemoryRead = (id) => paneMemory.read(id);
+export const paneMemoryTotal = () => paneMemory.total();
+
+let skippedProcEntries = 0;
+function logSkippedProcEntries(count) {
+  const was = skippedProcEntries;
+  skippedProcEntries = count;
+  if (was === 0 && count > 0) console.warn(`[resource-guard] ${count} /proc entries are not readable and are skipped; memory of such processes inside a pane is not counted`);
+  else if (was > 0 && count === 0) console.warn('[resource-guard] every /proc entry is readable again');
+}
+
+const memoryLoop = createSamplingLoop({
+  ports: {
+    readSnapshot: () => readProcessSnapshot('/proc', { onSkipped: logSkippedProcEntries }),
+    isCurrent: ({ host }) => hosts.get(host.id) === host,
+    sliceTree: (snapshot, pid) => sliceTree(snapshot, pid),
+    targets: () => {
+      const sessions = list();
+      return [...hosts.values()].filter((h) => h.guardSession)
+        .map((h) => ({ host: h, session: sessions.find((x) => x.id === h.id) || h.guardSession }));
+    },
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: clearTimeout,
+    intervalMs: () => instanceGuard().sampleIntervalSecs * 1000,
+    notifyOperator: (n) => notifyGuard(n),
+  },
+  sampler: paneMemory,
+  afterSample: (session, host, { startedAt }) => memoryEnforcer.tick(session, host, { startedAt }),
+  sweep: (session, _host, abandoned) => spawnGuard.sweep(session, abandoned),
+});
+
+function startPaneMemorySampling(session, host) {
+  host.guardSession = session;
+  memoryLoop.start();
+}
+
 function djb2(s) {
   let h = 5381;
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
@@ -219,6 +314,21 @@ export function isRunning(id) {
 const launched = new Set();
 export function launchedThisBoot(id) {
   return launched.has(id);
+}
+
+/**
+ * How this pane's spawn guard stands: true (entries in place, jq and curl found at launch),
+ * 'hook-not-installed', 'hook-tools-missing', or null when nothing is running.
+ */
+export function spawnGuardStatus(id) {
+  const host = hosts.get(id);
+  return host && !stopping.has(id) ? host.spawnGuardHook : null;
+}
+export const spawnGuardInstalled = spawnGuardStatus;
+/** Why this pane's hook was not installed, as the server log says it, or null. */
+export function spawnGuardDetail(id) {
+  const host = hosts.get(id);
+  return host && !stopping.has(id) ? host.spawnGuardDetail ?? null : null;
 }
 
 /** This pane's launch identity (AM_RUN_ID), or null when nothing is running. */
@@ -1488,12 +1598,25 @@ export async function codexRolloutForId(id) {
 const REPIN_HOOK = 'am-repin-hook.sh';
 const INPUT_HOOK = 'am-input-required-hook.sh';
 const APPROVAL_HOOK = 'am-claude-approval-hook.sh';
+const SPAWN_GUARD_HOOK = 'am-spawn-guard-hook.sh';
+const VIBE_SPAWN_GUARD_HOOK = 'am-vibe-spawn-guard-hook.sh';
+// Subagent guard events as [event, matcher, timeout in seconds]. PreToolUse, PostToolUse and
+// PostToolUseFailure are limited to the Agent tool by matcher; the script decides the rest per event.
+// The PreToolUse timeout covers the script's worst case: 3 s for the acquire post, 1 s for the
+// `unguarded` post, and under 1 s for the jq and curl process starts: under 5 s in all, so the
+// registered 6 s is never the limit. The others spend at most 2 s on one post.
+const SPAWN_GUARD_EVENTS = [
+  ['PreToolUse', 'Agent', 6], ['PostToolUse', 'Agent', 3], ['PostToolUseFailure', 'Agent', 3],
+  ['SubagentStart', null, 3], ['SubagentStop', null, 3], ['Stop', null, 3],
+];
 const CLEAR_EVENTS = ['PostToolBatch', 'Stop', 'SessionEnd', 'ElicitationResult', 'UserPromptSubmit'];
 
 // Register Agent Manager's Claude hooks in $CLAUDE_CONFIG_DIR/settings.json,
 // and only when that variable is set. It adds: the SessionStart repin hook;
 // the input-required hook (Notification, plus the PostToolBatch, Stop,
 // SessionEnd, ElicitationResult and UserPromptSubmit events that clear it);
+// the subagent guard hook (PreToolUse Agent, PostToolUse(Failure), SubagentStart,
+// SubagentStop, Stop), each added once next to whatever is already there;
 // and the blocking chat-approval hook on PermissionRequest and on PreToolUse
 // for AskUserQuestion (timeout 150 s; it does nothing without an opted-in
 // binding, so the terminal dialog stays). Merge,
@@ -1503,23 +1626,71 @@ const CLEAR_EVENTS = ['PostToolBatch', 'Stop', 'SessionEnd', 'ElicitationResult'
 // would be a terrible trade), and every failure is non-fatal: without these
 // hooks a repin is found by the transcript scan alone, no input-required
 // marker is set, and approvals stay in the terminal.
-export function installClaudeRepinHook(
+export function installClaudeRepinHook(...args) {
+  warnIfToolsMissing();
+  spawnGuardHookInstalled = installClaudeHooks(...args);
+  return spawnGuardHookInstalled;
+}
+
+// The spawn-guard script needs jq and curl; without them it allows every spawn. A pane
+// launched while one is missing is reported as 'hook-tools-missing'. The PATH lookup is cached for 60 s, and a changed result is logged once.
+const TOOLS_CACHE_MS = 60_000;
+const onPath = (tool) => String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  .some((d) => { try { fs.accessSync(path.join(d, tool), fs.constants.X_OK); return true; } catch { return false; } });
+const toolsCache = { at: -Infinity, ok: true, logged: '' };
+export function warnIfToolsMissing({ lookup = onPath, now = Date.now, warn = console.warn } = {}) {
+  if (now() - toolsCache.at < TOOLS_CACHE_MS) return toolsCache.ok;
+  const missing = ['jq', 'curl'].filter((tool) => !lookup(tool));
+  Object.assign(toolsCache, { at: now(), ok: missing.length === 0 });
+  if (missing.join() !== toolsCache.logged) {
+    for (const tool of missing) warn(`[claude] ${tool} not found on PATH: the spawn-guard hook cannot limit subagents without it`);
+    toolsCache.logged = missing.join();
+  }
+  return toolsCache.ok;
+}
+
+// True when the last install found or wrote the hook entries (the spawn-guard ones included).
+let spawnGuardHookInstalled = false;
+let vibeSpawnGuardInstalled = false;
+let vibeSpawnGuardSkip = null; // why the last install wrote nothing, for the pane's "not counted" text
+/** Adds the subagent guard tables to Vibe's user-level hooks.toml (see vibe-spawn-guard-install.js). */
+export function installVibeSpawnGuardHook(file = null, command = shq(appScript(VIBE_SPAWN_GUARD_HOOK))) {
+  vibeSpawnGuardInstalled = false;
+  vibeSpawnGuardSkip = null;
+  const skip = (why) => { vibeSpawnGuardSkip = why; console.warn(`[vibe] spawn-guard hook not installed: ${why}; subagents are not limited in Vibe panes`); };
+  try { // never fatal for the server start
+    sweepVibeSeenDirs();
+    const refusal = vibeGuardInstallRefusal(process.env, file ? path.dirname(file) : vibeHome());
+    if (refusal) skip(refusal);
+    else vibeSpawnGuardInstalled = installVibeSpawnGuard({ file: file ?? path.join(vibeHome(), 'hooks.toml'), command, onSkip: (why) => { vibeSpawnGuardSkip = why; } });
+  } catch (e) { skip(e.message); }
+  return vibeSpawnGuardInstalled;
+}
+// The PATH checked is the server's; the pane's login shell may change it.
+function spawnGuardLaunchStatus(cli) {
+  if (!(cli === 'vibe' ? vibeSpawnGuardInstalled : spawnGuardHookInstalled)) return 'hook-not-installed';
+  return warnIfToolsMissing() ? true : 'hook-tools-missing';
+}
+const hooksSkipped = (why) => console.warn(`[claude] hooks not installed (repin, input-required, approval and spawn-guard): ${why}; subagents are not limited in Claude panes`);
+
+function installClaudeHooks(
   hookCmd = shq(appScript(REPIN_HOOK)),
   inputRequiredCmd = shq(appScript(INPUT_HOOK)),
   approvalCmd = shq(appScript(APPROVAL_HOOK)),
+  spawnGuardCmd = shq(appScript(SPAWN_GUARD_HOOK)),
 ) {
   const dir = process.env.CLAUDE_CONFIG_DIR;
-  if (!dir) return false;
+  if (!dir) { hooksSkipped('CLAUDE_CONFIG_DIR is not set'); return false; }
   const file = path.join(dir, 'settings.json');
   let cfg = {};
   try {
     cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
-    if (e.code !== 'ENOENT') { console.warn(`[claude] not installing repin hook: ${file} unreadable (${e.message})`); return false; }
+    if (e.code !== 'ENOENT') { hooksSkipped(`${file} unreadable (${e.message})`); return false; }
   }
-  if (typeof cfg !== 'object' || cfg === null || Array.isArray(cfg)) { console.warn(`[claude] not installing repin hook: ${file} is not an object`); return false; }
+  if (typeof cfg !== 'object' || cfg === null || Array.isArray(cfg)) { hooksSkipped(`${file} is not an object`); return false; }
   if (cfg.hooks !== undefined && (typeof cfg.hooks !== 'object' || cfg.hooks === null || Array.isArray(cfg.hooks))) {
-    console.warn(`[claude] not installing lifecycle hooks: ${file} hooks is not an object`);
+    hooksSkipped(`${file} hooks is not an object`);
     return false;
   }
   const hasHook = (event, script) => Array.isArray(cfg.hooks?.[event]) && cfg.hooks[event].some((m) => (m?.hooks || [])
@@ -1532,7 +1703,8 @@ export function installClaudeRepinHook(
   const missingClear = CLEAR_EVENTS.filter((event) => !hasHook(event, INPUT_HOOK));
   const permissionPresent = hasHook('PermissionRequest', APPROVAL_HOOK);
   const questionPresent = hasHook('PreToolUse', APPROVAL_HOOK);
-  if (present && inputPresent && !missingClear.length && permissionPresent && questionPresent) return true;
+  const missingGuard = SPAWN_GUARD_EVENTS.filter(([event]) => !hasHook(event, SPAWN_GUARD_HOOK));
+  if (present && inputPresent && !missingClear.length && permissionPresent && questionPresent && !missingGuard.length) return true;
   // No matcher: fire for every source. `startup` replaces the "--session-id
   // not honoured" heuristic with a fact, `resume` is a proven no-op (same id),
   // and `clear` is the case this exists for. Filtering happens server-side.
@@ -1555,13 +1727,18 @@ export function installClaudeRepinHook(
   if (!questionPresent) {
     appendHook('PreToolUse', { matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: approvalCmd, timeout: 150 }] });
   }
+  // Subagent guard: reports and asks AM; fails open (am-spawn-guard-hook.sh).
+  for (const [event, matcher, timeout] of missingGuard) {
+    appendHook(event, { ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: spawnGuardCmd, timeout }] });
+  }
   try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); // a fresh host has no config directory yet; only a new one gets 0700
     const tmp = `${file}.am-tmp`;
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n');
     fs.renameSync(tmp, file);
     console.warn(`[claude] lifecycle hooks installed in ${file}`);
     return true;
-  } catch (e) { console.warn(`[claude] repin hook install failed: ${e.message}`); return false; }
+  } catch (e) { hooksSkipped(`writing ${file} failed (${e.message})`); return false; }
 }
 
 // OpenCode automatically loads global plugins from this directory. The plugin
@@ -2451,6 +2628,8 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   const captureResize = cliById(session.cli)?.resizeMode === 'repaint';
   const runId = crypto.randomUUID();
 
+  // The Vibe hook's marker folder, private to this launch (removed in the exit handler).
+  const vibeSeenDir = session.cli === 'vibe' ? makeVibeSeenDir() : null;
   const env = {
     ...TERM_ENV,
     AM_SESSION: folder,
@@ -2458,6 +2637,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     AM_ID: session.id,
     AM_RUN_ID: runId,
     AM_CLI: session.cli,
+    ...(vibeSeenDir ? { AM_VIBE_SEEN_DIR: vibeSeenDir } : {}),
     // The server's own interpreter, for the repin hook's launcher check. The
     // hook runs inside the pane and has no other way to name it.
     AM_NODE_EXE: nodeExecutable(),
@@ -2473,10 +2653,16 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   };
   // Claude Code 2.1.341 can consult the main Git checkout's trust from a
   // worktree. Trust the resolved cwd under Claude's config lock before spawn.
-  if (session.cli === 'claude') trustWorkspaceDir(realWork, realRoot);
-  const term = pty.spawn('bash', ['-lc', full], {
-    name: 'xterm-256color', cols, rows, cwd: workdir, env,
-  });
+  let term;
+  try {
+    if (session.cli === 'claude') trustWorkspaceDir(realWork, realRoot);
+    term = pty.spawn('bash', ['-lc', full], {
+      name: 'xterm-256color', cols, rows, cwd: workdir, env,
+    });
+  } catch (e) {
+    removeVibeSeenDir(vibeSeenDir); // no pane, so no exit handler would remove it
+    throw e;
+  }
   const vt = ghostty.createTerminal({ cols, rows, scrollbackLimit: SCROLLBACK_BYTES });
   const loadedHistory = loadTerminalHistory(HISTORY_DIR, session.id);
   // Older agent checkpoints may contain startup repaint frames or a turn that
@@ -2500,6 +2686,9 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
+    vibeSeenDir,
+    spawnGuardHook: spawnGuardLaunchStatus(session.cli), // true, or the reason the pane is not limited
+    spawnGuardDetail: session.cli === 'vibe' && !vibeSpawnGuardInstalled ? vibeSpawnGuardSkip : null,
     pty: term,
     vt,
     cols,
@@ -2609,6 +2798,11 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     if (host.gridTimer) { clearTimeout(host.gridTimer); host.gridTimer = null; }
     if (host.traceHistoryTimer) { clearTimeout(host.traceHistoryTimer); host.traceHistoryTimer = null; }
     if (host.sampleTimer) { clearTimeout(host.sampleTimer); host.sampleTimer = null; }
+    paneMemory.clear(session.id);
+    memoryEnforcer.clear(session.id);
+    spawnGuard.clear(session.id);
+    removeVibeSeenDir(host.vibeSeenDir);
+    guardIgnoredLogged.delete(session.id);
     if (host.resizeCapture) {
       clearCaptureTimers(host.resizeCapture);
       try { host.resizeCapture.vt.dispose(); } catch {}
@@ -2622,6 +2816,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   });
 
   hosts.set(session.id, host);
+  startPaneMemorySampling(session, host);
   launched.add(session.id);
   stopping.delete(session.id);
   if (!persistedHistory && captureResize) hydrateTraceHistory(session, host);
@@ -3806,20 +4001,30 @@ export async function restart(session, timeoutMs = 15_000) {
   ensureRunning(session);
 }
 
-/** Stop a session entirely (kills the process; viewers get an exit close code). */
+/**
+ * Stop a session entirely (kills the process; viewers get an exit close code).
+ * Returns 'sent', 'not-running' (no running pane) or 'kill-failed' (the kill threw; logged once here).
+ * Throws a 409 ApiError for a Codex pane on the shared server.
+ * Its other callers (index.js, the restart helper above) ignore the return value.
+ */
 export function stop(id) {
   const stopTarget = list().find((s) => s.id === id);
   if (stopTarget?.cli === 'codex' && bindingIfKnown(stopTarget)) throw new ApiError(409, 'codex-shared-stop-unsupported',
     'This task runs on the shared server. Close the terminal view or use Codex to interrupt the current turn.');
   const host = hosts.get(id);
-  if (!host) return;
+  if (!host) return 'not-running';
   // Last chance to read which chat cursor-agent holds open: a /clear since the
   // last watcher beat would otherwise make the next launch --resume the old one.
   if (stopTarget?.cli === 'cursor') refreshCursorPin(id);
   if (stopTarget?.cli === 'vibe') refreshVibePin(id);
   stopping.add(id);
-  try { host.pty.kill(); } catch {}
+  let outcome = 'sent';
+  try { host.pty.kill(); } catch (e) {
+    outcome = 'kill-failed';
+    console.warn(`killing the pane ${id} failed: ${e && e.message ? e.message : e}`);
+  }
   escalateStop(id, host);
+  return outcome;
 }
 
 // One SIGHUP is not always enough: a shell still starting up, or one that

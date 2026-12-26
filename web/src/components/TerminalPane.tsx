@@ -25,6 +25,7 @@ import { groupLabel, sessionTitle } from '../lib/sessionTitle';
 import { LOCKED_CLOSE_CODE, announceLock, parseCloseReason } from '../lib/lockStatus';
 import { BackGlyph, BoardGlyph, CloseGlyph, RefreshGlyph , SearchGlyph, StopGlyph } from './icons';
 import * as api from '../api';
+import { useLazyModule } from './LazyPanel';
 import { terminalRetryDelay } from '../terminalRetry';
 import { serverReach } from '../lib/serverReach';
 import { captureTerminalAnchor, restoreTerminalAnchor, type TerminalScrollAnchor } from '../lib/terminalScrollAnchor';
@@ -34,6 +35,26 @@ import {
   attachmentFileError, filesFromClipboardItems, filesFromTransfer,
   transferMayContainFile,
 } from '../lib/attachments';
+
+// Resource figures in the header: not needed for first paint, so kept out of
+// the entry chunk. It loads through `lazyModule`, which retries once under a changed URL
+// when the browser's error names the chunk URL (Chromium caches a failed module fetch, so a
+// plain second import() of the same URL fails without a request). If the chunk still does not
+// load the header has no figures and one console line says why; the module's entry keeps the
+// failure until a reload.
+const loadPaneResources = () => import('./PaneResources');
+function PaneResources(props: { id: string; active: boolean }) {
+  const st = useLazyModule(loadPaneResources);
+  // The failed state is set and then annotated (a second state, same error): log the error once.
+  const logged = useRef<unknown>(null);
+  useEffect(() => {
+    if (st.kind !== 'failed' || logged.current === st.error) return;
+    logged.current = st.error;
+    console.error('Pane resources failed to load:', st.error);
+  }, [st]);
+  const View = st.kind === 'ready' ? st.module.default : null;
+  return View ? <View {...props} /> : null;
+}
 
 export const THEMES: Record<'light' | 'dark', ITheme> = {
   dark: {
@@ -1627,6 +1648,7 @@ export default function TerminalPane({
               {[session.model, session.effort].filter(Boolean).join(' · ')}
             </span>
           )}
+          {session.running && <PaneResources id={session.id} active />}
         </div>
         {editing ? (
           <input
