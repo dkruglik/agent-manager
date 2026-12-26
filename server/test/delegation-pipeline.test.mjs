@@ -122,3 +122,22 @@ test("a denied spawn in the child's transcript leaves the delegation completed, 
   assert.equal(view.outcome, 'completed');
   assert.equal(view.result, 'claude done');
 });
+
+// The record kinds and their order are those of a live Vibe 3.2.7 journal (2026-12-26); the deny output and the
+// failed tool result are hand-built, because no live denial was recorded yet. After the turn's last completion
+// Vibe writes the post_agent hook's records, as the live journal does.
+test("a denied spawn in a Vibe child's journal leaves the delegation completed, not uncertain", async t => {
+  const h = harness(t, 'vibe');
+  const {id} = await h.d.create('parent', 'target', {requestId: randomUUID(), text: 'review the diff'});
+  fs.appendFileSync(h.file, fs.readFileSync(new URL('./fixtures/vibe-denied-spawn.jsonl', import.meta.url), 'utf8'));
+  await h.d.tick();
+  assert.equal(h.d.get(id, 'parent').outcome, null, 'the turn still runs after the denial');
+  const turnEnd = {action_id: 'a9', type: 'hook_completed', result: {hook: 'post_agent_turn', output: {type: 'accept'}}};
+  for (const r of [...records.vibe.end,
+    {type: 'action_result', payload: {action_id: 'a9', state: 'succeeded', result: turnEnd}},
+    {type: 'core_input', payload: {input: {input_id: 9, protocol_version: 1, command: turnEnd}}}]) fs.appendFileSync(h.file, line(r));
+  await h.d.tick();
+  const view = h.d.get(id, 'parent');
+  assert.equal(view.outcome, 'completed', view.outcomeReason);
+  assert.equal(view.result, 'vibe done');
+});
