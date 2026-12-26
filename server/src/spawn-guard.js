@@ -19,7 +19,8 @@ export const denyText = (alive) => `${alive} subagents are alive; wait for one t
 
 const fresh = () => ({
   pending: new Map(), live: new Map(), total: 0, unguardedAllows: 0,
-  known: new Map(), lastSweepAt: null, fullLogged: false, // known: subagent id -> KEY_STATE, capped (spawn-guard-sync.js)
+  known: new Map(), lastSweepAt: null, fullLogged: false, reported: false, // reported: a hook call of this launch arrived
+  // known: subagent id -> KEY_STATE, capped (spawn-guard-sync.js)
 });
 const isKey = (v) => typeof v === 'string' && v.length > 0;
 
@@ -150,7 +151,8 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
   }
 
   // At most once a minute per session; only a Claude slot has a transcript to read.
-  async function sweep(session) {
+  // `abandoned()` is true once the caller stopped waiting: the list read here is old then, and nothing is applied.
+  async function sweep(session, abandoned = () => false) {
     const st = states.get(session.id);
     if (!st) return;
     const now = clock();
@@ -163,6 +165,7 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     const wrote = new Map();
     const dir = transcripts && keys.length ? await dirOf(session) : undefined;
     if (transcripts) await Promise.all(keys.map(async (key) => wrote.set(key, await lastWroteOf(session, key, dir))));
+    if (abandoned()) { log(`[spawn-guard] abandoned sweep of ${session.id} applied nothing`); return; }
     applySweep(st, keys, wrote, clock(), staleMs, transcripts);
   }
 
@@ -170,7 +173,7 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     const st = states.get(session.id) || fresh();
     const alive = aliveOf(st);
     return {
-      alive, total: st.total, limit: limitOf(session), unguardedAllows: st.unguardedAllows,
+      alive, total: st.total, limit: limitOf(session), unguardedAllows: st.unguardedAllows, reported: st.reported,
       pending: [...st.pending.keys()],
       live: [...st.live].map(([key, s]) => ({ key, ...s })),
     };
@@ -185,8 +188,10 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
       log(`[spawn-guard] ${event} for ${session ? session.id : 'an unknown session'} ignored: run id does not match the pane's current launch`);
       return { decision: 'allow', alive: session ? read(session).alive : 0, limit: limitOf(session), counted: false };
     }
+    stateOf(session).reported = true;
     let result = { counted: true };
-    if (event === 'acquire') result = acquire(session, body);
+    if (event === 'hello') result = { counted: false }; // only the sign of life above
+    else if (event === 'acquire') result = acquire(session, body);
     else if (event === 'start') await start(session, body);
     else if (event === 'stop') stop(session, body);
     else if (event === 'settled') settled(session, body);

@@ -34,7 +34,7 @@ function rig({ panes = ['a', 'b'], total = 4 * GIB, rss = 3 * GIB, extra = {} } 
     },
     sampler,
     afterSample: async (session) => { out.after.push(session.id); if (out.onAfter) await out.onAfter(session.id); },
-    sweep: async (session) => { out.sweeps.push(session.id); const gate = out.gates?.[session.id] ?? out.sweepGate; if (gate) await gate; },
+    sweep: async (session, _host, abandoned) => { out.sweeps.push(session.id); out.onSweep?.(abandoned); const gate = out.gates?.[session.id] ?? out.sweepGate; if (gate) await gate; },
   });
   out.live = () => out.timers.filter((t) => t.live);
   out.fire = async () => { const t = out.live().pop(); t.live = false; await t.fn(); };
@@ -251,4 +251,24 @@ test('a relaunched pane does not inherit the slow sweep of the launch before it'
   await r.fire();
   assert.equal(r.after.length, ticks + 1, 'the new launch is enforced');
   assert.ok(r.logs.some((l) => /the sweep of a belongs to an earlier launch and is abandoned/.test(l)), r.logs.join('\n'));
+});
+
+// Review R11-S2.
+test('an abandoned sweep is told so, and the operator is notified once per launch however often a sweep hangs', async () => {
+  const notes = [];
+  const flags = [];
+  const r = rig({ panes: ['a'], extra: { notifyOperator: async (n) => { notes.push(n); } } });
+  r.gates = { a: new Promise(() => {}) };
+  r.onSweep = (abandoned) => flags.push(abandoned);
+  await markSlow(r);
+  assert.equal(flags[0](), false);
+  r.setNow(START + 301_000);
+  await r.fire(); // abandoned; a second sweep starts and hangs too
+  assert.equal(flags[0](), true);
+  const before = r.timers.length;
+  const round = r.fire();
+  for (let i = 0; i < 5; i++) { await new Promise((res) => setImmediate(res)); r.timers.slice(before).filter((t) => t.live && !t.rearm).forEach((t) => { t.live = false; t.fn(); }); }
+  await round; // slow again
+  assert.equal(notes.length, 1, 'one notice per launch');
+  assert.equal(r.logs.filter((l) => /runs longer than one interval/.test(l)).length, 2, 'each slow sweep is logged');
 });

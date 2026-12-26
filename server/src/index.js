@@ -124,6 +124,7 @@ readMarks.init();
 // discovery must refuse to guess. Both installers are non-fatal; the existing
 // fallback remains available if either cannot be installed.
 installClaudeRepinHook();
+// The Vibe subagent guard has no fallback: when it is not installed, Vibe panes say that their subagents are not counted.
 installVibeSpawnGuardHook();
 // Repair Claude's restored workspace trust and answer its bypass-mode warning
 // before any sessions start. The runner checks the exact folder on each launch.

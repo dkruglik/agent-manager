@@ -34,7 +34,8 @@ export function describeResources(r: AgentResources | null | undefined, pollStal
   if (!r) return null;
   const { subagents: s } = r;
   const notCounted = 'reason' in s && s.reason === 'hook-not-installed' ? 'subagents not counted: the spawn hook is not installed'
-    : 'reason' in s && s.reason === 'hook-tools-missing' ? 'subagents not counted: jq or curl is missing' : 'subagents not counted';
+    : 'reason' in s && s.reason === 'hook-tools-missing' ? 'subagents not counted: jq or curl is missing'
+      : 'reason' in s && s.reason === 'hook-silent' ? 'subagents not counted: the spawn hook has not reported yet' : 'subagents not counted';
   const subagents = s.alive === null ? notCounted : `${s.alive} of ${s.limit} subagents alive`;
   const started = s.total === null ? 'started not counted' : `${s.total} started`;
   const unguarded = s.unguardedAllows ? `${s.unguardedAllows} allowed without the guard` : null;

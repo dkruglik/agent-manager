@@ -15,8 +15,9 @@ import { PANE_STATE } from './pane-memory.js';
 // which would look guarded. The same goes for a Claude or Vibe pane launched without the hook
 // installed (`spawnInstalled(id)` is false or a reason string): its counter would
 // read 0 of 3 while nothing is counted; it carries `reason` beside the nulls:
-// 'hook-not-installed' (the hook is missing) or 'hook-tools-missing' (`jq` or
-// `curl` is not on the server's PATH).
+// 'hook-not-installed' (the hook is missing), 'hook-tools-missing' (`jq` or
+// `curl` is not on the server's PATH) or, for Vibe, 'hook-silent' (no hook call of
+// this launch has arrived yet).
 // `spawnInstalled` is null when no pane runs.
 //
 // Three shapes share the name `resourceGuard` elsewhere: the instance settings
@@ -62,12 +63,18 @@ export async function agentResources(session, { readMemory, readSpawn, settingsO
   const counted = session.cli === 'claude' || session.cli === 'vibe';
   const status = counted ? spawnInstalled(session.id) : null;
   const hookMissing = status === false || typeof status === 'string';
+  // A Vibe hook that does nothing (another process shape after an update) is silent: until a call of
+  // this launch arrives, the pane must not read as "0 of 3". Vibe calls at the start of every turn.
+  const spawn = counted && !hookMissing ? readSpawn(session) : null;
+  const silent = session.cli === 'vibe' && status === true && !!spawn && spawn.reported === false;
   const m = isAgentCli(session.cli) || session.cli === 'shell' ? readMemory(session.id) : null;
-  if (hookMissing) {
+  if (silent) {
+    subagents.reason = 'hook-silent';
+  } else if (hookMissing) {
     // The same nulls as an uncounted CLI, plus the reason, so the client can say why.
     subagents.reason = status === 'hook-tools-missing' ? status : 'hook-not-installed';
   } else if (counted) {
-    const s = readSpawn(session);
+    const s = spawn;
     subagents = { alive: s.alive, total: s.total, limit: s.limit, unguardedAllows: s.unguardedAllows };
   } else if (session.cli === 'codex') {
     subagents.total = await codexTotal(session, m != null);

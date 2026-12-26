@@ -2,14 +2,19 @@
 # Mistral Vibe hook for the subagent guard (server/src/spawn-guard.js).
 # pre_tool for agents.spawn asks Agent Manager for a slot and prints Vibe's deny
 # JSON when the session is at its limit. A child's pre_agent and post_agent
-# report its start and its end; a child's own pre_tool reports it as seen, at
-# most once per 5 minutes per child (a marker file under $TMPDIR, in one folder
-# per pane launch that AM removes when the pane exits).
+# report its start and its end. A child's own pre_tool reports it as seen; after
+# a report that reached AM, the next one waits 5 minutes (a marker file per child
+# in $AM_VIBE_SEEN_DIR, a private folder AM makes per pane launch and removes
+# when the pane exits). The root's pre_agent posts `hello`: until a call of this
+# launch arrives, AM shows the pane's subagents as not counted.
 #
 # Fail open: no answer within the timeout, a non-200 status, or an unreadable
 # answer allows the spawn (stdout stays empty, exit 0), one line goes to stderr,
 # and a failed acquire tries one `unguarded` post (1 s) so AM can count it.
 # No jq or curl, or a payload without the needed id: one stderr line, allow.
+# Silent exits, nothing posted: not an AM Vibe pane; a Vibe that is not the
+# pane's own; an event or tool the guard does not use. The entry is user-level,
+# so every Vibe of this user runs the script; outside AM it ends at the first test.
 # Rules: docs/plans/subagent_memory_guard.plan.md.
 
 warn() { echo "am-vibe-spawn-guard-hook: $*" >&2; }
@@ -34,9 +39,10 @@ parent_of() {
 }
 pid=$PPID
 [ "$(name_of "$pid")" = sh ] && pid=$(parent_of "$pid")
-[ -n "$pid" ] && [ "$(name_of "$pid")" = vibe-app-server ] || exit 0
+shape() { warn "not under vibe-app-server and vibe-rs ($1); subagents are not counted"; exit 0; }
+[ -n "$pid" ] && [ "$(name_of "$pid")" = vibe-app-server ] || shape "parent is $(name_of "$pid")"
 pid=$(parent_of "$pid")
-[ -n "$pid" ] && [ "$(name_of "$pid")" = vibe-rs ] || exit 0
+[ -n "$pid" ] && [ "$(name_of "$pid")" = vibe-rs ] || shape "above vibe-app-server is $(name_of "$pid")"
 [ "$pid" = "$AM_PANE_PID" ] || [ "$(parent_of "$pid")" = "$AM_PANE_PID" ] || exit 0
 
 for tool in jq curl; do
@@ -67,18 +73,19 @@ post() {
 
 # msg <event> <key>: the body of one event. A Vibe spawn names no parent subagent.
 msg() {
-  jq -nc --arg e "$1" --arg runId "$AM_RUN_ID" --arg key "$2" \
-    '{event:$e,runId:$runId,key:$key} + (if $e == "acquire" then {parentKey:null} else {} end)'
+  jq -nc --arg e "$1" --arg key "$2" \
+    '{event:$e,runId:env.AM_RUN_ID,key:$key} + (if $e == "acquire" then {parentKey:null} else {} end)'
 }
 
-# True when this child was reported less than 5 minutes ago; otherwise marks it now.
-seen_lately() {
-  case "$1" in *[!a-zA-Z0-9_-]*) return 1 ;; esac
-  dir="${TMPDIR:-/tmp}/am-vibe-seen-$AM_RUN_ID"
-  [ -n "$(find "$dir/$1" -mmin -5 2>/dev/null)" ] && return 0
-  mkdir -p "$dir" 2>/dev/null && : > "$dir/$1"
-  return 1
+# The marker folder is used only when it is a real folder of this user: never a link, never made here.
+seen_dir() {
+  [ -n "$AM_VIBE_SEEN_DIR" ] && [ -d "$AM_VIBE_SEEN_DIR" ] && [ ! -L "$AM_VIBE_SEEN_DIR" ] && [ -O "$AM_VIBE_SEEN_DIR" ]
 }
+marker_ok() { case "$1" in '' | *[!a-zA-Z0-9_-]*) return 1 ;; esac; seen_dir; }
+# True when a report of this child reached AM less than 5 minutes ago.
+seen_lately() { marker_ok "$1" && [ -n "$(find "$AM_VIBE_SEEN_DIR/$1" -mmin -5 2>/dev/null)" ]; }
+# In a subshell: a failed redirection must not end the script.
+mark_seen() { marker_ok "$1" || return 0; ( : > "$AM_VIBE_SEEN_DIR/$1" ) 2>/dev/null || warn "cannot write a marker in $AM_VIBE_SEEN_DIR"; }
 
 kind=
 case "$event" in
@@ -91,10 +98,11 @@ case "$event" in
       kind=seen; key=$session
     fi ;;
   pre_agent | post_agent)
-    [ -n "$parent" ] || exit 0   # the root's own turn
     [ -n "$session" ] || { warn "$event has no session_id; it is not counted"; exit 0; }
-    kind=start; [ "$event" = post_agent ] && kind=stop
-    key=$session ;;
+    key=$session
+    if [ -n "$parent" ]; then kind=start; [ "$event" = post_agent ] && kind=stop
+    elif [ "$event" = pre_agent ]; then kind=hello   # the root's turn starts: the hook's sign of life
+    fi ;;
 esac
 [ -n "$kind" ] || exit 0
 body=$(msg "$kind" "$key")
@@ -107,6 +115,7 @@ if ! answer=$(post "$timeout" "$body"); then
   exit 0
 fi
 
+[ "$kind" = seen ] && mark_seen "$key"
 [ "$kind" = acquire ] || exit 0
 reason=$(printf '%s' "$answer" | jq -r 'if .decision == "deny" then (.reason // "denied") else empty end' 2>/dev/null)
 if [ -z "$reason" ]; then

@@ -1,5 +1,6 @@
-// scripts/am-vibe-spawn-guard-hook.sh against a local fixture AM, with the payloads the it-1
-// probe recorded from Vibe 3.2.7 (docs/plans/subagent_memory_guard.plan.md, section 1).
+// scripts/am-vibe-spawn-guard-hook.sh against a local fixture AM. The payloads are the ones the it-1
+// probe recorded from Vibe 3.2.7 (docs/plans/subagent_memory_guard.plan.md, section 1), except
+// `childTool`, which is assumed: a child's own tool call was never recorded.
 // The hook runs under stand-in processes named sh, vibe-app-server and vibe-rs: links to the shell.
 // Run with: node test/vibe-spawn-guard-hook.test.mjs  (from server/)
 import test from 'node:test';
@@ -58,16 +59,16 @@ const CHAINS = {
   pane: (hook) => `${V('vibe-rs')} -c ${q(`export AM_PANE_PID=$$; ${V('vibe-app-server')} -c ${q(`${V('sh')} -c ${q(`${hook}; :`)}; :`)}; :`)}`,
   // the pane root is a shell with vibe-rs as its child (a resumed pane)
   resumed: (hook) => `${V('sh')} -c ${q(`export AM_PANE_PID=$$; ${V('vibe-rs')} -c ${q(`${V('vibe-app-server')} -c ${q(`${V('sh')} -c ${q(`${hook}; :`)}; :`)}; :`)}; :`)}`,
-  // a `vibe -p` started from the pane's tool shell: its vibe-rs is a grandchild of the pane root
+  // a `vibe -p` started from the pane's tool shell: its vibe-rs is three levels below the pane root
   nested: (hook) => `${V('vibe-rs')} -c ${q(`export AM_PANE_PID=$$; ${V('vibe-app-server')} -c ${q(`${V('sh')} -c ${q(`${V('vibe-rs')} -c ${q(`${V('vibe-app-server')} -c ${q(`${V('sh')} -c ${q(`${hook}; :`)}; :`)}; :`)}; :`)}; :`)}; :`)}`,
   // not under Vibe at all
   bare: (hook) => `export AM_PANE_PID=$$; ${hook}; :`,
 };
 
-function runHook(payload, { port, chain = 'pane', env = {}, tmp }) {
+function runHook(payload, { port, chain = 'pane', env = {}, seenDir }) {
   return new Promise((resolve) => {
     const child = spawn('/bin/sh', ['-c', CHAINS[chain](`sh ${q(HOOK)}`)], {
-      env: { PATH: process.env.PATH, TMPDIR: tmp || os.tmpdir(), AM_ID: 'vibe-1', AM_RUN_ID: 'run-1', AM_PORT: String(port), AM_CLI: 'vibe', ...env },
+      env: { PATH: process.env.PATH, AM_ID: 'vibe-1', AM_RUN_ID: 'run-1', AM_PORT: String(port), AM_CLI: 'vibe', ...(seenDir ? { AM_VIBE_SEEN_DIR: seenDir } : {}), ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let out = ''; let err = '';
@@ -102,20 +103,56 @@ test('pre_tool for another tool by the root posts nothing', async (t) => {
   assert.equal(am.seen.length, 0);
 });
 
+const seenDir = (t) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-seen-')); t.after(() => { fs.chmodSync(d, 0o700); fs.rmSync(d, { recursive: true, force: true }); }); return d; };
+
 test('pre_tool by a child posts seen with the child session id, and not again within 5 minutes', async (t) => {
   const am = await fixture(t);
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-seen-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  await runHook(P.childTool, { ...am, tmp });
-  await runHook(P.childTool, { ...am, tmp });
+  const dir = seenDir(t);
+  await runHook(P.childTool, { ...am, seenDir: dir });
+  await runHook(P.childTool, { ...am, seenDir: dir });
   assert.deepEqual(am.seen.map((s) => s.body), [{ event: 'seen', runId: 'run-1', key: CHILD }]);
-  // the marker is one file in the run's folder; an old one lets the next seen through
-  const marker = path.join(tmp, 'am-vibe-seen-run-1', CHILD);
-  assert.ok(fs.existsSync(marker), fs.readdirSync(tmp).join(' '));
+  const marker = path.join(dir, CHILD); // one file per child; an old one lets the next seen through
+  assert.ok(fs.existsSync(marker), fs.readdirSync(dir).join(' '));
   const old = new Date(Date.now() - 301_000);
   fs.utimesSync(marker, old, old);
-  await runHook(P.childTool, { ...am, tmp });
+  await runHook(P.childTool, { ...am, seenDir: dir });
   assert.equal(am.seen.length, 2);
+});
+
+// Review R11-I3, S3.
+test('a seen post that fails leaves no marker, so the next tool call tries again', async (t) => {
+  let n = 0;
+  const am = await fixture(t, () => (n++ === 0 ? [500, {}] : [200, ALLOW]));
+  const dir = seenDir(t);
+  await runHook(P.childTool, { ...am, seenDir: dir });
+  assert.deepEqual(fs.readdirSync(dir), []);
+  await runHook(P.childTool, { ...am, seenDir: dir });
+  assert.equal(am.seen.length, 2);
+});
+
+test('a marker folder that is a link, or missing, or not given gets no write: seen is posted each time', async (t) => {
+  const am = await fixture(t);
+  const real = seenDir(t);
+  const link = `${real}-link`;
+  fs.symlinkSync(real, link);
+  t.after(() => fs.rmSync(link, { force: true }));
+  for (const dir of [link, path.join(real, 'missing'), undefined]) {
+    const before = am.seen.length;
+    const a = await runHook(P.childTool, { ...am, seenDir: dir });
+    const b = await runHook(P.childTool, { ...am, seenDir: dir });
+    assert.equal(am.seen.length, before + 2, String(dir));
+    assert.equal(a.code + b.code, 0);
+  }
+  assert.deepEqual(fs.readdirSync(real), []);
+});
+
+test('a marker folder that cannot be written still posts seen and the hook exits 0', { skip: process.getuid?.() === 0 }, async (t) => {
+  const am = await fixture(t);
+  const dir = seenDir(t);
+  fs.chmodSync(dir, 0o500);
+  const r = await runHook(P.childTool, { ...am, seenDir: dir });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(am.seen.length, 1);
 });
 
 test('a child pre_agent posts start and a child post_agent posts stop with the child session id', async (t) => {
@@ -125,11 +162,23 @@ test('a child pre_agent posts start and a child post_agent posts stop with the c
   assert.deepEqual(am.seen.map((s) => s.body), [{ event: 'start', runId: 'run-1', key: CHILD }, { event: 'stop', runId: 'run-1', key: CHILD }]);
 });
 
-test('the root\'s own pre_agent and post_agent post nothing', async (t) => {
+// Review R11-I2: the root's turn start is the hook's sign of life.
+test('the root\'s own pre_agent posts hello; its post_agent posts nothing', async (t) => {
   const am = await fixture(t);
   await runHook(P.rootStart, am);
   await runHook(P.rootStop, am);
+  assert.deepEqual(am.seen.map((s) => s.body), [{ event: 'hello', runId: 'run-1', key: ROOT }]);
+});
+
+test('a hook under processes with other names posts nothing and says so on stderr', async (t) => {
+  const am = await fixture(t);
+  const r = await runHook(P.spawn, { ...am, chain: 'bare' });
   assert.equal(am.seen.length, 0);
+  assert.match(r.err, /not under vibe-app-server and vibe-rs/);
+});
+
+test('the script file is executable: hooks.toml runs it directly', () => {
+  assert.ok(fs.statSync(HOOK).mode & 0o100);
 });
 
 test('an unreachable AM allows the spawn', async () => {

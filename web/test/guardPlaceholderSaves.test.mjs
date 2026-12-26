@@ -93,3 +93,42 @@ test('a save refused as invalid is marked, so no Retry is offered; the next acce
   await tick();
   assert.equal(S.settingsSlot('config').rejected, false);
 });
+
+// Review R11-I4: once the operator edited the guard, nothing but a page reload of values may leave it out again.
+const EDITED = { enabled: true, maxLiveSubagents: 3 };
+test('an edited guard survives a conflict and a background read: "Keep mine" sends it', async () => {
+  S.noteServerRead('config', PROBLEM);
+  S.noteGuardEdited();
+  net.next = new SettingsConflict('stale', 'stale', 'r-other', cfg(1), { problem: PROBLEM.resourceGuardProblem, enforcing: false });
+  await S.configSaver.request(cfg(20, EDITED));
+  await tick();
+  S.noteServerRead('config', { ...PROBLEM, rev: 'r-other' }); // a read while the edit is still owed
+  await S.overwriteSettings('config');
+  assert.deepEqual(net.sent.at(-1).body.resourceGuard, EDITED);
+});
+
+test('an edited guard survives a failed save and a background read: Retry sends it', async () => {
+  S.noteServerRead('config', PROBLEM);
+  S.noteGuardEdited();
+  net.next = new Error('503');
+  await S.configSaver.request(cfg(21, EDITED));
+  await tick();
+  assert.equal(S.settingsSlot('config').rejected, false, 'only an invalid value is marked as not retryable');
+  S.noteServerRead('config', PROBLEM);
+  await S.configSaver.retry();
+  assert.deepEqual(net.sent.at(-1).body.resourceGuard, EDITED);
+});
+
+test('"Use theirs" on placeholders marks them unedited again; on real values it does not', async () => {
+  S.noteServerRead('config', { rev: 'r9', resourceGuardProblem: null, resourceGuardEnforcing: true });
+  net.next = new SettingsConflict('stale', 'stale', 'r10', cfg(1), { problem: 'bad', enforcing: false });
+  await S.configSaver.request(cfg(22, EDITED));
+  await tick();
+  S.adoptServerSettings('config');
+  assert.equal(S.settingsSlot('config').guardPlaceholder, true);
+  net.next = new SettingsConflict('stale', 'stale', 'r11', cfg(1), { problem: 'bad', enforcing: true });
+  await S.configSaver.request(cfg(23));
+  await tick();
+  S.adoptServerSettings('config');
+  assert.equal(S.settingsSlot('config').guardPlaceholder, false, 'an enforced last good value is not a placeholder');
+});

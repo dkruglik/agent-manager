@@ -81,6 +81,11 @@ test('a Claude pane with jq or curl missing names that cause', () => {
   assert.equal(d.subagents, 'subagents not counted: jq or curl is missing');
 });
 
+test('a Vibe pane whose hook has not reported says so', () => {
+  const d = describeResources(res({ subagents: { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-silent' } }));
+  assert.equal(d.subagents, 'subagents not counted: the spawn hook has not reported yet');
+});
+
 test('spawns allowed without the guard are shown as a count', () => {
   const d = describeResources(res({ subagents: { alive: 1, total: 2, limit: 3, unguardedAllows: 4 } }));
   assert.equal(d.unguarded, '4 allowed without the guard');

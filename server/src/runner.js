@@ -29,7 +29,7 @@ import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
 import { withCpuHints } from './resources.js';
 import { createPaneMemorySampler, createSamplingLoop, TOTAL_STATE } from './pane-memory.js';
-import { installVibeSpawnGuard, removeVibeSeenMarkers, vibeGuardInstallRefusal } from './vibe-spawn-guard-install.js';
+import { installVibeSpawnGuard, makeVibeSeenDir, removeVibeSeenDir, vibeGuardInstallRefusal } from './vibe-spawn-guard-install.js';
 import { readProcessTree, readProcessSnapshot, sliceTree, readStartTime } from './proc-tree.js';
 import { createMemoryEnforcer } from './memory-enforcer.js';
 import { createSpawnGuard } from './spawn-guard.js';
@@ -289,7 +289,7 @@ const memoryLoop = createSamplingLoop({
   },
   sampler: paneMemory,
   afterSample: (session, host, { startedAt }) => memoryEnforcer.tick(session, host, { startedAt }),
-  sweep: (session) => spawnGuard.sweep(session),
+  sweep: (session, _host, abandoned) => spawnGuard.sweep(session, abandoned),
 });
 
 function startPaneMemorySampling(session, host) {
@@ -1648,10 +1648,13 @@ export function warnIfToolsMissing({ lookup = onPath, now = Date.now, warn = con
 let spawnGuardHookInstalled = false;
 let vibeSpawnGuardInstalled = false;
 /** Adds the subagent guard tables to Vibe's user-level hooks.toml (see vibe-spawn-guard-install.js). */
-export function installVibeSpawnGuardHook(file = path.join(vibeHome(), 'hooks.toml'), command = shq(appScript(VIBE_SPAWN_GUARD_HOOK))) {
-  const refusal = vibeGuardInstallRefusal();
-  if (refusal) console.warn(`[vibe] spawn-guard hook not installed: ${refusal}; subagents are not limited in Vibe panes`);
-  vibeSpawnGuardInstalled = refusal ? false : installVibeSpawnGuard({ file, command });
+export function installVibeSpawnGuardHook(file = null, command = shq(appScript(VIBE_SPAWN_GUARD_HOOK))) {
+  vibeSpawnGuardInstalled = false;
+  try { // never fatal for the server start
+    const refusal = vibeGuardInstallRefusal();
+    if (refusal) console.warn(`[vibe] spawn-guard hook not installed: ${refusal}; subagents are not limited in Vibe panes`);
+    else vibeSpawnGuardInstalled = installVibeSpawnGuard({ file: file ?? path.join(vibeHome(), 'hooks.toml'), command });
+  } catch (e) { console.warn(`[vibe] spawn-guard hook not installed: ${e.message}; subagents are not limited in Vibe panes`); }
   return vibeSpawnGuardInstalled;
 }
 // The PATH checked is the server's; the pane's login shell may change it.
@@ -2616,6 +2619,8 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   const captureResize = cliById(session.cli)?.resizeMode === 'repaint';
   const runId = crypto.randomUUID();
 
+  // The Vibe hook's marker folder, private to this launch (removed in the exit handler).
+  const vibeSeenDir = session.cli === 'vibe' ? makeVibeSeenDir() : null;
   const env = {
     ...TERM_ENV,
     AM_SESSION: folder,
@@ -2623,6 +2628,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     AM_ID: session.id,
     AM_RUN_ID: runId,
     AM_CLI: session.cli,
+    ...(vibeSeenDir ? { AM_VIBE_SEEN_DIR: vibeSeenDir } : {}),
     // The server's own interpreter, for the repin hook's launcher check. The
     // hook runs inside the pane and has no other way to name it.
     AM_NODE_EXE: nodeExecutable(),
@@ -2665,6 +2671,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
+    vibeSeenDir,
     spawnGuardHook: spawnGuardLaunchStatus(session.cli), // true, or the reason the pane is not limited
     pty: term,
     vt,
@@ -2778,7 +2785,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     paneMemory.clear(session.id);
     memoryEnforcer.clear(session.id);
     spawnGuard.clear(session.id);
-    if (host.cli === 'vibe') removeVibeSeenMarkers(host.runId);
+    removeVibeSeenDir(host.vibeSeenDir);
     guardIgnoredLogged.delete(session.id);
     if (host.resizeCapture) {
       clearCaptureTimers(host.resizeCapture);

@@ -317,7 +317,7 @@ export type MemoryState = 'ok' | 'over-soft' | 'over-hard';
 export type SubagentFigures =
   | { alive: number; total: number; limit: number; unguardedAllows: number }
   | { alive: null; total: number; limit: null; unguardedAllows: null }
-  | { alive: null; total: null; limit: null; unguardedAllows: null; reason?: 'hook-not-installed' | 'hook-tools-missing' };
+  | { alive: null; total: null; limit: null; unguardedAllows: null; reason?: 'hook-not-installed' | 'hook-tools-missing' | 'hook-silent' };
 /** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. `alive: null` also marks a Claude pane whose hook is not active (`reason`: not installed at start, or jq or curl missing on the server's PATH). */
 export interface AgentResources {
   subagents: SubagentFigures;
@@ -357,15 +357,15 @@ export interface AmConfig {
    *  about them are different states, and this is the second one. */
   derived?: DerivedStatus;
 }
+/** A settings save the server refused as invalid (HTTP 400): the same value cannot be saved by sending it again. */
+export class SettingsRejected extends Error {}
+
 export interface DerivedStatus { pending: boolean; error: string | null; at: number | null }
 
 // A settings write that was refused because the ground moved: the server says
 // which revision is actually stored and what is in it, so the client can show
 // the difference instead of guessing — and never force its own copy over it
 // without being told to.
-/** A settings save the server refused as invalid (HTTP 400): the same value cannot be saved by sending it again. */
-export class SettingsRejected extends Error {}
-
 export class SettingsConflict extends Error {
   code: 'stale' | 'base-required' | 'unreadable';
   rev: string | null;

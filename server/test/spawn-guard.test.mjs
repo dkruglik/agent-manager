@@ -356,3 +356,30 @@ test('the live-slot cap line is logged again after the session drops below the c
   await r.guard.seen(claude, { key: 'z2' });
   assert.equal(lines(), 2, 'logged again after dropping below the cap');
 });
+
+// Review R11-I2: a hook that never calls must be told apart from a guard with no spawns.
+test('a session reads as not reported until a hook call of the current launch arrives; hello counts, a stale run id does not', async () => {
+  const r = rig();
+  assert.equal(r.guard.read(claude).reported, false);
+  await r.guard.handle(claude, 'run-2', { event: 'hello', runId: 'run-1' });
+  assert.equal(r.guard.read(claude).reported, false);
+  const answer = await r.guard.handle(claude, 'run-2', { event: 'hello', runId: 'run-2' });
+  assert.equal(answer.decision, 'allow');
+  assert.equal(r.guard.read(claude).reported, true);
+  assert.equal(r.alive(), 0);
+  r.guard.clear(claude.id);
+  assert.equal(r.guard.read(claude).reported, false, 'a new launch starts unreported');
+});
+
+test('a sweep that was abandoned while it read applies nothing and says so', async () => {
+  const r = rig({ settings: { staleSlotSecs: 900 } });
+  const vibe = { id: 'v1', cli: 'vibe' };
+  await r.guard.handle(vibe, 'run', { event: 'start', runId: 'run', key: 'child-1' });
+  r.tick(901);
+  await r.guard.sweep(vibe, () => true);
+  assert.deepEqual(r.live(vibe), ['child-1'], 'the slot is kept');
+  assert.match(r.logs.join('\n'), /abandoned sweep of v1 applied nothing/);
+  r.tick(61);
+  await r.guard.sweep(vibe, () => false);
+  assert.deepEqual(r.live(vibe), []);
+});

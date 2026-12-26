@@ -93,7 +93,7 @@ const GIB = 1024 ** 3;
 const sample = { rssBytes: 2 * GIB, peakBytes: 3 * GIB, state: 'over-soft', sampledAt: Date.UTC(2026, 11, 23, 10, 0, 0), failed: false };
 const ports = (over = {}) => ({
   readMemory: () => sample,
-  readSpawn: () => ({ alive: 2, total: 5, limit: 3, unguardedAllows: 0, pending: [], live: [] }),
+  readSpawn: () => ({ alive: 2, total: 5, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: true }),
   settingsOf: () => settings,
   codexTotal: async () => null,
   ...over,
@@ -142,6 +142,10 @@ check('state follows the limits of this request', raised.memory.state, 'ok');
 console.log('  scenario: a Vibe pane counts subagents through its hook, and says so when the hook is missing');
 const vibe = await agentResources({ id: 'v', cli: 'vibe' }, ports());
 check('vibe subagents are counted like claude\'s', JSON.stringify(vibe.subagents), JSON.stringify(claude.subagents));
+const vibeSilent = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => true, readSpawn: () => ({ alive: 0, total: 0, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: false }) }));
+check('vibe whose hook has not called yet: nulls with the reason hook-silent', JSON.stringify(vibeSilent.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-silent' }));
+const claudeQuiet = await agentResources({ id: 'c', cli: 'claude' }, ports({ readSpawn: () => ({ alive: 0, total: 0, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: false }) }));
+check('claude is counted without a first call, as before', claudeQuiet.subagents.alive, 0);
 const vibeNoHook = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => 'hook-not-installed' }));
 check('vibe without its hook: nulls with the reason', JSON.stringify(vibeNoHook.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' }));
 console.log('  scenario: the Codex total is cached for 60 s and skipped for a session with no running host');
