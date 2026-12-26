@@ -52,6 +52,7 @@ create a cgroup per pane.
   partial body without `enabled` (completed from the defaults, so the guard
   is on). If the
   settings file cannot be read, the save is refused.
-- The Vibe hook is built from recorded Vibe 3.2.7 payloads and has not run
-  in a live Vibe pane. Not built yet: the Codex native cap; Codex panes have
+- The Vibe hook is built from recorded Vibe 3.2.7 payloads. A logging hook
+  in a live Vibe 3.2.7 pane confirmed the calls and the process shape on
+  2026-12-26; the hook itself has not run in a live Vibe pane. Not built yet: the Codex native cap; Codex panes have
   memory limits only. Cursor has memory limits only, by design.

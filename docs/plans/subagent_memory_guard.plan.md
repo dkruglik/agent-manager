@@ -67,7 +67,7 @@ from the code, this section wins.
 |---|---|
 | it-0, it-1 | Completed (approvals and probes) |
 | it-2 to it-6, it-9 | Built and tested |
-| it-7 Vibe hook | **Built 2026-12-26**, not yet run in a live Vibe pane. Script, installer and tests are in; the `seen` event is built on the unprobed assumption of section 11. Open: the live probe and manual run 1 in a Vibe pane |
+| it-7 Vibe hook | **Built 2026-12-26**. Script, installer and tests are in; a live probe with a logging hook confirmed the hook calls, the `seen` assumption and the process shape. Open: AM's own hook in a live Vibe pane (manual run 1), and three probe questions (cancelled child, message to a finished child, stderr) |
 | it-8 Codex cap | **Not built.** Blocked: the key belongs in the image's managed config, and that image change was not approved |
 | it-10 | README, ADR, release guide and the regression test are written. Full `npm run verify` on `0ed06ea` (2026-12-25): 328 of 330 suites pass; `removed-gemini-cli` and `trace-images` fail, as they do on `main`. Open: the four manual runs of section 10 |
 
@@ -88,12 +88,16 @@ says otherwise:
   (`server/test/vibe-spawn-guard-hook.test.mjs`,
   `server/test/vibe-spawn-guard-install.test.mjs`). The installer test is a
   file of its own.
-- Not observed in a live Vibe pane: that a child's own tool calls carry its
-  `session_id` (the `seen` event), what a cancelled child fires, what a
-  finished child fires on another message, and where Vibe shows a hook's
-  stderr line. The probe could not run on
-  2026-12-26: a running Vibe reads its hooks only at start, and a new Vibe
-  pane stopped at Vibe's update dialog, which the API cannot answer.
+- Live probe, 2026-12-26, Vibe 3.2.7 pane, a logging hook, a prompt for two
+  subagents: the root's `pre_agent` came first; each `agents.spawn` fired
+  `pre_tool` with a `tool_call_id` on the root's `session_id`; each child
+  fired `pre_agent` and `post_agent` with its own `session_id`
+  (`child-<hex>`) and the root's as `parent_session_id`; a child's own tool
+  calls carry the child's `session_id` (the `seen` event holds); every hook
+  ran as `sh` under `vibe-app-server` under `vibe-rs`, the pane root, with
+  `AM_ID` set. Still not observed: what a cancelled child fires, what a
+  finished child fires on another message, where Vibe shows a hook's stderr
+  line, and AM's own hook with a denied spawn (it needs this build deployed).
 - Added to the plan's design after review round 11: the root's `pre_agent`
   posts `hello`, and a Vibe pane reads "subagents not counted" (reason
   `hook-silent`) until a hook call of its launch arrives; the `seen` markers

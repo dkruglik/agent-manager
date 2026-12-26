@@ -396,8 +396,10 @@ The Codex started total can be up to 60 seconds old.
   relaunch the pane, and see the process-shape limit below. A pane whose
   hook worked and then stops shows the same text about a minute after its
   next turn began without a call; the server log says so once.
-- The Vibe hook was built from recorded Vibe 3.2.7 hook calls and has not
-  yet run in a live Vibe pane.
+- The Vibe hook was built from recorded Vibe 3.2.7 hook calls. A logging
+  hook in a live Vibe 3.2.7 pane confirmed those calls and the process
+  shape; the hook itself, and a denied spawn, have not yet run in a live
+  Vibe pane.
 - A Vibe subagent that makes no tool call and gets no message for
   `staleSlotSecs` loses its slot while it may still run.
 - The Vibe hook accepts one process shape (the hook under `vibe-app-server`
