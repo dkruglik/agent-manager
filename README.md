@@ -300,11 +300,14 @@ is not running or was never sampled. After a first sample that failed it is an
 object with `rssBytes`, `peakBytes`, `state` and `sampledAt` set to `null` and
 `stale: true`. `alive` is `null` for CLIs
 whose subagents AM does not count, and for a Claude or Vibe pane whose hook
-is not active: `reason` is `hook-not-installed` (the install failed at start),
+is not active: `reason` is `hook-not-installed` (the install failed at start, or the server
+did not install; `detail` then holds the server's reason when it has one),
 `hook-tools-missing` (`jq` or `curl` is not on the server's `PATH`) or, for
-Vibe, `hook-silent` (the hook has not called AM in this launch). The header
+Vibe, `hook-silent` (the hook has not called AM in this launch, or not for
+the pane's last turn). The header
 then reads "subagents not counted: the spawn hook is not installed",
-"… jq or curl is missing" or "… the spawn hook has not reported yet". `GET /api/agents` also returns
+"… jq or curl is missing" or "… the spawn hook has not reported yet"; its
+tooltip adds the server's reason for a hook that is not installed. `GET /api/agents` also returns
 a top-level `resourceGuard` with `totalRssBytes`, `totalBytes`, `state` (`ok` or
 `over-total`) and `stale`. `stale` is `true` as soon as any pane's last
 sample failed, or when panes run and none has a sample. The web shows no
@@ -371,22 +374,28 @@ The Codex started total can be up to 60 seconds old.
   counted, and nothing marks the pane.
 - The Codex cap is not covered yet (see the table).
 - The Vibe hook is added to `hooks.toml` in the Vibe home folder when Agent
-  Manager starts: three tables whose names start with `am-spawn-guard`,
-  appended after whatever the file holds. Vibe reads its hooks when it
+  Manager starts: the three tables `am-spawn-guard-pre-tool`,
+  `am-spawn-guard-pre-agent` and `am-spawn-guard-post-agent`, appended after
+  whatever the file holds. The file is replaced in one step, with its mode
+  kept; a link stays a link. Vibe reads its hooks when it
   starts, so a Vibe pane that was already running is limited only after it is
   relaunched. Nothing is written when the file does not parse, when it
-  defines `hooks` in another form than `[[hooks]]` tables, or when it holds
-  such tables for another script path (for example from a second Agent
-  Manager that shares the Vibe home); Vibe panes then show "subagents not
-  counted: the spawn hook is not installed" (see the server log). To let the
-  server install again, remove the `am-spawn-guard` tables by hand and
-  restart it. The server does not install when `AM_VIBE_SPAWN_GUARD=0` is
+  defines `hooks` in another form than `[[hooks]]` tables, when it changed
+  while the server was installing, or when it already holds one of the three
+  tables but not all three, or with another script path (for example from a
+  second Agent Manager that shares the Vibe home). Vibe panes then show
+  "subagents not counted: the spawn hook is not installed"; the reason is in
+  the pane's tooltip and in the server log. To let the server install again,
+  remove the three tables by hand and restart it. The server does not install when `AM_VIBE_SPAWN_GUARD=0` is
   set, when it runs inside an Agent Manager pane, or when its data folder is
-  in the system temp folder.
+  in the system temp folder (unless the Vibe home is in the temp folder too,
+  as in a test).
 - A Vibe pane shows "subagents not counted: the spawn hook has not reported
   yet" until its hook has called Agent Manager, which it does at the start
   of each turn. If the text stays after a prompt, the hook is not running:
-  relaunch the pane, and see the process-shape limit below.
+  relaunch the pane, and see the process-shape limit below. A pane whose
+  hook worked and then stops shows the same text about a minute after its
+  next turn began without a call; the server log says so once.
 - The Vibe hook was built from recorded Vibe 3.2.7 hook calls and has not
   yet run in a live Vibe pane.
 - A Vibe subagent that makes no tool call and gets no message for
@@ -394,8 +403,8 @@ The Codex started total can be up to 60 seconds old.
 - The Vibe hook accepts one process shape (the hook under `vibe-app-server`
   under `vibe-rs`). If a Vibe update changes it, Vibe subagents are no longer
   counted: a pane launched after the update shows "subagents not counted:
-  the spawn hook has not reported yet", a pane that reported before it keeps
-  its last count until it is relaunched.
+  the spawn hook has not reported yet", and so does a pane that reported
+  before it, about a minute after its next turn.
 
 See also [ADR 0001](docs/adr/0001-resource-guard.md) and the
 [spawn-guard hook](docs/development.md#spawn-guard-hook).

@@ -151,9 +151,13 @@ not seen).
 report its start and end. A child's own `pre_tool` reports it as seen; after a
 report that reached AM the next one waits 5 minutes (marker files in
 `$AM_VIBE_SEEN_DIR`, a private folder AM makes per pane launch and removes
-when the pane exits). The root's `pre_agent` posts `hello`: until a call of
-the launch arrives, the pane shows "subagents not counted: the spawn hook has
-not reported yet". The timeouts are those of the Claude script (3 s for the
+when the pane exits; the folder's name carries the server's pid, and a server
+start removes the folders of servers that no longer run). The root's
+`pre_agent` posts `hello`: until a call of the launch arrives, the pane shows
+"subagents not counted: the spawn hook has not reported yet". The same text
+returns when a turn began more than 60 s after the last call and 60 s have
+passed since (`SILENT_AFTER_MS` in `server/src/spawn-guard.js`; the turn time
+is the transcript's last prompt time). The timeouts are those of the Claude script (3 s for the
 acquire, 2 s otherwise; registered 6 s and 3 s), and it fails open the same way. Vibe gives a hook no pid of the CLI, so the script accepts
 one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
 `vibe-rs`, which must be the pane root or its direct child.
@@ -161,16 +165,25 @@ one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
 **Install.** `installVibeSpawnGuardHook` (`server/src/runner.js`, the work is in
 `server/src/vibe-spawn-guard-install.js`)
 appends three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in
-the Vibe home (`$VIBE_HOME`, else `~/.vibe`) at start. The existing content is kept and
-the tables follow it. It writes nothing when the file does not parse, when
-`hooks` is defined in another form than `[[hooks]]` tables (such a file cannot
-take them; add the tables by hand), or when it holds such tables that are incomplete or name another script
-path. Complete tables are left as they are, without a log line. A
-server that runs inside an Agent Manager pane (`AM_ID` is set), with
-`AM_VIBE_SPAWN_GUARD=0`, or with its data folder in the system temp folder
-does not install: a test or dev server must not
-change the operator's Vibe hooks. The test runner sets that variable for
-every suite.
+the Vibe home (`$VIBE_HOME`, else `~/.vibe`) at start. The existing text is
+kept and the tables follow it. The new text is written to a temp file beside
+the target (`hooks.toml.am-tmp-<pid>-<random>`, the target's mode, synced) and
+renamed over it; a link is followed, also one whose target does not exist yet.
+It writes nothing when the file does not parse, when `hooks` is defined in
+another form than `[[hooks]]` tables (such a file cannot take them; add the
+tables by hand), when the file changed between the read and the rename, or
+when it holds one of AM's three table names but not all three with this
+script path. Only those three exact names count as AM's. Three complete
+tables are left as they are, without a log line. Each skip is logged, and
+its reason is the `detail` of the pane's `hook-not-installed`. Temp files
+older than 10 minutes are removed at the next install.
+
+The server does not install in three cases, so that a test or dev server
+cannot change the operator's Vibe hooks: `AM_VIBE_SPAWN_GUARD=0` (the test
+runner sets it for every suite), a server inside an Agent Manager pane
+(`AM_ID` is set), and a data folder in the system temp folder. The third
+does not apply when the Vibe home is in the temp folder too: such a home is a
+test's own.
 
 **Vibe gates.** The Vibe script exits 0 with empty stdout unless `AM_ID`,
 `AM_RUN_ID`, `AM_PANE_PID` and `AM_PORT` pass the same checks, `AM_CLI` is

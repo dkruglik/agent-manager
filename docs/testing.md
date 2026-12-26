@@ -58,9 +58,11 @@ Every suite also runs with `AM_VIBE_SPAWN_GUARD=0` (only the exact value `0`
 switches it off), so a test server never adds the spawn-guard tables to your
 Vibe `hooks.toml`. Two more rules cover a suite run directly: a server whose
 data folder is in the system temp folder does not add them, and neither does
-a server started inside an Agent Manager pane. A test checks this for the suites in
-`server/test` that start the server with `spawn(`: each names a temporary data
-folder or sets the switch. A dev server started by
+a server started inside an Agent Manager pane. A test checks this for every file in
+`server/test`, `server/` and `web/test` that starts `src/index.js`: each makes
+its data folder with `mkdtemp`, or sets the switch to `0` in the server's
+environment. One suite (`spawn-guard-http`) lets its server install, into a
+Vibe home it made in the temp folder. A dev server started by
 hand outside a pane, with a real data folder, does add them, to `$VIBE_HOME`
 or `~/.vibe`.
 
