@@ -139,9 +139,11 @@ check('first sample failed: null figures, stale true', JSON.stringify([firstFail
 check('first sample failed: state and sampledAt null', JSON.stringify([firstFailed.memory.state, firstFailed.memory.sampledAt]), '[null,null]');
 const raised = await agentResources({ id: 'c', cli: 'claude' }, ports({ settingsOf: () => ({ ...settings, memorySoftBytes: 3 * GIB, memoryHardBytes: 4 * GIB }) }));
 check('state follows the limits of this request', raised.memory.state, 'ok');
-console.log('  scenario: a Vibe pane reports all four subagent values as null (no hook yet)');
+console.log('  scenario: a Vibe pane counts subagents through its hook, and says so when the hook is missing');
 const vibe = await agentResources({ id: 'v', cli: 'vibe' }, ports());
-check('vibe subagents all null', JSON.stringify(vibe.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null }));
+check('vibe subagents are counted like claude\'s', JSON.stringify(vibe.subagents), JSON.stringify(claude.subagents));
+const vibeNoHook = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => 'hook-not-installed' }));
+check('vibe without its hook: nulls with the reason', JSON.stringify(vibeNoHook.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' }));
 console.log('  scenario: the Codex total is cached for 60 s and skipped for a session with no running host');
 let clock = 1000, reads = 0;
 const cache = createCodexTotalCache({ roster: async () => { reads++; return { agents: [{}, {}] }; }, now: () => clock, log: () => {} });

@@ -140,7 +140,7 @@ const defaultJobs = (() => {
  * so the probe is forced off last, whatever the caller's shell has.
  * BIND_HOST is forced to loopback, so no test server listens on a wildcard address.
  */
-export const suiteEnv = (env = {}, base = process.env) => ({ ...base, ...env, AM_CLAUDE_MODEL_PROBE: '0', BIND_HOST: '127.0.0.1' });
+export const suiteEnv = (env = {}, base = process.env) => ({ ...base, ...env, AM_CLAUDE_MODEL_PROBE: '0', AM_VIBE_SPAWN_GUARD: '0', BIND_HOST: '127.0.0.1' });
 
 /** Runs one command; resolves { code, signal, output, secs, timedOut }. */
 function runTask(task, { stream, env }) {

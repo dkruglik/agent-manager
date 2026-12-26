@@ -11,8 +11,8 @@ import { PANE_STATE } from './pane-memory.js';
 // AM counts live subagents (alive is a number). `memory` is null with no local
 // PTY host or before the first sample; when that first sample failed it is an
 // object with null figures and `stale: true`.
-// Only Claude has a spawn hook; a Vibe pane must not read as "0 of 3", which
-// would look guarded. The same goes for a Claude pane launched without the hook
+// Claude and Vibe have a spawn hook; a pane of another CLI must not read as "0 of 3",
+// which would look guarded. The same goes for a Claude or Vibe pane launched without the hook
 // installed (`spawnInstalled(id)` is false or a reason string): its counter would
 // read 0 of 3 while nothing is counted; it carries `reason` beside the nulls:
 // 'hook-not-installed' (the hook is missing) or 'hook-tools-missing' (`jq` or
@@ -59,13 +59,14 @@ export async function agentResources(session, { readMemory, readSpawn, settingsO
   const cfg = settingsOf(session);
   let subagents = { alive: null, total: null, limit: null, unguardedAllows: null };
   // spawnInstalled gives true, null, or the reason (false reads as 'hook-not-installed').
-  const status = session.cli === 'claude' ? spawnInstalled(session.id) : null;
+  const counted = session.cli === 'claude' || session.cli === 'vibe';
+  const status = counted ? spawnInstalled(session.id) : null;
   const hookMissing = status === false || typeof status === 'string';
   const m = isAgentCli(session.cli) || session.cli === 'shell' ? readMemory(session.id) : null;
   if (hookMissing) {
     // The same nulls as an uncounted CLI, plus the reason, so the client can say why.
     subagents.reason = status === 'hook-tools-missing' ? status : 'hook-not-installed';
-  } else if (session.cli === 'claude') {
+  } else if (counted) {
     const s = readSpawn(session);
     subagents = { alive: s.alive, total: s.total, limit: s.limit, unguardedAllows: s.unguardedAllows };
   } else if (session.cli === 'codex') {

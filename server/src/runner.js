@@ -11,7 +11,7 @@ import fsp from 'node:fs/promises';
 import { remoteState, setPaused } from './remote.js';
 import { fxSessionForPid } from './fx-process.js';
 import { cursorChatForPid, cursorRepin } from './cursor-conversation.js';
-import { vibeSessionForPid, vibeRepin, vibeSessionDir } from './vibe-conversation.js';
+import { vibeSessionForPid, vibeRepin, vibeSessionDir, vibeHome } from './vibe-conversation.js';
 import { procIdentity } from './proc-util.js';
 import { cliById, cliVersion, isRemote, launchFlags, INTERNAL_HOST, PORT, STATE_DIR, WORKSPACES_DIR } from './config.js';
 import { update, list } from './sessions.js';
@@ -29,6 +29,7 @@ import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
 import { withCpuHints } from './resources.js';
 import { createPaneMemorySampler, createSamplingLoop, TOTAL_STATE } from './pane-memory.js';
+import { installVibeSpawnGuard, removeVibeSeenMarkers, vibeGuardInstallRefusal } from './vibe-spawn-guard-install.js';
 import { readProcessTree, readProcessSnapshot, sliceTree, readStartTime } from './proc-tree.js';
 import { createMemoryEnforcer } from './memory-enforcer.js';
 import { createSpawnGuard } from './spawn-guard.js';
@@ -1593,6 +1594,7 @@ const REPIN_HOOK = 'am-repin-hook.sh';
 const INPUT_HOOK = 'am-input-required-hook.sh';
 const APPROVAL_HOOK = 'am-claude-approval-hook.sh';
 const SPAWN_GUARD_HOOK = 'am-spawn-guard-hook.sh';
+const VIBE_SPAWN_GUARD_HOOK = 'am-vibe-spawn-guard-hook.sh';
 // Subagent guard events as [event, matcher, timeout in seconds]. PreToolUse, PostToolUse and
 // PostToolUseFailure are limited to the Agent tool by matcher; the script decides the rest per event.
 // The PreToolUse timeout covers the script's worst case: 3 s for the acquire post, 1 s for the
@@ -1644,9 +1646,17 @@ export function warnIfToolsMissing({ lookup = onPath, now = Date.now, warn = con
 
 // True when the last install found or wrote the hook entries (the spawn-guard ones included).
 let spawnGuardHookInstalled = false;
+let vibeSpawnGuardInstalled = false;
+/** Adds the subagent guard tables to Vibe's user-level hooks.toml (see vibe-spawn-guard-install.js). */
+export function installVibeSpawnGuardHook(file = path.join(vibeHome(), 'hooks.toml'), command = shq(appScript(VIBE_SPAWN_GUARD_HOOK))) {
+  const refusal = vibeGuardInstallRefusal();
+  if (refusal) console.warn(`[vibe] spawn-guard hook not installed: ${refusal}; subagents are not limited in Vibe panes`);
+  vibeSpawnGuardInstalled = refusal ? false : installVibeSpawnGuard({ file, command });
+  return vibeSpawnGuardInstalled;
+}
 // The PATH checked is the server's; the pane's login shell may change it.
-function spawnGuardLaunchStatus() {
-  if (!spawnGuardHookInstalled) return 'hook-not-installed';
+function spawnGuardLaunchStatus(cli) {
+  if (!(cli === 'vibe' ? vibeSpawnGuardInstalled : spawnGuardHookInstalled)) return 'hook-not-installed';
   return warnIfToolsMissing() ? true : 'hook-tools-missing';
 }
 const hooksSkipped = (why) => console.warn(`[claude] hooks not installed (repin, input-required, approval and spawn-guard): ${why}; subagents are not limited in Claude panes`);
@@ -2655,7 +2665,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
-    spawnGuardHook: spawnGuardLaunchStatus(), // true, or the reason the pane is not limited
+    spawnGuardHook: spawnGuardLaunchStatus(session.cli), // true, or the reason the pane is not limited
     pty: term,
     vt,
     cols,
@@ -2768,6 +2778,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     paneMemory.clear(session.id);
     memoryEnforcer.clear(session.id);
     spawnGuard.clear(session.id);
+    if (host.cli === 'vibe') removeVibeSeenMarkers(host.runId);
     guardIgnoredLogged.delete(session.id);
     if (host.resizeCapture) {
       clearCaptureTimers(host.resizeCapture);

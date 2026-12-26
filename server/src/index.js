@@ -48,7 +48,7 @@ import {
   attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
-  installClaudeRepinHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
+  installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession, setResourceGuardSource, paneMemoryRead, paneMemoryTotal,
 } from './runner.js';
 import { vibeTranscriptPath, vibeTranscriptWithMarker } from './vibe-conversation.js';
@@ -124,6 +124,7 @@ readMarks.init();
 // discovery must refuse to guess. Both installers are non-fatal; the existing
 // fallback remains available if either cannot be installed.
 installClaudeRepinHook();
+installVibeSpawnGuardHook();
 // Repair Claude's restored workspace trust and answer its bypass-mode warning
 // before any sessions start. The runner checks the exact folder on each launch.
 trustWorkspacesRoot();
@@ -4103,7 +4104,7 @@ api.put('/api/agents/:id/resource-guard', (req, res) => {
   res.json({ resourceGuard: body, effective: effectiveResourceGuard(instance, body) });
 });
 
-// Slot events from the Claude spawn hook (the only one built). Only `acquire` is a decision;
+// Slot events from the Claude and the Vibe spawn hook. Only `acquire` is a decision;
 // every other event answers allow and the hook ignores the answer. The hook sends
 // from=$AM_ID, which must be this agent; a stale run id is allowed and not counted.
 api.post('/api/agents/:id/spawn-guard', async (req, res) => {
