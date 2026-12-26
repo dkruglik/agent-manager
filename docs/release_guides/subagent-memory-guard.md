@@ -129,7 +129,7 @@ Or deploy the previous build. The hook entries left in Claude's `settings.json` 
 
 ## Known limits
 
-- TODO(operator): Vibe spawn hook (plan it-7) is not built. It needs a signed-in Vibe on the host to probe its hook format. Decide who signs in and when to run that iteration.
+- TODO(operator): the Vibe spawn hook is built and tested against recorded Vibe 3.2.7 payloads, but it has not run in a live Vibe pane. After deploy, relaunch each Vibe pane (Vibe reads its hooks at start), then run manual check 1 in a Vibe pane. Three open questions are answered only by that run: whether a subagent's own tool calls carry its session id, what a cancelled subagent reports, and what a finished subagent reports when it gets another message.
 - TODO(operator): Codex native subagent cap (plan it-8) is not built. The key belongs in Codex's managed config, which needs an image change that was not approved in this run. Approve the image change or drop the iteration.
 - TODO(operator): run the four manual checks above after deploy; none was run in the build run.
 - If the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures until "Guard enabled" is ticked in Settings or the file is corrected. Check after deploy that Settings shows no problem note (check 1).

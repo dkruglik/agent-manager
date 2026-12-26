@@ -246,7 +246,7 @@ included. When the limit is reached, the next spawn is denied with:
 <n> subagents are alive; wait for one to finish, then retry.
 ```
 
-Only Claude's subagents are counted and denied. Vibe, Codex, Cursor and the
+Claude's and Vibe's subagents are counted and denied. Codex, Cursor and the
 other CLIs report the subagent values as not counted.
 
 While the total memory limit is reached, a spawn is denied with:
@@ -319,7 +319,7 @@ The Codex started total can be up to 60 seconds old.
 | CLI | Memory limits | Subagent limit |
 | --- | --- | --- |
 | Claude | yes | counted and limited, through a hook |
-| Vibe | yes | not yet: the hook is not built, so its subagents are not counted or limited |
+| Vibe | yes | counted and limited, through a hook |
 | Codex | yes | not yet: the native cap is not applied; the started total is shown |
 | Cursor | yes | no, by design |
 | Antigravity, opencode, pi, Hermes, OpenClaw, fx | sampled, marked, notified; never stopped | no |
@@ -365,7 +365,19 @@ The Codex started total can be up to 60 seconds old.
 - On a host that hides `/proc` entries from the server's user, the memory of a
   hidden process and everything it starts (for example `sudo`) is not
   counted, and nothing marks the pane.
-- Vibe subagents and the Codex cap are not covered yet (see the table).
+- The Codex cap is not covered yet (see the table).
+- The Vibe hook is added to `hooks.toml` in the Vibe home folder when Agent
+  Manager starts: three tables whose names start with `am-spawn-guard`,
+  appended after whatever the file holds. Vibe reads its hooks when it
+  starts, so a Vibe pane that was already running is limited only after it is
+  relaunched. If the file does not parse, or holds such tables for another
+  script path, nothing is written and Vibe panes show "subagents not
+  counted: the spawn hook is not installed" (see the server log).
+- A Vibe subagent that makes no tool call and gets no message for
+  `staleSlotSecs` loses its slot while it may still run.
+- The Vibe hook accepts one process shape (the hook under `vibe-app-server`
+  under `vibe-rs`). If a Vibe update changes it, Vibe subagents are no longer
+  counted and the count stays at 0.
 
 See also [ADR 0001](docs/adr/0001-resource-guard.md) and the
 [spawn-guard hook](docs/development.md#spawn-guard-hook).

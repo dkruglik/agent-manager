@@ -39,8 +39,8 @@ export default function ResourceGuardSettings({ value, onChange: save, flag, pro
       <div className="s-help">
         Caps the live subagents of a session and the memory of each pane. Over a limit AM refuses the spawn or stops the
         heaviest process. Memory limits stop only Claude, Codex, Cursor and Vibe; other agent CLIs and shell panes are
-        sampled and marked, never stopped. Only Claude's subagents are counted and denied. Changes apply to running
-        panes at the next sample. A Claude pane shows "subagents not counted" when the spawn hook is not installed (see
+        sampled and marked, never stopped. Only Claude's and Vibe's subagents are counted and denied. Changes apply to running
+        panes at the next sample. A Claude or Vibe pane shows "subagents not counted" when the spawn hook is not installed (see
         the server log; fix the cause and restart Agent Manager) or when jq or curl is missing on the server's PATH
         (install it and relaunch the pane). A login profile that changes PATH inside the pane is not seen.
       </div>

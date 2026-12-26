@@ -145,6 +145,24 @@ or curl is missing" instead; install the tool and relaunch the pane (checked at
 each launch, 60 second cache; a `PATH` changed by a login profile in the pane is
 not seen).
 
+`scripts/am-vibe-spawn-guard-hook.sh` is the Vibe hook. On `pre_tool` for
+`agents.spawn` it asks for a slot and prints Vibe's deny JSON
+(`{"decision":"deny","reason":…}`). A child's `pre_agent` and `post_agent`
+report its start and end; a child's own `pre_tool` reports it as seen, at most
+once per 5 minutes (marker files in `$TMPDIR/am-vibe-seen-<run id>`, removed
+when the pane exits). Vibe gives a hook no pid of the CLI, so the script accepts
+one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
+`vibe-rs`, which must be the pane root or its direct child.
+
+**Install.** `installVibeSpawnGuardHook` (`server/src/vibe-spawn-guard-install.js`)
+appends three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in
+the Vibe home (`$VIBE_HOME`, else `~/.vibe`) at start. It changes no existing
+byte, and writes nothing when the file does not parse or already holds such
+tables. A server that runs inside an Agent Manager pane (`AM_ID` is set), or
+with `AM_VIBE_SPAWN_GUARD=0`, does not install: a test or dev server must not
+change the operator's Vibe hooks. The test runner sets that variable for
+every suite.
+
 **Gates.** The script exits 0 with empty stdout unless all of these hold:
 `AM_ID` and `AM_RUN_ID` are set and contain only letters, digits, `_` and `-`;
 `AM_PANE_PID` and `AM_PORT` are numbers; `AM_CLI` is `claude`; `jq` and `curl`

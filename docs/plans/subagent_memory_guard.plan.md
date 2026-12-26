@@ -24,8 +24,8 @@ todos:
     content: "Claude hook script on PreToolUse, PostToolUse and PostToolUseFailure (matcher Agent), SubagentStart, SubagentStop and Stop, limited to the pane's own CLI, installed append-only. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-7-vibe-hook
-    content: "One more Vibe probe after the operator signs Vibe in again; Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Blocked 2026-12-23: needs a signed-in Vibe on the host for the live probe; not started."
-    status: pending
+    content: "Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Built 2026-12-26 from the payloads the it-1 probe recorded; tests pass. Open: the live probe (a child's own tool calls, a cancelled child, a second message) and manual run 1 in a Vibe pane; both need the deployed build and a relaunched Vibe pane."
+    status: in_progress
   - id: it-8-codex-cap
     content: "Codex native cap agents.max_concurrent_threads_per_session at the default limit in the managed config; dropped if Codex rejects the key. Blocked 2026-12-23: the cap is a config.toml key that needs an image change, which was not approved; not started."
     status: pending
@@ -67,7 +67,7 @@ from the code, this section wins.
 |---|---|
 | it-0, it-1 | Completed (approvals and probes) |
 | it-2 to it-6, it-9 | Built and tested |
-| it-7 Vibe hook | **Not built.** Blocked: the probe needs a signed-in Vibe on the host |
+| it-7 Vibe hook | **Built 2026-12-26**, not yet run in a live Vibe pane. Script, installer and tests are in; the `seen` event is built on the unprobed assumption of section 11. Open: the live probe and manual run 1 in a Vibe pane |
 | it-8 Codex cap | **Not built.** Blocked: the key belongs in the image's managed config, and that image change was not approved |
 | it-10 | README, ADR, release guide and the regression test are written. Full `npm run verify` on `0ed06ea` (2026-12-25): 328 of 330 suites pass; `removed-gemini-cli` and `trace-images` fail, as they do on `main`. Open: the four manual runs of section 10 |
 
@@ -79,15 +79,25 @@ of section 2 was written into the plan by commits of 2026-12-23 14:17 and
 14:26 UTC, so it is one day ahead of the commit dates. The approvals came
 before the build.
 
-Consequences of it-7 and it-8 being open, wherever the body says otherwise:
+Consequences of it-7 being unprobed and it-8 being open, wherever the body
+says otherwise:
 
-- Every sentence about the Vibe hook (`scripts/am-vibe-spawn-guard-hook.sh`,
-  `~/.vibe/hooks.toml`, the `seen` event sent by Vibe, the Vibe halves of
-  REQ-6, REQ-7, REQ-8, REQ-9, REQ-10 and REQ-22) describes planned work. The file
-  `server/test/vibe-spawn-guard-hook.test.mjs` does not exist yet.
-- A Vibe pane gets the memory budget and no spawn limit. Its
-  `resources.subagents.alive` and `total` are `null` and the header says
-  "subagents not counted", like Cursor.
+- The Vibe hook (`scripts/am-vibe-spawn-guard-hook.sh`) and its installer
+  (`server/src/vibe-spawn-guard-install.js`) are built and tested with the
+  it-1 payloads and stand-in processes
+  (`server/test/vibe-spawn-guard-hook.test.mjs`,
+  `server/test/vibe-spawn-guard-install.test.mjs`). The installer test is a
+  file of its own, not part of the hook test as section 9 lists it.
+- Not observed in a live Vibe pane: that a child's own tool calls carry its
+  `session_id` (the `seen` event), what a cancelled child fires, and what a
+  finished child fires on another message. The probe could not run on
+  2026-12-26: a running Vibe reads its hooks only at start, and a new Vibe
+  pane stopped at Vibe's update dialog, which the API cannot answer.
+- Added to the plan's design: a server that runs inside an Agent Manager
+  pane (`AM_ID` set) or with `AM_VIBE_SPAWN_GUARD=0` does not install the
+  Vibe tables, so a test or dev server cannot change the operator's Vibe
+  hooks. AM tables that name another script path are left alone and
+  reported, and the pane then shows "subagents not counted".
 - `codex-requirements.toml` is unchanged; REQ-13 is not met, and
   `server/test/repin.test.mjs` holds no Codex-cap test.
 - Manual run 1 of section 10 is run in a Claude pane only until it-7 is built.
@@ -396,7 +406,7 @@ server/src/pane-memory.js            process tree walk, RSS sum, peak, limit sta
 server/src/memory-enforcer.js        stage decisions, protected set, signal port
 server/src/spawn-guard.js            per-session slots: acquire, start, stop, reconcile
 scripts/am-spawn-guard-hook.sh       Claude hook
-scripts/am-vibe-spawn-guard-hook.sh  Vibe hook (it-7, not built)
+scripts/am-vibe-spawn-guard-hook.sh  Vibe hook (it-7)
 ```
 
 Changed files: `server/src/runner.js` (start and stop the sampler with the
@@ -826,10 +836,10 @@ instance `memoryTotalBytes`:
 }
 ```
 
-- `alive`: a number for Claude panes, and for Vibe panes once it-7 is built;
+- `alive`: a number for Claude panes, and for Vibe panes;
   `null` for every other CLI, and with a `reason` when the Claude hook is
   not active.
-- `total`: Claude (and Vibe after it-7) from the guard, Codex from the roster, `null` for
+- `total`: Claude (and Vibe) from the guard, Codex from the roster, `null` for
   every other CLI.
 - `memory` is `null` for a session with no local PTY host, and for a pane
   that has not been sampled yet.
@@ -986,7 +996,7 @@ Implementation: `scripts/am-spawn-guard-hook.sh`, entries and their own
 presence check in `installClaudeRepinHook`, the real `readSidecar` and
 `readLastWrote` ports.
 
-**it-7-vibe-hook** - **Not built (blocked).** Precondition: the operator has signed Vibe in again
+**it-7-vibe-hook** - **Built 2026-12-26; the live probe is open.** Precondition for the probe: the operator has signed Vibe in again
 (`vibe --setup`). First, read-only, the probe that could not run in it-1: a
 child that runs a shell command, with a logging user-level hook in a
 temporary `VIBE_HOME` that holds no copy of the sign-in files. It records
@@ -1060,12 +1070,12 @@ No privacy notice: no personal data is added.
 
 - Unit: settings, sampler, enforcer and slots with injected ports and clock.
 - Integration: the endpoint and the settings routes over HTTP; the hook
-  scripts (the Claude one is built, the Vibe one comes with it-7) against a fixture server with the recorded probe payloads; one real
+  scripts (Claude and Vibe) against a fixture server with the recorded probe payloads; one real
   `/proc` read.
 - Regression: delegation outcome with a denied spawn.
 - Full: `npm run verify`.
 - Manual 1 (not run yet): a prompt that asks for 6 parallel subagents, in a
-  Claude pane, and in a Vibe pane once it-7 is built. Pass: `resources.subagents.alive` never exceeds 3 in a 1 s
+  Claude pane, and in a Vibe pane. Pass: `resources.subagents.alive` never exceeds 3 in a 1 s
   poll of `GET /api/agents/:id`, all 6 tasks finish, the transcript shows the
   deny reason at least once, and `alive` is 0 at the end.
 - Manual 2 (not run yet): in an agent pane, have the agent start a process that holds more
@@ -1276,11 +1286,11 @@ statted at most once a minute per pane, and only for live slots past
 | REQ-3 | "only the 1.8 GiB child and its own descendants get `SIGTERM`" | `server/test/memory-enforcer.test.mjs` | it-4 |
 | REQ-4 | "the pane is stopped and the operator is notified" | `server/test/memory-enforcer.test.mjs` | it-4 |
 | REQ-5 | "no signal is sent" | `server/test/memory-enforcer.test.mjs` | it-4 |
-| REQ-6 | "the answer is `deny` with the reason" | `server/test/spawn-guard.test.mjs`, `spawn-guard-http.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-5, it-6, it-7 |
-| REQ-7 | "a new spawn is allowed", "B is dropped" | `server/test/spawn-guard.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-5, it-6, it-7 |
-| REQ-8 | "the session reports 0 alive" | `server/test/spawn-guard.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-5, it-7 |
-| REQ-9 | "exits 0 with no decision output" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built), `spawn-guard-http.test.mjs` | it-5, it-6, it-7 |
-| REQ-10 | "the AM tables appear once" | `server/test/repin.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-6, it-7 |
+| REQ-6 | "the answer is `deny` with the reason" | `server/test/spawn-guard.test.mjs`, `spawn-guard-http.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-6, it-7 |
+| REQ-7 | "a new spawn is allowed", "B is dropped" | `server/test/spawn-guard.test.mjs`, `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-6, it-7 |
+| REQ-8 | "the session reports 0 alive" | `server/test/spawn-guard.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-5, it-7 |
+| REQ-9 | "exits 0 with no decision output" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs`, `spawn-guard-http.test.mjs` | it-5, it-6, it-7 |
+| REQ-10 | "the AM tables appear once" | `server/test/repin.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-6, it-7 |
 | REQ-11 | "the answer is HTTP 400", "it is allowed" | `server/test/resource-guard-config.test.mjs`, `resource-guard-api.test.mjs`, `memory-enforcer.test.mjs`, `spawn-guard.test.mjs` | it-2, it-4, it-5 |
 | REQ-12 | "it is denied, and another session's 2nd spawn is allowed" | `server/test/resource-guard-api.test.mjs`, `spawn-guard.test.mjs` | it-2, it-5 |
 | REQ-13 | "`agents.max_concurrent_threads_per_session` is 3" | `server/test/repin.test.mjs` (the Codex-cap test comes with it-8, not built) | it-8 |
@@ -1292,7 +1302,7 @@ statted at most once a minute per pane, and only for live slots past
 | REQ-19 | "the 1.6 GiB pane is the only target", "nothing is signalled or stopped" | `server/test/pane-memory.test.mjs`, `memory-enforcer.test.mjs`, `spawn-guard.test.mjs` | it-3, it-4, it-5 |
 | REQ-20 | "no signal is sent" | `server/test/pane-memory.test.mjs`, `memory-enforcer.test.mjs` | it-3, it-4 |
 | REQ-21 | "the answer is HTTP 403", "the answer is HTTP 400" | `server/test/spawn-guard-http.test.mjs`, `claude-spawn-guard-hook.test.mjs` | it-5, it-6 |
-| REQ-22 | "the hook posts nothing" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` (it-7, not built) | it-6, it-7 |
+| REQ-22 | "the hook posts nothing" | `claude-spawn-guard-hook.test.mjs`, `vibe-spawn-guard-hook.test.mjs` | it-6, it-7 |
 
 ## Assumptions and open questions
 
