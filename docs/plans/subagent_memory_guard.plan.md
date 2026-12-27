@@ -24,7 +24,7 @@ todos:
     content: "Claude hook script on PreToolUse, PostToolUse and PostToolUseFailure (matcher Agent), SubagentStart, SubagentStop and Stop, limited to the pane's own CLI, installed append-only. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-7-vibe-hook
-    content: "Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Built 2026-12-26 from the payloads the it-1 probe recorded; tests pass. A live probe with a logging hook (2026-12-26) confirmed the hook calls, a child's session_id on its own tool calls and the process shape. Open: three probe questions (a cancelled child, a message to a finished child, where Vibe shows a hook's stderr line) and manual run 1 with AM's own hook in a Vibe pane, which needs the deployed build and a relaunched Vibe pane."
+    content: "Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Built 2026-12-26 from the payloads the it-1 probe recorded; tests pass. A live probe with a logging hook (2026-12-26) confirmed the hook calls, a child's session_id on its own tool calls and the hook's process chain on a first launch. Open, all for the next live Vibe session alongside manual run 1 (deployed build, relaunched Vibe pane): manual run 1 with AM's own hook; a cancelled child; a message to a finished child; where Vibe shows a hook's stderr line; a live process tree of a Vibe pane, first launch and resumed, to replace the written it-4 fixture; the long-lived helpers under an idle pane's app server, for processNames; a vibe -p from the pane's tool shell posting nothing."
     status: in_progress
   - id: it-8-codex-cap
     content: "Codex native cap agents.max_concurrent_threads_per_session at the default limit in the managed config; dropped if Codex rejects the key. Blocked 2026-12-23: the cap is a config.toml key that needs an image change, which was not approved; not started."
@@ -67,7 +67,7 @@ from the code, this section wins.
 |---|---|
 | it-0, it-1 | Completed (approvals and probes) |
 | it-2 to it-6, it-9 | Built and tested |
-| it-7 Vibe hook | **Built 2026-12-26**. Script, installer and tests are in; a live probe with a logging hook confirmed the hook calls, the `seen` assumption and the process shape. Open: AM's own hook in a live Vibe pane (manual run 1), and three probe questions (cancelled child, message to a finished child, stderr) |
+| it-7 Vibe hook | **Built 2026-12-26**. Script, installer and tests are in; a live probe with a logging hook confirmed the hook calls, the `seen` assumption and the hook's process chain on a first launch. Open, for the next live Vibe session alongside manual run 1: AM's own hook in a live Vibe pane (manual run 1); a cancelled child; a message to a finished child; stderr; a live process tree, first launch and resumed, to replace the written it-4 fixture; the idle pane's helper processes; the `vibe -p` check |
 | it-8 Codex cap | **Not built.** Blocked: the key belongs in the image's managed config, and that image change was not approved |
 | it-10 | README, ADR, release guide and the regression test are written. Full `npm run verify` on `d588891` (2026-12-27, after review round 19): 331 of 333 suites pass; `removed-gemini-cli` and `trace-images` fail, as they do on `main`. Open: the four manual runs of section 10 |
 
@@ -95,9 +95,14 @@ means, wherever the body says otherwise:
   (`child-<hex>`) and the root's as `parent_session_id`; a child's own tool
   calls carry the child's `session_id` (the `seen` event holds); every hook
   ran as `sh` under `vibe-app-server` under `vibe-rs`, the pane root, with
-  `AM_ID` set. Still not observed: what a cancelled child fires, what a
-  finished child fires on another message, where Vibe shows a hook's stderr
-  line, and AM's own hook with a denied spawn (it needs this build deployed).
+  `AM_ID` set. Still not observed, all for the next live Vibe session
+  alongside manual run 1 (it needs this build deployed): AM's own hook with a
+  denied spawn; what a cancelled child fires; what a finished child fires on
+  another message; where Vibe shows a hook's stderr line; a pane's full
+  process tree, first launch and resumed, which replaces the written it-4
+  fixture; the long-lived helpers under an idle pane's app server, for
+  `processNames`; and that a `vibe -p` from the pane's tool shell posts
+  nothing.
 - Added to the plan's design after review round 11: the root's `pre_agent`
   posts `hello`, and a Vibe pane reads "subagents not counted" (reason
   `hook-silent`) until a hook call of its launch arrives; the `seen` markers
@@ -1030,10 +1035,16 @@ presence check in `installClaudeRepinHook`, the real `readSidecar` and
 **it-7-vibe-hook** - **Built 2026-12-26; live probe run 2026-12-26.** The probe
 used a logging user-level hook in a live Vibe 3.2.7 pane. It confirmed that a
 child's `pre_tool` carries the child's `session_id` (so the `seen` event
-holds), the `parent_session_id` on the child's `pre_agent`, and the process
-shape ("Build status"). Still open, for a later probe: what fires when a
-child is cancelled, what fires when a finished child gets another message,
-and where Vibe shows a hook's stderr line. Tests first, new
+holds), the `parent_session_id` on the child's `pre_agent`, and the hook's process
+chain on a first launch ("Build status"). Still open, all for the next live
+Vibe session alongside manual run 1 (deployed build, relaunched Vibe pane):
+what fires when a child is cancelled; what fires when a finished child gets
+another message; where Vibe shows a hook's stderr line; recording the live
+process tree of a Vibe pane, first launch and resumed, to replace the written
+fixture of it-4; listing the long-lived helpers under an idle pane's app
+server for `processNames`; and checking that a `vibe -p` started from the
+pane's tool shell posts nothing (the stand-in test below covers the shape).
+Tests first, new
 `server/test/vibe-spawn-guard-hook.test.mjs`, with the probe payloads as
 fixtures. The lines below give the behaviours as first written, not the test titles:
 - "pre_tool for agents.spawn posts acquire; a deny answer prints Vibe's deny JSON with the reason" (REQ-6)
@@ -1044,10 +1055,7 @@ fixtures. The lines below give the behaviours as first written, not the test tit
 - "an unreachable AM allows the spawn" (REQ-9)
 - "a hook whose ancestry is sh, vibe-app-server, vibe-rs under the pane root posts; the same chain under a tool shell posts nothing" (REQ-22), run with real processes: the test starts the script under stand-in processes with those names
 - "a nested vibe-rs whose parent is a tool shell named sh posts nothing" (REQ-22)
-Not done in the 2026-12-26 probe, and open: recording the live process tree
-of a Vibe pane, first launch and resumed, to replace the written fixture of
-it-4, and checking that a `vibe -p` started from the pane's tool shell posts
-nothing (the stand-in test above covers the shape). That a real Vibe pane
+That a real Vibe pane
 posts at all is part of manual run 1 (section 10), not of this test list.
 The installer tests are in `server/test/vibe-spawn-guard-install.test.mjs`:
 - "the AM hook tables are added once and other content is kept" (REQ-10)
@@ -1109,7 +1117,11 @@ No privacy notice: no personal data is added.
 - Manual 1 (not run yet): a prompt that asks for 6 parallel subagents, in a
   Claude pane, and in a Vibe pane. Pass: `resources.subagents.alive` never exceeds 3 in a 1 s
   poll of `GET /api/agents/:id`, all 6 tasks finish, the transcript shows the
-  deny reason at least once, and `alive` is 0 at the end.
+  deny reason at least once, and `alive` is 0 at the end. In the same live
+  Vibe session, with a logging hook beside AM's: the open it-7 items (section
+  9 it-7: a cancelled child, a message to a finished child, the stderr line,
+  the live process tree that replaces the it-4 fixture, the idle pane's
+  helpers, the `vibe -p` check).
 - Manual 2 (not run yet): in an agent pane, have the agent start a process that holds more
   than the soft limit: the pane is marked and one notification arrives.
 - Manual 3 (not run yet): with the soft limit lowered to 300 MiB and the hard limit to
@@ -1347,7 +1359,7 @@ statted at most once a minute per pane, and only for live slots past
 - Assumption: a Vibe child that gets another message fires `pre_agent`
   again with the same `session_id` (Vibe's hook scope is per turn,
   `vibe/app_server/_local_client_hooks.py:402`; not probed: the it-7 probe
-  of 2026-12-26 did not answer it, and it stays open for a later probe). If
+  of 2026-12-26 did not answer it, and it stays open for the next live Vibe session alongside manual run 1). If
   it fires nothing, the stopped-key start rule has no Vibe
   case and the known limit on messaged children is rewritten there.
 - Assumption: a Vibe child that is cancelled fires no `post_agent`. Its slot
