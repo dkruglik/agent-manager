@@ -59,5 +59,5 @@ create a cgroup per pane.
   Codex's multi-agent version 2, `features.multi_agent_v2.max_concurrent_threads_per_session = 4`
   (root included) in `/etc/codex/managed_config.toml`, which no user, project
   or command-line config overrides (Codex's requirements file has no such key).
-  Fixed at image build. The image installs the latest Codex, so a live check
-  after each rebuild proves the cap still applies. Cursor has memory limits only, by design.
+  Fixed at image build. The image installs the latest Codex, so the cap must be
+  checked live after each rebuild (release guide). Cursor has memory limits only, by design.

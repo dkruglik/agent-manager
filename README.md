@@ -377,8 +377,8 @@ The Codex started total can be up to 60 seconds old.
   which the image installs from `codex-managed-config.toml`:
   `agents.max_concurrent_threads_per_session = 3`, and for Codex's
   multi-agent version 2 `features.multi_agent_v2.max_concurrent_threads_per_session = 4`
-  (that count includes the root thread). No user, project or command-line
-  config overrides this file. It is fixed at image build: the subagent limit
+  (that count includes the root thread). No user, project, profile or
+  command-line config overrides this file. It is fixed at image build: the subagent limit
   in Settings and the per-agent override do not change it, and Agent Manager
   shows no live count for Codex (`alive` is null). A server started outside
   the image gets no Codex cap. The image installs the latest Codex, and only

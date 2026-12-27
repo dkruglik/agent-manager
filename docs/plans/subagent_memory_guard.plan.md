@@ -27,7 +27,7 @@ todos:
     content: "Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Built 2026-12-26 from the payloads the it-1 probe recorded; tests pass. A live probe with a logging hook (2026-12-26) confirmed the hook calls, a child's session_id on its own tool calls and the hook's process chain on a first launch. Open, all for the next live Vibe session alongside manual run 1 (deployed build, relaunched Vibe pane): manual run 1 with AM's own hook; a cancelled child; a message to a finished child; where Vibe shows a hook's stderr line; a live process tree of a Vibe pane, first launch and resumed, to replace the written it-4 fixture; the long-lived helpers under an idle pane's app server, for processNames; a vibe -p from the pane's tool shell posting nothing."
     status: in_progress
   - id: it-8-codex-cap
-    content: "Codex native cap agents.max_concurrent_threads_per_session = 3 in codex-managed-config.toml, installed by the image as /etc/codex/managed_config.toml (Codex's requirements file has no agents key). Built 2026-12-27 after the operator approved the image change. Open: a check with a real Codex after the image rebuild (release guide)."
+    content: "Codex native cap in codex-managed-config.toml, installed by the image as /etc/codex/managed_config.toml (Codex's requirements file has no agents key): agents.max_concurrent_threads_per_session = 3 for multi-agent version 1 and features.multi_agent_v2.max_concurrent_threads_per_session = 4 (root included) for version 2. Built 2026-12-27 after the operator approved the image change; checked with Codex 0.180.0 in a throwaway container. Open: a Codex pane with 6 subagents, and the check again for each new Codex (release guide, Manual 5)."
     status: completed
   - id: it-9-visibility
     content: "API fields on GET /api/agents and GET /api/agents/:id; terminal pane header and Settings group. Built on feature/subagent-memory-guard (2026-12-23)."
@@ -134,12 +134,15 @@ wherever the body says otherwise:
   `/etc/codex/managed_config.toml`, not in `codex-requirements.toml` as
   sections 6 and 9 first said: Codex's requirements file
   (`ConfigRequirementsToml`) has no `agents` key. Codex reads the managed
-  file on Linux above every other layer. In both multi-agent versions the
-  key caps open subagent threads at 3 (version 2 adds the root thread).
-  Version 2 reads `[features.multi_agent_v2] max_concurrent_threads_per_session`
+  file on Linux above every other layer. Version 1 reads
+  `agents.max_concurrent_threads_per_session` (3 subagents). Version 2 reads `[features.multi_agent_v2] max_concurrent_threads_per_session`
   first, so the managed file sets it too, at 4 (root and 3 subagents). Codex
   merges a user's `multi_agent_v2 = true` or `false` with that table as its
-  switch, so the managed table does not turn version 2 on or off.
+  switch, and with no user setting version 2 stays off, so the managed table
+  does not turn version 2 on or off. Checked live: a user, profile
+  (`<name>.config.toml` with `--profile`) or command-line (`-c`) value of 0
+  for either key is refused without the managed file and has no effect with
+  it.
   `server/test/repin.test.mjs` checks the file and the Dockerfile line.
 - Manual run 1 of section 10 was not yet run in a Vibe pane.
 
@@ -1080,9 +1083,10 @@ Implementation: `scripts/am-vibe-spawn-guard-hook.sh`, the installer. The
 hook tables are non-strict, so a hook failure allows the call.
 
 **it-8-codex-cap** - **Built 2026-12-27** (image change approved by the operator
-that day). Tests first, additions to `server/test/repin.test.mjs`: "the
-managed config caps open subagent threads at 3, in both multi-agent versions, and sets
-nothing else" and "the image installs it
+that day). Tests first, additions to `server/test/repin.test.mjs`: "managed
+config: version 1 caps subagent threads at 3", "managed config: version 2
+caps threads at 4, the root and 3 subagents", "managed config: sets nothing
+else" and "the image installs it
 where Codex reads managed config" (REQ-13); `server/test/dev-preview.test.mjs`
 fails while a Dockerfile COPY is missing from `REBUILD_FILES`.
 Implementation: a new `codex-managed-config.toml`, a `COPY` to
@@ -1155,7 +1159,11 @@ No privacy notice: no personal data is added.
 - Manual 5 (after each image rebuild): the Codex cap check of the release
   guide. Run once on 2026-12-27 against Codex 0.180.0 in a throwaway
   container: both managed keys are read (0 refused, 3 and 4 accepted, user
-  values of 0 lose, the user's version 2 switch is kept); a Codex pane with 6 parallel subagents is not run yet.
+  values of 0 lose, the user's version 2 switch is kept, and with no user
+  setting version 2 stays off; profile and `-c` values of 0 lose too). A
+  Codex pane with 6 parallel subagents is not run yet; it covers version 1,
+  which is on by default, and is repeated once with
+  `[features] multi_agent_v2 = true` in the user's config for version 2.
 
 ## 11. Out of scope / future
 
@@ -1280,7 +1288,9 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
   subagent threads per session at 3, the default limit.
   - Scenario: *Given* the image's `codex-managed-config.toml`, installed as
     `/etc/codex/managed_config.toml`, *When* it is read, *Then*
-    `agents.max_concurrent_threads_per_session` is 3. [Resource utilization]
+    `agents.max_concurrent_threads_per_session` is 3 and
+    `features.multi_agent_v2.max_concurrent_threads_per_session` is 4 (the
+    root and 3 subagents). [Resource utilization]
 - **REQ-14** `GET /api/agents` and `GET /api/agents/:id` shall report, per
   agent, subagents alive, total started, the limit and unguarded allows, and
   memory now, at peak, the limits and the state; `alive` and `total` shall be
@@ -1365,7 +1375,7 @@ statted at most once a minute per pane, and only for live slots past
 | REQ-10 | "the AM tables appear once" | `server/test/repin.test.mjs`, `vibe-spawn-guard-install.test.mjs` | it-6, it-7 |
 | REQ-11 | "the answer is HTTP 400", "it is allowed" | `server/test/resource-guard-config.test.mjs`, `resource-guard-api.test.mjs`, `memory-enforcer.test.mjs`, `spawn-guard.test.mjs` | it-2, it-4, it-5 |
 | REQ-12 | "it is denied, and another session's 2nd spawn is allowed" | `server/test/resource-guard-api.test.mjs`, `spawn-guard.test.mjs` | it-2, it-5 |
-| REQ-13 | "`agents.max_concurrent_threads_per_session` is 3" | `server/test/repin.test.mjs` "the managed config caps open subagent threads at 3, in both multi-agent versions, and sets nothing else", "the image installs it where Codex reads managed config"; that Codex applies it only by the live check (release guide, section 10 Manual 5) | it-8 |
+| REQ-13 | "`agents.max_concurrent_threads_per_session` is 3 and `features.multi_agent_v2.max_concurrent_threads_per_session` is 4" | `server/test/repin.test.mjs` "managed config: version 1 caps subagent threads at 3", "managed config: version 2 caps threads at 4, the root and 3 subagents", "managed config: sets nothing else", "the image installs it where Codex reads managed config"; that Codex applies it only by the live check (release guide, section 10 Manual 5) | it-8 |
 | REQ-14 | "`{ alive: 2, total: 5, limit: 3, unguardedAllows: 0 }`" | `server/test/agent-list.test.mjs` | it-9 |
 | REQ-15 | "a mark with a text label" | `web/test/paneResources.test.mjs` | it-9 |
 | REQ-16 | "the outcome is `completed`" | `server/test/delegation-pipeline.test.mjs` | it-10 |

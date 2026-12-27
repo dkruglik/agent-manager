@@ -8,12 +8,13 @@
 # in Settings and the per-agent override do not change it, and Agent Manager
 # does not count Codex subagents.
 [agents]
-# Multi-agent version 1, and version 2 when the key below is not set. The old
-# name of this key is max_threads.
+# Multi-agent version 1 (version 2 reads the key below first). The old name of
+# this key is max_threads.
 max_concurrent_threads_per_session = 3
 
 # Multi-agent version 2 reads its own key first and counts the root thread:
 # 4 = the root and 3 subagents. Setting it here does not turn version 2 on or
-# off; Codex keeps a user's `multi_agent_v2 = true` or `false` as the switch.
+# off: Codex keeps a user's `multi_agent_v2 = true` or `false` as the switch,
+# and with no user setting version 2 stays off (checked with Codex 0.180.0).
 [features.multi_agent_v2]
 max_concurrent_threads_per_session = 4
