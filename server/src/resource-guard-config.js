@@ -172,7 +172,7 @@ export function effectiveResourceGuard(instance, override, { onIgnored } = {}) {
  * Who switched the guard, for the keeper's log line: 'save' when this settings save sent
  * `resourceGuard.enabled`, or when the stored guard was invalid (`storedInvalid`): such a save writes
  * the whole guard, from the last good value or the defaults (or, while there never was a good value
- * and it sent no guard, writes the invalid one back, which logs nothing). Else 'read': the stored value
+ * and it sent no guard or the placeholder back, writes the invalid one back, which logs nothing). Else 'read': the stored value
  * decided, also for a partial guard.
  */
 export const guardSwitchSource = (body, storedInvalid = false) => (storedInvalid || (body?.resourceGuard && Object.hasOwn(body.resourceGuard, 'enabled')) ? 'save' : 'read');

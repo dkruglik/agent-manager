@@ -162,7 +162,7 @@ export function sweepVibeSeenDirs({ tmpdir = os.tmpdir(), alive = pidAlive, log 
       try { st = fs.lstatSync(dir); } catch (e) { if (e.code !== 'ENOENT') log(`[vibe] the marker folder ${dir} was not checked: ${e.message}`); continue; }
       if (!st.isDirectory() || st.uid !== process.getuid?.()) continue;
       removeVibeSeenDir(dir, { log });
-      if (fs.lstatSync(dir, { throwIfNoEntry: false }) === undefined) removed += 1;
+      try { if (fs.lstatSync(dir, { throwIfNoEntry: false }) === undefined) removed += 1; } catch (e) { log(`[vibe] the marker folder ${dir} was not checked after its removal: ${e.message}`); }
     }
   } catch (e) { log(`[vibe] old marker folders were not checked: ${e.message}`); }
   return removed;

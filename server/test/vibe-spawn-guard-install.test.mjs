@@ -290,6 +290,7 @@ test('each file that starts the server gives it a data folder made in the temp f
   assert.equal(safe('// DATA_DIR: the temp one\nconst root = fs.mkdtempSync(x);\nconst env = { DATA_DIR: process.env.DATA_DIR };'), false, 'a comment or an inherited value does not count');
   assert.equal(safe('const root = fs.mkdtempSync(x);\nconst env = { url: "http://h", DATA_DIR: root };'), true, 'a URL in a string is no comment');
   assert.equal(safe('const DATA_DIR = fs.mkdtempSync(x);\nconst env = { DATA_DIR };'), true, 'the shorthand names a traced variable');
+  assert.equal(safe('const DATA_DIR = process.env.DATA_DIR;\nconst env = { DATA_DIR };'), false, 'a shorthand for an inherited value');
   const { suiteEnv } = await import('../../scripts/run-suites.mjs');
   assert.equal(suiteEnv({}, {}).AM_VIBE_SPAWN_GUARD, '0');
   assert.equal(suiteEnv({ AM_VIBE_SPAWN_GUARD: '1' }, {}).AM_VIBE_SPAWN_GUARD, '0', 'a suite cannot switch it on');
@@ -353,10 +354,7 @@ test('a Vibe home in the temp folder whose hooks.toml, or the home itself, links
   fs.symlinkSync(os.homedir(), linkedHome);
   const toExisting = path.join(tmp, 'to-existing');
   fs.mkdirSync(toExisting);
-  fs.symlinkSync(path.join(os.homedir(), '.bashrc-am-test-existing-target'), path.join(toExisting, 'hooks.toml'));
-  const existing = path.join(os.homedir(), '.bashrc-am-test-existing-target');
-  fs.writeFileSync(existing, '');
-  t.after(() => fs.rmSync(existing, { force: true }));
+  fs.symlinkSync(process.execPath, path.join(toExisting, 'hooks.toml')); // an existing file outside, nothing written
   assert.match(vibeGuardInstallRefusal(tmpData, toExisting), /system temp folder/, 'a link to an existing file outside');
   assert.match(vibeGuardInstallRefusal(tmpData, linkedHome), /system temp folder/);
   const plain = path.join(tmp, 'plain');
