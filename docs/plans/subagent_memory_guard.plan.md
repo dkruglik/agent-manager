@@ -493,9 +493,10 @@ with) can be chosen with its subtree.
 Vibe (the first two read on this host, the third from Vibe's installed
 `_background_worker_process.py:29`, a long-lived helper the app server
 starts); `codex*` (a prefix, the same test as `runner.js:1418`, so the two cannot
-disagree) and `cursor-agent` as assumptions. it-7's live recording
-lists every process under the app server of an idle Vibe pane, and each
-long-lived helper of Vibe found there is added to the names. A nested CLI that an
+disagree) and `cursor-agent` as assumptions. Open, for a later
+recording (the it-7 probe recorded only the hook chain): list every process
+under the app server of an idle Vibe pane and add each long-lived helper of
+Vibe found there to the names. A nested CLI that an
 agent starts through its tool shell is not the first on its path and its
 parent is a shell, so it is not protected.
 
@@ -504,8 +505,9 @@ Fixtures for it-4 (`server/test/fixtures/pane-process-trees.json`):
   this host (pid, parent, command name).
 - Vibe, first launch and resumed: written from the chain the probe recorded
   (section 1: `sh` under `vibe-app-server` under `vibe-rs`, with `vibe-rs` as
-  the root or under bash). it-7 records a live Vibe pane after the sign-in
-  and replaces the written fixture; a difference is fixed there.
+  the root or under bash). Open: the it-7 probe recorded only the hook chain
+  of a first launch, so the written fixture stays until a live Vibe pane,
+  first launch and resumed, is recorded; a difference is fixed then.
 - Codex, both shapes: written from `runner.js:1385-1389`.
 
 The panes the enforcer acts on are those for which the existing `isAgentCli`
@@ -775,8 +777,8 @@ names its own CLI, and the hook belongs to the pane's own CLI.
   fails the test, also when the tool shell is called `sh`: the walk stops at
   the first `vibe-rs` and never climbs past it. A child agent runs in the
   pane's own `vibe-app-server`, so its hooks pass. If a Vibe update changes
-  the shape, every hook goes silent; manual run 1 and the it-7 live
-  recording catch that: a pane launched after the update shows "not counted"
+  the shape, every hook goes silent; manual run 1, or a new live
+  recording, catches that: a pane launched after the update shows "not counted"
   (reason `hook-silent`); a pane that reported before it keeps its counts
   until it is relaunched.
 
@@ -1042,9 +1044,10 @@ fixtures. The lines below give the behaviours as first written, not the test tit
 - "an unreachable AM allows the spawn" (REQ-9)
 - "a hook whose ancestry is sh, vibe-app-server, vibe-rs under the pane root posts; the same chain under a tool shell posts nothing" (REQ-22), run with real processes: the test starts the script under stand-in processes with those names
 - "a nested vibe-rs whose parent is a tool shell named sh posts nothing" (REQ-22)
-Also in the probe step: the live process tree of a Vibe pane, first launch
-and resumed, replaces the written fixture of it-4, and a `vibe -p` started
-from the pane's tool shell is checked to post nothing. That a real Vibe pane
+Not done in the 2026-12-26 probe, and open: recording the live process tree
+of a Vibe pane, first launch and resumed, to replace the written fixture of
+it-4, and checking that a `vibe -p` started from the pane's tool shell posts
+nothing (the stand-in test above covers the shape). That a real Vibe pane
 posts at all is part of manual run 1 (section 10), not of this test list.
 The installer tests are in `server/test/vibe-spawn-guard-install.test.mjs`:
 - "the AM hook tables are added once and other content is kept" (REQ-10)
@@ -1343,8 +1346,9 @@ statted at most once a minute per pane, and only for live slots past
   child's `pre_agent` carries the root's as `parent_session_id`.
 - Assumption: a Vibe child that gets another message fires `pre_agent`
   again with the same `session_id` (Vibe's hook scope is per turn,
-  `vibe/app_server/_local_client_hooks.py:402`; not probed). it-7's probe
-  checks it; if it fires nothing, the stopped-key start rule has no Vibe
+  `vibe/app_server/_local_client_hooks.py:402`; not probed: the it-7 probe
+  of 2026-12-26 did not answer it, and it stays open for a later probe). If
+  it fires nothing, the stopped-key start rule has no Vibe
   case and the known limit on messaged children is rewritten there.
 - Assumption: a Vibe child that is cancelled fires no `post_agent`. Its slot
   is then dropped by the sweep, up to `staleSlotSecs` after it was last

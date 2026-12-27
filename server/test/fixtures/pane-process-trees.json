@@ -1,5 +1,5 @@
 {
- "_note": "claude-*: recorded read-only from live panes with readProcessTree on 2026-12-23. vibe-* and codex-*: written by hand from plan section 1 and runner.js:1385-1389; vibe-* is replaced by a live recording in it-7.",
+ "_note": "claude-*: recorded read-only from live panes with readProcessTree on 2026-12-23. vibe-* and codex-*: written by hand from plan section 1 and runner.js:1385-1389; the it-7 probe of 2026-12-26 recorded only the hook chain, so vibe-* stays written until a live Vibe pane is recorded.",
  "claude-first-launch": {
   "root": 1780,
   "source": "recorded",
