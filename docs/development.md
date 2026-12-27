@@ -170,15 +170,21 @@ appends three `[[hooks]]` tables named `am-spawn-guard-*` to `hooks.toml` in
 the Vibe home (`$VIBE_HOME`, else `~/.vibe`) at start. The existing text is
 kept and the tables follow it. The new text is written to a temp file beside
 the target (`hooks.toml.am-tmp-<pid>-<random>`, the target's mode, synced) and
-renamed over it; a link is followed, also one whose target does not exist yet.
+renamed over it; a link is followed, also one whose target does not exist yet
+(one level: in a chain of links to nothing, the last link is replaced).
 It writes nothing when the file does not parse, when `hooks` is defined in
 another form than `[[hooks]]` tables (such a file cannot take them; add the
-tables by hand), when the file changed between the read and the rename, or
+tables by hand), when the file changed between the read and a check just
+before the rename (an edit in the moment between that check and the rename is
+still lost), or
 when it holds one of AM's three table names but not all three with this
 script path. Only those three exact names count as AM's. Three complete
 tables are left as they are, without a log line. Each skip is logged, and
 its reason is the `detail` of the pane's `hook-not-installed`. Temp files
-older than 10 minutes are removed at the next install.
+older than 10 minutes are removed at the next install that writes the file;
+a folder that cannot be listed is logged and the install goes on. A Vibe home
+in the temp folder is installed into only when its `hooks.toml`, links
+followed, is in the temp folder too.
 
 The server does not install in three cases, so that a test or dev server
 cannot change the operator's Vibe hooks: `AM_VIBE_SPAWN_GUARD=0` (the test

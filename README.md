@@ -303,8 +303,9 @@ whose subagents AM does not count, and for a Claude or Vibe pane whose hook
 is not active: `reason` is `hook-not-installed` (the install failed at start, or the server
 did not install; `detail` then holds the server's reason when it has one),
 `hook-tools-missing` (`jq` or `curl` is not on the server's `PATH`) or, for
-Vibe, `hook-silent` (the hook has not called AM in this launch, or not for
-the pane's last turn). The header
+Vibe, `hook-silent` (the hook has not called AM in this launch, or not since
+a prompt that came more than 60 s after its last call, once 60 s have
+passed). The header
 then reads "subagents not counted: the spawn hook is not installed",
 "… jq or curl is missing" or "… the spawn hook has not reported yet"; its
 tooltip adds the server's reason for a hook that is not installed. `GET /api/agents` also returns
@@ -377,7 +378,8 @@ The Codex started total can be up to 60 seconds old.
   Manager starts: the three tables `am-spawn-guard-pre-tool`,
   `am-spawn-guard-pre-agent` and `am-spawn-guard-post-agent`, appended after
   whatever the file holds. The file is replaced in one step, with its mode
-  kept; a link stays a link. Vibe reads its hooks when it
+  kept; a link stays a link (a link to a missing file is followed one
+  level). Vibe reads its hooks when it
   starts, so a Vibe pane that was already running is limited only after it is
   relaunched. Nothing is written when the file does not parse, when it
   defines `hooks` in another form than `[[hooks]]` tables, when it changed
@@ -396,7 +398,9 @@ The Codex started total can be up to 60 seconds old.
   relaunch the pane, and see the process-shape limit below. A pane whose
   hook worked and then stops shows the same text about a minute after its
   next prompt (typed by Agent Manager, or Enter pressed in the pane) brought
-  no call; the server log says so once.
+  no call; the server log says so once. The text then still says "has not
+  reported yet", although the hook reported earlier: read it as "has not
+  reported for this turn".
 - The Vibe hook was built from recorded Vibe 3.2.7 hook calls. A logging
   hook in a live Vibe 3.2.7 pane confirmed those calls and the process
   shape; the hook itself, and a denied spawn, have not yet run in a live

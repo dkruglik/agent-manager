@@ -18,7 +18,7 @@ import { PANE_STATE } from './pane-memory.js';
 // read 0 of 3 while nothing is counted; it carries `reason` beside the nulls:
 // 'hook-not-installed' (the hook is missing; `detail` then holds the server's reason when it has one), 'hook-tools-missing' (`jq` or
 // `curl` is not on the server's PATH) or, for Vibe, 'hook-silent' (no hook call of
-// this launch has arrived, or none for the pane's last turn).
+// this launch has arrived, or none since a prompt that came more than 60 s after the last call, once 60 s have passed).
 // `spawnInstalled` is null when no pane runs.
 //
 // Three shapes share the name `resourceGuard` elsewhere: the instance settings
@@ -57,7 +57,9 @@ export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TO
   return read;
 }
 
-// `promptedAt` (ms or null): when the session's last turn began, from its transcript.
+// `promptedAt` (ms or null): when the session's last turn began: its transcript's last prompt time, or
+// when AM last typed a prompt into the pane (a Vibe journal has no prompt times).
+// `detail` goes to the pane's tooltip as is: it may hold a file path and a file system error text.
 export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal, spawnInstalled = () => null, spawnDetail = () => null }, { promptedAt = null } = {}) {
   const cfg = settingsOf(session);
   let subagents = { alive: null, total: null, limit: null, unguardedAllows: null };
