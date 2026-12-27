@@ -206,11 +206,15 @@ test('R10-S5: a read that ends a problem and changes enabled writes one line', (
 });
 
 // Review R11-S5.
-test('the switch is a save\'s only when the save sent `enabled`; the line that ends a problem names its source too', () => {
+test('the switch is a save\'s when the save sent `enabled` or replaced an invalid stored guard; the line that ends a problem names its source too', () => {
   assert.equal(guardSwitchSource({ resourceGuard: { enabled: false } }), 'save');
   assert.equal(guardSwitchSource({ resourceGuard: { maxLiveSubagents: 4 } }), 'read', 'a partial guard without enabled did not switch it');
   assert.equal(guardSwitchSource({ jobs: {} }), 'read');
   assert.equal(guardSwitchSource({ resourceGuard: null }), 'read');
+  // Review R15-I3: over an invalid stored guard the save writes the whole guard, from the last good value or the defaults.
+  assert.equal(guardSwitchSource({ resourceGuard: { maxLiveSubagents: 4 } }, true), 'save');
+  assert.equal(guardSwitchSource({ jobs: {} }, true), 'save', 'an omitted guard over an invalid one is rewritten by the save too');
+  assert.equal(guardSwitchSource({ jobs: {} }, false), 'read');
   const logs = [];
   const keeper = createResourceGuardKeeper({ log: (m) => logs.push(m) });
   keeper.normalize({ maxLiveSubagents: 0 });
