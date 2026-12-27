@@ -110,12 +110,13 @@ says otherwise:
   Vibe tables, so a test or dev server cannot change the operator's Vibe
   hooks. AM tables that name another script path are left alone and
   reported, and the pane then shows "subagents not counted".
-- Added after review round 14, on request: the pane's `hook-not-installed` carries the
-  server's reason as `detail`; only AM's three exact table names count as
-  AM's; the installer keeps the file's mode and a link, and does not overwrite a file that
-  changed between its read and a check just before the rename; marker folders of dead servers are
-  removed at start; after a lost save answer the page compares the guard it
-  sent with the stored one. Tests: `server/test/vibe-spawn-guard-hook.test.mjs`,
+- Added after review round 14, on request: the pane's `hook-not-installed`
+  carries the server's reason as `detail`; only AM's three exact table names
+  count as AM's; the installer keeps the file's mode and a link, and does not
+  overwrite a file that changed between its read and a check just before the
+  rename; marker folders of dead servers are removed at start; after a lost
+  save answer the page compares the guard it sent with the stored one. Tests:
+  `server/test/vibe-spawn-guard-hook.test.mjs`,
   `vibe-spawn-guard-install.test.mjs`, `spawn-guard.test.mjs`,
   `spawn-guard-http.test.mjs` (a Vibe pane through the real route),
   `web/test/guardPlaceholderSaves.test.mjs`, `paneResources.test.mjs`.
@@ -775,7 +776,9 @@ names its own CLI, and the hook belongs to the pane's own CLI.
   the first `vibe-rs` and never climbs past it. A child agent runs in the
   pane's own `vibe-app-server`, so its hooks pass. If a Vibe update changes
   the shape, every hook goes silent; manual run 1 and the it-7 live
-  recording catch that (the pane shows "not counted", reason `hook-silent`).
+  recording catch that: a pane launched after the update shows "not counted"
+  (reason `hook-silent`); a pane that reported before it keeps its counts
+  until it is relaunched.
 
 A `claude -p` or `vibe -p` started through a shell tool, and a CLI run
 outside AM, therefore take no slot.

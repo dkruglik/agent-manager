@@ -158,11 +158,13 @@ start removes the folders of servers that no longer run). The root's
 the launch the pane is counted until it is relaunched. AM cannot see when Vibe
 starts a turn (a Vibe journal has no prompt times, a prompt typed into a busy
 pane only queues, and keys typed in the pane cannot be told from answers to
-Vibe's questions), so it does not guess whether a later call is owed: rounds 15
-to 18 of the review found a false "silent" in each such guess. The timeouts are those of the Claude script (3 s for the
-acquire, 2 s otherwise; registered 6 s and 3 s), and it fails open the same way. Vibe gives a hook no pid of the CLI, so the script accepts
-one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
-`vibe-rs`, which must be the pane root or its direct child.
+Vibe's questions), so it does not guess whether a later call is owed (the
+plan's note on review round 18 records the attempts). The timeouts are those
+of the Claude script (3 s for the acquire, 2 s otherwise; registered 6 s and 3
+s), and it fails open the same way. Vibe gives a hook no pid of the CLI, so
+the script accepts one shape of ancestors: at most one `sh`, then
+`vibe-app-server`, then `vibe-rs`, which must be the pane root or its direct
+child.
 
 **Install.** `installVibeSpawnGuardHook` (`server/src/runner.js`, the work is in
 `server/src/vibe-spawn-guard-install.js`)

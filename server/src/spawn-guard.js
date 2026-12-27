@@ -20,7 +20,7 @@ export const denyText = (alive) => `${alive} subagents are alive; wait for one t
 const fresh = () => ({
   pending: new Map(), live: new Map(), total: 0, unguardedAllows: 0,
   known: new Map(), lastSweepAt: null, fullLogged: false,
-  reported: false, // reported: a hook call of this launch arrived
+  reported: false, // a hook call of this launch arrived
   // known: subagent id -> KEY_STATE, capped (spawn-guard-sync.js)
 });
 const isKey = (v) => typeof v === 'string' && v.length > 0;

@@ -376,20 +376,20 @@ The Codex started total can be up to 60 seconds old.
   Manager starts: the three tables `am-spawn-guard-pre-tool`,
   `am-spawn-guard-pre-agent` and `am-spawn-guard-post-agent`, appended after
   whatever the file holds. The file is replaced in one step, with its mode
-  kept; a link stays a link (a link to a missing file is followed one
-  level). Vibe reads its hooks when it
-  starts, so a Vibe pane that was already running is limited only after it is
-  relaunched. Nothing is written when the file does not parse, when it
-  defines `hooks` in another form than `[[hooks]]` tables, when it changed
-  while the server was installing, or when it already holds one of the three
-  tables but not all three, or with another script path (for example from a
-  second Agent Manager that shares the Vibe home). Vibe panes then show
-  "subagents not counted: the spawn hook is not installed"; the reason is in
-  the pane's tooltip and in the server log. To let the server install again,
-  remove the three tables by hand and restart it. The server does not install when `AM_VIBE_SPAWN_GUARD=0` is
-  set, when it runs inside an Agent Manager pane, or when its data folder is
-  in the system temp folder (unless the Vibe home and its `hooks.toml`, links followed, are in the
-  temp folder too, as in a test).
+  kept; a link stays a link (a link to a missing file is followed one level).
+  Vibe reads its hooks when it starts, so a Vibe pane that was already running
+  is limited only after it is relaunched. Nothing is written when the file
+  does not parse, when it defines `hooks` in another form than `[[hooks]]`
+  tables, when it changed while the server was installing, or when it already
+  holds one of the three tables but not all three, or with another script path
+  (for example from a second Agent Manager that shares the Vibe home). Vibe
+  panes then show "subagents not counted: the spawn hook is not installed";
+  the reason is in the pane's tooltip and in the server log. To let the server
+  install again, remove the three tables by hand and restart it. The server
+  does not install when `AM_VIBE_SPAWN_GUARD=0` is set, when it runs inside an
+  Agent Manager pane, or when its data folder is in the system temp folder
+  (unless the Vibe home and its `hooks.toml`, links followed, are in the temp
+  folder too, as in a test).
 - A Vibe pane shows "subagents not counted: the spawn hook has not reported
   yet" until its hook has called Agent Manager, which it does at the start
   of each turn. If the text stays after a prompt, the hook is not running:
