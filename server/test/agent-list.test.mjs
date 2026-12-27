@@ -148,11 +148,6 @@ const claudeQuiet = await agentResources({ id: 'c', cli: 'claude' }, ports({ spa
 check('claude is counted without a first call, as before', claudeQuiet.subagents.alive, 0);
 const vibeNoHook = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => 'hook-not-installed' }));
 check('vibe without its hook: nulls with the reason', JSON.stringify(vibeNoHook.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' }));
-const turnAsked = [];
-const turn = Date.UTC(2026, 11, 26, 9, 0, 0);
-await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => true, readSpawn: (_s, o) => { turnAsked.push(o); return { alive: 0, total: 0, limit: 3, unguardedAllows: 0, silent: false }; } }), { promptedAt: turn });
-await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => true, readSpawn: (_s, o) => { turnAsked.push(o); return { alive: 0, total: 0, limit: 3, unguardedAllows: 0, silent: true }; } }), { promptedAt: turn });
-check('the turn time reaches the guard for vibe only (claude makes no call per turn)', JSON.stringify(turnAsked), JSON.stringify([{ promptedAt: turn }, { promptedAt: null }]));
 const vibeWhy = await agentResources({ id: 'v', cli: 'vibe' }, ports({ spawnInstalled: () => 'hook-not-installed', spawnDetail: () => 'hooks.toml does not parse' }));
 check('a hook that was not installed carries the server\'s reason as detail', JSON.stringify(vibeWhy.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed', detail: 'hooks.toml does not parse' }));
 console.log('  scenario: the Codex total is cached for 60 s and skipped for a session with no running host');

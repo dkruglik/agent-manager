@@ -1108,7 +1108,6 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
   }
   cancelled();
   await sendInput(session.id, prompt, { confirmEcho: started && session.cli === 'opencode', runId });
-  promptSentAt.set(session.id, Date.now());
   return started;
 }
 
@@ -1118,13 +1117,6 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
 // in from one you abandoned months ago (see runstate.js). Throttled: this is
 // called per keystroke and each write lands on the FUSE bucket.
 const inputTouched = new Map(); // session id -> ms of the last recorded touch
-// When AM last typed a prompt into a pane (deliver: the API, the page's prompt box, a delegation, a
-// cron job). A Vibe journal records no prompt times, so this is the spawn guard's turn time for Vibe
-// (promptedAtOf). Keys typed straight into the pane's terminal do not count: an answer to Vibe's own
-// question, a slash command or a paste cannot be told from a prompt there, and a false turn would
-// show a working hook as silent. The quickstart path that boots and then types does not set it either;
-// Vibe panes get their first prompt with the launch.
-const promptSentAt = new Map(); // session id -> ms
 function touchInput(id) {
   const now = Date.now();
   if (now - (inputTouched.get(id) || 0) < 60_000) return;
@@ -1373,10 +1365,9 @@ async function agentEvidence(session, bulk) {
 // 30 s retry while no read was good): these GET paths do no file read. A hand
 // edit applies at the next of those moments.
 const codexTotal = createCodexTotalCache({ roster: subagentRoster });
-const promptedAtOf = (row, id) => Math.max(row.lastPromptAt ? Date.parse(row.lastPromptAt) : 0, promptSentAt.get(id) || 0) || null;
 const resourcePorts = (instance = resourceGuardKeeper.current()) => ({
   readMemory: paneMemoryRead,
-  readSpawn: (s, opts) => spawnGuard.read(s, opts),
+  readSpawn: (s) => spawnGuard.read(s),
   spawnInstalled: spawnGuardInstalled,
   spawnDetail: spawnGuardDetail,
   settingsOf: (s) => effectiveResourceGuard(instance, s.resourceGuard),
@@ -1405,7 +1396,7 @@ api.get('/api/agents', async (req, res) => {
     if (state !== null) row.state = state;
     row.trace = evidence.trace;
     row.activityError = evidence.error;
-    row.resources = await agentResources(s, ports, { promptedAt: promptedAtOf(row, s.id) });
+    row.resources = await agentResources(s, ports);
     return row;
     }));
     agents.push(...batch);
@@ -1436,7 +1427,7 @@ api.get('/api/agents/:id', async (req, res) => {
   row.trace = evidence.trace;
   row.activityError = evidence.error;
   row.digest = evidence.digest;
-  row.resources = await agentResources(s, resourcePorts(), { promptedAt: promptedAtOf(row, s.id) });
+  row.resources = await agentResources(s, resourcePorts());
   // Detail only (never agentRow, which the list shares): code and length, no text.
   row.busyLine = busyLine(s.id);
   res.json(row);
@@ -4547,7 +4538,6 @@ api.delete('/api/sessions/:id', async (req, res) => {
   order.drop(`s:${s.id}`);
   boards.sessionRemoved(s.id);
   store.remove(s.id);
-  promptSentAt.delete(s.id);
   terminalAttachmentInsertions.delete(s.id);
   try { await removeSessionAttachments(s.id); } catch (e) { console.error('[attachments.remove]', e && e.message); }
   res.json({ ok: true });

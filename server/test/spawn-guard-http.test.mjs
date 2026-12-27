@@ -9,7 +9,6 @@ import { spawn } from 'node:child_process';
 import { nativeFetch as fetch } from './native-client.mjs';
 import { freePort } from './free-port.mjs';
 import { cleanCliPath } from './clean-cli-path.mjs';
-import WebSocket from 'ws';
 
 const { SPACE_ID, AM_DISTRIBUTE_SKILLS, AM_ALLOW_MISSING_ORIGIN, ...BASE_ENV } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -244,23 +243,18 @@ test('a Vibe pane on a server that did not install the hook says so, with the se
   assert.deepEqual(row.body.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed', detail: 'AM_VIBE_SPAWN_GUARD is 0' });
 });
 
-// Review R15-I1: the turn time a Vibe pane reads by comes from the prompt AM typed, not from the journal
-// (a Vibe journal has no prompt times).
-test('a Vibe pane whose hook called once reads hook-silent a minute after a prompt that brought no call', async (t) => {
+// A Vibe pane whose hook said hello stays counted after prompts that bring no call (Review R18: AM cannot
+// see when Vibe starts a turn, so it does not guess).
+test('a Vibe pane whose hook called once stays counted after later prompts with no call', async (t) => {
   const env = await boot(t, { withVibe: true, vibeHook: true, movableClock: true });
-  const ahead = () => clockAhead(env);
   await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
-  await ahead(); // the next turn begins more than 60 s after the last call
+  await clockAhead(env);
   const sent = await env.call(`/api/sessions/${env.id}/input`, { body: { text: 'next task' }, headers: env.operator });
   assert.equal(sent.status, 200, JSON.stringify(sent.body));
-  const soon = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
-  assert.equal(soon.body.resources.subagents.alive, 0, 'the call may still come');
-  await ahead();
-  const later = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
-  assert.equal(later.body.resources.subagents.reason, 'hook-silent', JSON.stringify(later.body.resources.subagents));
-  await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
-  const back = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
-  assert.equal(back.body.resources.subagents.alive, 0, 'a call ends the silence');
+  await clockAhead(env);
+  await clockAhead(env);
+  const row = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.deepEqual(row.body.resources.subagents, { alive: 0, total: 0, limit: 3, unguardedAllows: 0 });
 });
 
 test('a Vibe pane whose hook the installer skipped carries the skip\'s reason as detail', async (t) => {
@@ -278,27 +272,3 @@ test('a server that installs the Vibe hook removes, at start, the marker folders
   assert.equal(fs.existsSync(dead), false);
 });
 
-// Review R16-I1, R17-I1/I2: keys typed in the pane itself start no turn (an answer to Vibe's question,
-// a slash command or a paste cannot be told from a prompt there); a prompt AM types does.
-test('in a Vibe pane keys typed into the terminal start no turn; a prompt Agent Manager types does', async (t) => {
-  const env = await boot(t, { withVibe: true, vibeHook: true, movableClock: true });
-  const ws = new WebSocket(`ws://127.0.0.1:${env.port}/ws?session=${env.id}&cols=80&rows=24`, { headers: { 'x-am-request': '1' } });
-  t.after(() => ws.close());
-  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  const reason = async () => (await env.call(`/api/agents/${env.id}`, { method: 'GET' })).body.resources.subagents.reason;
-  await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
-  await clockAhead(env);
-  // The frames are sent before the input below, on the same connection order the server reads them in.
-  for (const d of ['an answer to a question\r', '/status\r', 'next task\r']) ws.send(JSON.stringify({ t: 'i', d }));
-  const sent = await env.call(`/api/sessions/${env.id}/input`, { body: { text: 'probe of order' }, headers: env.operator });
-  assert.equal(sent.status, 200);
-  await clockAhead(env);
-  assert.equal(await reason(), 'hook-silent', 'the prompt AM typed began a turn');
-  await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
-  await clockAhead(env);
-  for (const d of ['an answer to a question\r', 'next task\r']) ws.send(JSON.stringify({ t: 'i', d }));
-  await env.call(`/api/agents/${env.id}`, { method: 'GET' }); // a request after the frames
-  await clockAhead(env);
-  await clockAhead(env);
-  assert.equal(await reason(), undefined, 'keys typed in the pane began no turn');
-});

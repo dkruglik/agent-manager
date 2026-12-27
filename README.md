@@ -303,9 +303,7 @@ whose subagents AM does not count, and for a Claude or Vibe pane whose hook
 is not active: `reason` is `hook-not-installed` (the install failed at start, or the server
 did not install; `detail` then holds the server's reason when it has one),
 `hook-tools-missing` (`jq` or `curl` is not on the server's `PATH`) or, for
-Vibe, `hook-silent` (the hook has not called AM in this launch, or not since
-a prompt that came more than 60 s after its last call, once 60 s have
-passed). The header
+Vibe, `hook-silent` (the hook has not called AM in this launch). The header
 then reads "subagents not counted: the spawn hook is not installed",
 "… jq or curl is missing" or "… the spawn hook has not reported yet"; its
 tooltip adds the server's reason for a hook that is not installed. `GET /api/agents` also returns
@@ -390,18 +388,15 @@ The Codex started total can be up to 60 seconds old.
   the pane's tooltip and in the server log. To let the server install again,
   remove the three tables by hand and restart it. The server does not install when `AM_VIBE_SPAWN_GUARD=0` is
   set, when it runs inside an Agent Manager pane, or when its data folder is
-  in the system temp folder (unless the Vibe home is in the temp folder too,
-  as in a test).
+  in the system temp folder (unless the Vibe home and its `hooks.toml`, links followed, are in the
+  temp folder too, as in a test).
 - A Vibe pane shows "subagents not counted: the spawn hook has not reported
   yet" until its hook has called Agent Manager, which it does at the start
   of each turn. If the text stays after a prompt, the hook is not running:
-  relaunch the pane, and see the process-shape limit below. A pane whose
-  hook worked and then stops shows the same text about a minute after its
-  next prompt typed by Agent Manager (from the API, the page's prompt box, a
-  delegation or a cron job) brought no call; a prompt typed straight into the
-  pane's terminal does not start this check; the server log says so once. The text then still says "has not
-  reported yet", although the hook reported earlier: read it as "has not
-  reported for this turn".
+  relaunch the pane, and see the process-shape limit below. Once the hook has
+  called in a launch, the pane is counted until it is relaunched: Agent
+  Manager cannot see when Vibe starts a turn, so a hook that stops working
+  later in a launch keeps showing its last counts until the relaunch.
 - The Vibe hook was built from recorded Vibe 3.2.7 hook calls. A logging
   hook in a live Vibe 3.2.7 pane confirmed those calls and the process
   shape; the hook itself, and a denied spawn, have not yet run in a live
@@ -411,8 +406,8 @@ The Codex started total can be up to 60 seconds old.
 - The Vibe hook accepts one process shape (the hook under `vibe-app-server`
   under `vibe-rs`). If a Vibe update changes it, Vibe subagents are no longer
   counted: a pane launched after the update shows "subagents not counted:
-  the spawn hook has not reported yet", and so does a pane that reported
-  before it, about a minute after its next turn.
+  the spawn hook has not reported yet"; a pane that reported before the
+  update keeps its last counts until it is relaunched.
 
 See also [ADR 0001](docs/adr/0001-resource-guard.md) and the
 [spawn-guard hook](docs/development.md#spawn-guard-hook).

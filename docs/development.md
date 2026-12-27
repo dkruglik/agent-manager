@@ -154,14 +154,12 @@ report that reached AM the next one waits 5 minutes (marker files in
 when the pane exits; the folder's name carries the server's pid, and a server
 start removes the folders of servers that no longer run). The root's
 `pre_agent` posts `hello`: until a call of the launch arrives, the pane shows
-"subagents not counted: the spawn hook has not reported yet". The same text
-returns when a turn began more than 60 s after the last call and 60 s have
-passed since (`SILENT_AFTER_MS` in `server/src/spawn-guard.js`; the turn time
-is the later of the transcript's last prompt time and the moment AM last typed a
-prompt into the pane; a Vibe journal has no prompt times, so for Vibe it is
-the second. Keys typed straight into the pane's terminal are not read for this:
-an answer to Vibe's question, a slash command or a paste cannot be told from
-a prompt there, and a false turn would show a working hook as silent). The timeouts are those of the Claude script (3 s for the
+"subagents not counted: the spawn hook has not reported yet". After a call of
+the launch the pane is counted until it is relaunched. AM cannot see when Vibe
+starts a turn (a Vibe journal has no prompt times, a prompt typed into a busy
+pane only queues, and keys typed in the pane cannot be told from answers to
+Vibe's questions), so it does not guess whether a later call is owed: rounds 15
+to 18 of the review found a false "silent" in each such guess. The timeouts are those of the Claude script (3 s for the
 acquire, 2 s otherwise; registered 6 s and 3 s), and it fails open the same way. Vibe gives a hook no pid of the CLI, so the script accepts
 one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
 `vibe-rs`, which must be the pane root or its direct child.

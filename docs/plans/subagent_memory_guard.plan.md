@@ -110,9 +110,7 @@ says otherwise:
   Vibe tables, so a test or dev server cannot change the operator's Vibe
   hooks. AM tables that name another script path are left alone and
   reported, and the pane then shows "subagents not counted".
-- Added after review round 14, on request: a Vibe pane whose hook called once
-  reads `hook-silent` again when a turn began more than 60 s after the last
-  call and 60 s have passed; the pane's `hook-not-installed` carries the
+- Added after review round 14, on request: the pane's `hook-not-installed` carries the
   server's reason as `detail`; only AM's three exact table names count as
   AM's; the installer keeps the file's mode and a link, and does not overwrite a file that
   changed between its read and a check just before the rename; marker folders of dead servers are
@@ -121,6 +119,11 @@ says otherwise:
   `vibe-spawn-guard-install.test.mjs`, `spawn-guard.test.mjs`,
   `spawn-guard-http.test.mjs` (a Vibe pane through the real route),
   `web/test/guardPlaceholderSaves.test.mjs`, `paneResources.test.mjs`.
+- Tried and removed after review round 18 (operator's decision, 2026-12-27):
+  reading a Vibe pane as `hook-silent` again when a later turn brought no
+  hook call. AM cannot see when Vibe starts a turn, and each guess gave a
+  false "silent" for a working hook. A pane is counted from its hook's first
+  call until it is relaunched.
 - `codex-requirements.toml` is unchanged; REQ-13 is not met, and
   `server/test/repin.test.mjs` holds no Codex-cap test.
 - Manual run 1 of section 10 was not yet run in a Vibe pane.
