@@ -1,6 +1,6 @@
 ---
 name: Subagent and memory guard per session
-overview: "Agent Manager (AM) guards every pane, whatever its prompts say. It samples the memory of each pane's process tree; a soft limit marks the pane and notifies; a hard limit, on agent panes only, stops the heaviest child and then the pane; a total limit across panes denies new subagents and acts on a heavy agent pane. A hook in Claude Code and Vibe asks AM before each subagent spawn, and AM denies it above 3 live subagents per session while the hook can reach AM. Codex gets its native thread cap at the default value. Built so far: everything except the Codex cap (it-8); the Vibe hook (it-7) is built and not yet run in a live Vibe pane; see 'Build status' in the body. The API and the UI show subagents alive, total started, and memory now and at peak. Reason: an unattended run started 12 subagents with 4 writing at once, and prompt rules cannot stop that."
+overview: "Agent Manager (AM) guards every pane, whatever its prompts say. It samples the memory of each pane's process tree; a soft limit marks the pane and notifies; a hard limit, on agent panes only, stops the heaviest child and then the pane; a total limit across panes denies new subagents and acts on a heavy agent pane. A hook in Claude Code and Vibe asks AM before each subagent spawn, and AM denies it above 3 live subagents per session while the hook can reach AM. Codex gets its native thread cap at the default value. Built: every iteration, the Codex cap (it-8) on 2026-12-27; the Vibe hook (it-7) is built and not yet run in a live Vibe pane; see 'Build status' in the body. The API and the UI show subagents alive, total started, and memory now and at peak. Reason: an unattended run started 12 subagents with 4 writing at once, and prompt rules cannot stop that."
 todos:
   - id: it-0-approvals
     content: "Approvals: decisions in section 2 accepted on 2026-12-22, 2026-12-23 and 2026-12-24; no new npm dependency"
@@ -27,8 +27,8 @@ todos:
     content: "Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Built 2026-12-26 from the payloads the it-1 probe recorded; tests pass. A live probe with a logging hook (2026-12-26) confirmed the hook calls, a child's session_id on its own tool calls and the hook's process chain on a first launch. Open, all for the next live Vibe session alongside manual run 1 (deployed build, relaunched Vibe pane): manual run 1 with AM's own hook; a cancelled child; a message to a finished child; where Vibe shows a hook's stderr line; a live process tree of a Vibe pane, first launch and resumed, to replace the written it-4 fixture; the long-lived helpers under an idle pane's app server, for processNames; a vibe -p from the pane's tool shell posting nothing."
     status: in_progress
   - id: it-8-codex-cap
-    content: "Codex native cap agents.max_concurrent_threads_per_session at the default limit in the managed config; dropped if Codex rejects the key. Blocked 2026-12-23: the cap is a config.toml key that needs an image change, which was not approved; not started."
-    status: pending
+    content: "Codex native cap agents.max_concurrent_threads_per_session = 3 in codex-managed-config.toml, installed by the image as /etc/codex/managed_config.toml (Codex's requirements file has no agents key). Built 2026-12-27 after the operator approved the image change. Open: a check with a real Codex after the image rebuild (release guide)."
+    status: completed
   - id: it-9-visibility
     content: "API fields on GET /api/agents and GET /api/agents/:id; terminal pane header and Settings group. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
@@ -68,7 +68,7 @@ from the code, this section wins.
 | it-0, it-1 | Completed (approvals and probes) |
 | it-2 to it-6, it-9 | Built and tested |
 | it-7 Vibe hook | **Built 2026-12-26**. Script, installer and tests are in; a live probe with a logging hook confirmed the hook calls, the `seen` assumption and the hook's process chain on a first launch. Open, for the next live Vibe session alongside manual run 1: AM's own hook in a live Vibe pane (manual run 1); a cancelled child; a message to a finished child; stderr; a live process tree, first launch and resumed, to replace the written it-4 fixture; the idle pane's helper processes; the `vibe -p` check |
-| it-8 Codex cap | **Not built.** Blocked: the key belongs in the image's managed config, and that image change was not approved |
+| it-8 Codex cap | **Built 2026-12-27** after the operator approved the image change: `codex-managed-config.toml` holds `[agents] max_concurrent_threads_per_session = 3` and the Dockerfile installs it as `/etc/codex/managed_config.toml`. Codex's requirements file has no `agents` key, so the cap is in the managed config layer, which overrides user, project and command-line config (Codex source, `codex-rs/config/src/loader`). Not tried with a real Codex: no Codex on this host; the release guide carries the check |
 | it-10 | README, ADR, release guide and the regression test are written. Full `npm run verify` on `d588891` (2026-12-27, after review round 19): 331 of 333 suites pass; `removed-gemini-cli` and `trace-images` fail, as they do on `main`. Open: the four manual runs of section 10 |
 
 Dates, from the commit history (UTC): `:check` round 8 passed on 2026-12-23
@@ -79,8 +79,8 @@ of section 2 was written into the plan by commits of 2026-12-23 14:17 and
 14:26 UTC, so it is one day ahead of the commit dates. The approvals came
 before the build.
 
-What the it-7 build and its live probe settled, and what it-8 being open
-means, wherever the body says otherwise:
+What the it-7 build and its live probe settled, and how it-8 was built,
+wherever the body says otherwise:
 
 - The Vibe hook (`scripts/am-vibe-spawn-guard-hook.sh`) and its installer
   (`server/src/vibe-spawn-guard-install.js`) are built and tested with the
@@ -130,8 +130,13 @@ means, wherever the body says otherwise:
   hook call. AM cannot see when Vibe starts a turn, and each guess gave a
   false "silent" for a working hook. A pane is counted from its hook's first
   call until it is relaunched.
-- `codex-requirements.toml` is unchanged; REQ-13 is not met, and
-  `server/test/repin.test.mjs` holds no Codex-cap test.
+- it-8: the cap is in a new `codex-managed-config.toml`, installed as
+  `/etc/codex/managed_config.toml`, not in `codex-requirements.toml` as
+  sections 6 and 9 first said: Codex's requirements file
+  (`ConfigRequirementsToml`) has no `agents` key. Codex reads the managed
+  file on Linux above every other layer. In both multi-agent versions the
+  key caps open subagent threads at 3 (version 2 adds the root thread).
+  `server/test/repin.test.mjs` checks the file and the Dockerfile line.
 - Manual run 1 of section 10 was not yet run in a Vibe pane.
 
 As built: where the code differs from, or adds to, the text below. Items 1 to
@@ -247,7 +252,8 @@ Findings of the investigation on 2026-12-22 (nothing was changed):
   entries alone; it returns early when its known hooks are present
   (`runner.js:1535`). The existing hook admits only the pane's own Claude
   process (`scripts/am-claude-approval-hook.sh:16-26`). Codex has one managed
-  hook (`codex-requirements.toml`, copied at image build, `Dockerfile:87`). AM
+  hook (`codex-requirements.toml`, copied at image build, `Dockerfile:87`); it-8
+  adds `codex-managed-config.toml` beside it. AM
   installs nothing for Vibe or Cursor.
 - **Host.** Linux only, in a container, `docker-init` as PID 1, no systemd.
   cgroup v2 is mounted read-only, the server runs as uid 1000 with no
@@ -386,7 +392,7 @@ Known limits, stated up front:
 | Hard-limit action | Accepted 2026-12-22: stop the heaviest descendant that is not the CLI (with its own descendants); if the pane is still a target afterwards, stop the pane. A pane is a target for its own hard limit or for the total (next rows) |
 | Hook cannot reach AM | Accepted 2026-12-22: allow the spawn and log it |
 | Default memory budget | Accepted 2026-12-22: soft 1.5 GiB, hard 2.5 GiB per pane |
-| CLI scope | Accepted 2026-12-22: hooks for Claude and Vibe; Codex gets the native cap; Cursor has the memory budget only. Built: the Claude hook and the Vibe hook; not built: the Codex cap (see "Build status") |
+| CLI scope | Accepted 2026-12-22: hooks for Claude and Vibe; Codex gets the native cap; Cursor has the memory budget only. Built: the Claude hook, the Vibe hook and the Codex cap (2026-12-27, see "Build status") |
 | Panes the hard limit acts on | Accepted 2026-12-23: agent CLIs only. A shell pane is sampled, marked and notified; AM never stops anything in it |
 | Total limit | Accepted 2026-12-23, bounded 2026-12-24: the sum counts every pane. At or above the total (default 4.5 GiB, kept) AM denies new spawns and notifies (at most once in 10 minutes). It runs the hard-limit action only on an agent pane that is itself at or above its soft limit: the heaviest of those. An agent pane under its soft limit is never stopped for the total. Author's reading of the decision, for the owner to confirm at the review: (a) with a per-agent override the heaviest pane of all can be under its raised soft limit, and the heaviest pane over its own soft limit is then taken; (b) the pane taken for the total goes through both stages, so it can be stopped while under its own hard limit; (c) while the total stays over its limit, agent panes over their soft limit are taken one after another |
 | Default subagent limit | 3 live subagents per session, nested ones included (from the task) |
@@ -446,7 +452,7 @@ host, clear state on exit, install the hooks), `server/src/index.js`
 (endpoint, override route, API fields, `resourceGuard` in `normalizeAmConfig`
 and `PUT /api/config`), `server/src/api-validation.js` (the key list of
 `/api/config`, line 130), `server/src/config.js` (`processNames`,
-`isAgentCli`), `codex-requirements.toml` (it-8, not built), `web/src/api.ts`
+`isAgentCli`), `codex-managed-config.toml` and the Dockerfile (it-8), `web/src/api.ts`
 (`AmConfig`, agent type), `web/src/components/SettingsView.tsx`,
 `web/src/components/TerminalPane.tsx`, `README.md`.
 
@@ -759,7 +765,8 @@ never stopped for memory that a shell pane or many small panes hold.
 synchronous between reading the count and recording the slot, so with 2 alive
 and two concurrent requests exactly one is allowed.
 
-**F6. Codex.** `codex-requirements.toml` sets
+**F6. Codex.** `codex-managed-config.toml`, installed as
+`/etc/codex/managed_config.toml`, sets
 `agents.max_concurrent_threads_per_session = 3`, the default limit, at image
 build. AM does not count Codex spawns: `total` comes from the roster, `alive`
 is `null`.
@@ -1066,13 +1073,17 @@ status, the write path, the three refusals); the files are the record.
 Implementation: `scripts/am-vibe-spawn-guard-hook.sh`, the installer. The
 hook tables are non-strict, so a hook failure allows the call.
 
-**it-8-codex-cap** - **Not built (blocked).** Test first, addition to `server/test/repin.test.mjs`,
-which already reads `codex-requirements.toml` (line 245): "the managed config
-caps open subagent threads at 3" (REQ-13). Implementation: one key in
-`codex-requirements.toml`. Assumption: Codex accepts the key in the managed
-requirements file. If a Codex binary is available and rejects it, this
-iteration is dropped, REQ-13 is removed, and the overview and README are
-corrected in the same commit.
+**it-8-codex-cap** - **Built 2026-12-27** (image change approved by the operator
+that day). Tests first, additions to `server/test/repin.test.mjs`: "the
+managed config caps open subagent threads at 3" and "the image installs it
+where Codex reads managed config" (REQ-13); `server/test/dev-preview.test.mjs`
+fails while a Dockerfile COPY is missing from `REBUILD_FILES`.
+Implementation: a new `codex-managed-config.toml`, a `COPY` to
+`/etc/codex/managed_config.toml` in the Dockerfile, and the file in
+`REBUILD_FILES` and `/app/.image-inputs/`. Codex's requirements file has no
+`agents` key, so the cap is not in `codex-requirements.toml`. If a real Codex
+refuses the file, the `COPY` line is removed and REQ-13 is dropped (release
+guide).
 
 **it-9-visibility** - Built. Tests first, additions to
 `server/test/agent-list.test.mjs` and new `web/test/paneResources.test.mjs`
@@ -1251,8 +1262,9 @@ EARS wording, one Gherkin scenario each, ISO/IEC 25010:2023 category in brackets
     another session's 2nd spawn is allowed. [Functional appropriateness]
 - **REQ-13** The Codex managed configuration shall cap concurrently open
   subagent threads per session at 3, the default limit.
-  - Scenario: *Given* the image's `codex-requirements.toml`, *When* it is
-    read, *Then* `agents.max_concurrent_threads_per_session` is 3. [Resource utilization]
+  - Scenario: *Given* the image's `codex-managed-config.toml`, installed as
+    `/etc/codex/managed_config.toml`, *When* it is read, *Then*
+    `agents.max_concurrent_threads_per_session` is 3. [Resource utilization]
 - **REQ-14** `GET /api/agents` and `GET /api/agents/:id` shall report, per
   agent, subagents alive, total started, the limit and unguarded allows, and
   memory now, at peak, the limits and the state; `alive` and `total` shall be
@@ -1337,7 +1349,7 @@ statted at most once a minute per pane, and only for live slots past
 | REQ-10 | "the AM tables appear once" | `server/test/repin.test.mjs`, `vibe-spawn-guard-install.test.mjs` | it-6, it-7 |
 | REQ-11 | "the answer is HTTP 400", "it is allowed" | `server/test/resource-guard-config.test.mjs`, `resource-guard-api.test.mjs`, `memory-enforcer.test.mjs`, `spawn-guard.test.mjs` | it-2, it-4, it-5 |
 | REQ-12 | "it is denied, and another session's 2nd spawn is allowed" | `server/test/resource-guard-api.test.mjs`, `spawn-guard.test.mjs` | it-2, it-5 |
-| REQ-13 | "`agents.max_concurrent_threads_per_session` is 3" | `server/test/repin.test.mjs` (the Codex-cap test comes with it-8, not built) | it-8 |
+| REQ-13 | "`agents.max_concurrent_threads_per_session` is 3" | `server/test/repin.test.mjs` "the managed config caps open subagent threads at 3", "the image installs it where Codex reads managed config" | it-8 |
 | REQ-14 | "`{ alive: 2, total: 5, limit: 3, unguardedAllows: 0 }`" | `server/test/agent-list.test.mjs` | it-9 |
 | REQ-15 | "a mark with a text label" | `web/test/paneResources.test.mjs` | it-9 |
 | REQ-16 | "the outcome is `completed`" | `server/test/delegation-pipeline.test.mjs` | it-10 |
@@ -1350,9 +1362,10 @@ statted at most once a minute per pane, and only for live slots past
 
 ## Assumptions and open questions
 
-- Assumption: the Codex managed requirements file accepts the `agents` key
-  (it-8; no Codex binary on this host to check). The fallback is written in
-  it-8.
+- Assumption: Codex accepts `[agents] max_concurrent_threads_per_session` in
+  `/etc/codex/managed_config.toml` (read from the Codex source on
+  2026-12-27; no Codex binary on this host to run). The fallback is written in
+  it-8 and the release guide.
 - Confirmed 2026-12-26 by the it-7 live probe (was an assumption): a Vibe
   child's own tool calls fire `pre_tool` with the child's `session_id`; the
   child's `pre_agent` carries the root's as `parent_session_id`.

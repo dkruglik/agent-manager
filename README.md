@@ -323,7 +323,7 @@ The Codex started total can be up to 60 seconds old.
 | --- | --- | --- |
 | Claude | yes | counted and limited, through a hook |
 | Vibe | yes | counted and limited, through a hook |
-| Codex | yes | not yet: the native cap is not applied; the started total is shown |
+| Codex | yes | limited by Codex itself to 3 open subagent threads (image setting); the started total is shown |
 | Cursor | yes | no, by design |
 | Antigravity, opencode, pi, Hermes, OpenClaw, fx | sampled, marked, notified; never stopped | no |
 | Shell | sampled, marked, notified; never stopped | no |
@@ -371,7 +371,12 @@ The Codex started total can be up to 60 seconds old.
 - On a host that hides `/proc` entries from the server's user, the memory of a
   hidden process and everything it starts (for example `sudo`) is not
   counted, and nothing marks the pane.
-- The Codex cap is not covered yet (see the table).
+- The Codex cap is Codex's own setting `agents.max_concurrent_threads_per_session = 3`
+  in `/etc/codex/managed_config.toml`, which the image installs from
+  `codex-managed-config.toml`; no user or project config overrides it. It is
+  fixed at image build: the subagent limit in Settings and the per-agent
+  override do not change it, and Agent Manager shows no live count for Codex
+  (`alive` is null). A server started outside the image gets no Codex cap.
 - The Vibe hook is added to `hooks.toml` in the Vibe home folder when Agent
   Manager starts: the three tables `am-spawn-guard-pre-tool`,
   `am-spawn-guard-pre-agent` and `am-spawn-guard-post-agent`, appended after

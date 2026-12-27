@@ -1,6 +1,6 @@
 # Release guide: subagent and memory guard per session
 
-Branch: `feature/subagent-memory-guard` · MR: not opened yet · Plan: `docs/plans/subagent_memory_guard.plan.md` it-2 to it-7, it-9 and it-10 (it-7 not yet run in a live Vibe pane; it-8 not built) · Date: 2026-12-23
+Branch: `feature/subagent-memory-guard` · MR: not opened yet · Plan: `docs/plans/subagent_memory_guard.plan.md` it-2 to it-10 (it-7 not yet run in a live Vibe pane; the it-8 Codex cap needs an image rebuild) · Date: 2026-12-23
 
 Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopback, for example `http://localhost:7860`), `<AM_PORT>` is its port (exported as `AM_PORT`), `<AM_ID>` is the id of a Claude agent pane (exported as `AM_ID`), `<SHELL_ID>` is the id of a shell pane. Ids come from `GET /api/agents`.
 
@@ -39,7 +39,7 @@ None. No new dependency, no Dockerfile change, no CI change.
 
 ## Deploy
 
-Rebuild and restart Agent Manager the way your installation normally does (container image rebuild or stop and start of the server process, from the same working directory with the same environment). The web client changed, so it must be rebuilt with the server.
+Rebuild and restart Agent Manager the way your installation normally does (container image rebuild or stop and start of the server process, from the same working directory with the same environment). The web client changed, so it must be rebuilt with the server. The Codex subagent cap is a file the image installs (`/etc/codex/managed_config.toml`), so it needs a container image rebuild; a restart of the server process alone does not install it.
 
 ### Migrations
 
@@ -131,7 +131,7 @@ Or deploy the previous build. The hook entries left in Claude's `settings.json` 
 ## Known limits
 
 - TODO(operator): the Vibe spawn hook has not run in a live Vibe pane. After deploy, relaunch a Vibe pane, give it one prompt and check that its header shows "0 of 3 subagents alive" and not "subagents not counted: the spawn hook has not reported yet". If it shows "the spawn hook is not installed", the tooltip gives the server's reason. Then repeat check 3 (the six-subagent run) in that Vibe pane. A live probe with a logging hook confirmed the hook calls and that a subagent's own tool calls carry its session id. Three questions are still open and are not answered by that run: what a cancelled subagent reports, what a finished subagent reports when it gets another message, and where Vibe shows a hook's stderr line.
-- TODO(operator): Codex native subagent cap (plan it-8) is not built. The key belongs in Codex's managed config, which needs an image change that was not approved in this run. Approve the image change or drop the iteration.
+- TODO(operator): the Codex subagent cap (plan it-8) is built but not yet tried with a real Codex: no Codex runs on the build host. After the image rebuild, check that `cat /etc/codex/managed_config.toml` in the container shows `max_concurrent_threads_per_session = 3` under `[agents]`, start a Codex pane, and check that it starts without a config error. Then give it a prompt for 6 parallel subagents: Codex should keep at most 3 open at once. If Codex refuses the file, remove the `COPY codex-managed-config.toml` line from the Dockerfile and rebuild.
 - TODO(operator): run the four manual checks above after deploy; none was run in the build run.
 - If the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures until "Guard enabled" is ticked in Settings or the file is corrected. Check after deploy that Settings shows no problem note (check 1).
 - Cursor and Codex panes get the memory budget but no spawn limit. Codex shows only a started total, up to 60 seconds old.
