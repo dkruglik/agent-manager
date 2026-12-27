@@ -247,11 +247,15 @@ const requirements = fs.readFileSync(path.join(repoRoot, 'codex-requirements.tom
 check('Codex hook is managed (no user trust prompt)', requirements.includes('managed_dir = "/etc/codex/hooks"'), true);
 check('managed policy runs the root-owned hook', requirements.includes('command = "/etc/codex/hooks/am-codex-repin-hook.sh"'), true);
 // REQ-13: Codex's own cap on open subagent threads, in /etc/codex/managed_config.toml, which no user,
-// project or command-line config overrides (Codex's requirements file has no agents key).
+// project or command-line config overrides (Codex's requirements file has no agents key). Both keys:
+// multi-agent version 2 reads its own (it counts the root thread, so 4) before the agents key.
 const managedPath = path.join(repoRoot, 'codex-managed-config.toml');
 let managed = null;
 try { managed = parseToml(fs.readFileSync(managedPath, 'utf8')); } catch (e) { console.log(`  managed config: ${e.message}`); }
-check('the managed config caps open subagent threads at 3, and sets nothing else', JSON.stringify(managed), JSON.stringify({ agents: { max_concurrent_threads_per_session: 3 } }));
+const capOf = (v) => (Number.isInteger(v) ? v : `not an integer: ${v}`);
+check('the managed config caps open subagent threads at 3, in both multi-agent versions, and sets nothing else',
+  JSON.stringify(managed && { agents: Object.keys(managed.agents || {}).map((k) => [k, capOf(managed.agents[k])]), features: managed.features && { multi_agent_v2: Object.keys(managed.features.multi_agent_v2 || {}).map((k) => [k, capOf(managed.features.multi_agent_v2[k])]) }, other: Object.keys(managed).filter((k) => k !== 'agents' && k !== 'features').concat(Object.keys(managed.features || {}).filter((k) => k !== 'multi_agent_v2')) }),
+  JSON.stringify({ agents: [['max_concurrent_threads_per_session', 3]], features: { multi_agent_v2: [['max_concurrent_threads_per_session', 4]] }, other: [] }));
 const dockerfile = fs.readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf8');
 check('the image installs it where Codex reads managed config', /^COPY codex-managed-config\.toml \/etc\/codex\/managed_config\.toml$/m.test(dockerfile), true);
 const hookPayload = JSON.stringify({ session_id: E, transcript_path: '/tmp/t.jsonl', cwd: WORKDIR, source: 'clear' });

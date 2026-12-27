@@ -243,6 +243,24 @@ test('the repository is a constant: production passes no remote, and only file:/
   }
 });
 
+// The Dockerfile's COPY instructions as { sources, dest, from }. Joins continued lines and reads the JSON
+// form; refuses an ADD of a local file, so it cannot slip past the checks below.
+function dockerCopies(docker) {
+  const copies = [];
+  for (const raw of docker.replace(/\\\n/g, ' ').split('\n')) {
+    const line = raw.trim();
+    // An ADD of a URL fetches nothing from the repository; an ADD of a local file would need covering.
+    assert.ok(!/^ADD\s/i.test(line) || /^ADD\s+(--\S+\s+)*https?:\/\//i.test(line), `Dockerfile ADD of a local file is not covered by these checks: ${line}`);
+    const m = line.match(/^COPY\s+(.*)$/i);
+    if (!m) continue;
+    const flags = m[1].match(/--\S+/g) || [];
+    const rest = m[1].replace(/--\S+/g, '').trim();
+    const parts = rest.startsWith('[') ? JSON.parse(rest) : rest.split(/\s+/);
+    copies.push({ sources: parts.slice(0, -1), dest: parts.at(-1), from: flags.some((f) => f.startsWith('--from=')) });
+  }
+  return copies;
+}
+
 test('every Dockerfile COPY source is either swapped in place or a full-rebuild input', () => {
   const docker = read(path.join(REPO_ROOT, 'Dockerfile'));
   const covered = (src) => {
@@ -254,13 +272,7 @@ test('every Dockerfile COPY source is either swapped in place or a full-rebuild 
     if (src === 'web/package.json' || src === 'web/package-lock.json') return true; // pin check + npm ci
     return false;
   };
-  const sources = [];
-  for (const line of docker.split('\n')) {
-    const m = line.match(/^COPY\s+(.*)$/);
-    if (!m || /--from=/.test(m[1])) continue;
-    const parts = m[1].split(/\s+/).filter((p) => !p.startsWith('--'));
-    sources.push(...parts.slice(0, -1));
-  }
+  const sources = dockerCopies(docker).filter((c) => !c.from).flatMap((c) => c.sources);
   assert.ok(sources.length > 5, 'parsed the COPY lines');
   for (const src of sources) assert.ok(covered(src), `Dockerfile COPY ${src} is neither swapped nor in REBUILD_FILES`);
 });
@@ -270,14 +282,10 @@ test('every Dockerfile COPY source is either swapped in place or a full-rebuild 
 test('the image copies every full-rebuild input into /app/.image-inputs, and nothing else', () => {
   const docker = read(path.join(REPO_ROOT, 'Dockerfile'));
   const copied = [];
-  for (const line of docker.split('\n')) {
-    const m = line.match(/^COPY\s+(.*)$/);
-    if (!m) continue;
-    const parts = m[1].split(/\s+/).filter((p) => !p.startsWith('--'));
-    const dest = parts.at(-1);
-    if (!dest.startsWith('/app/.image-inputs/')) continue;
+  for (const { sources, dest, from } of dockerCopies(docker)) {
+    if (from || !dest.startsWith('/app/.image-inputs/')) continue;
     const sub = dest.slice('/app/.image-inputs/'.length);
-    for (const src of parts.slice(0, -1)) copied.push(sub ? `${sub.replace(/\/$/, '')}/${path.basename(src)}` : src);
+    for (const src of sources) copied.push(sub ? `${sub.replace(/\/$/, '')}/${path.basename(src)}` : src);
   }
   assert.deepEqual(copied.sort(), [...REBUILD_FILES, 'web/package.json', 'web/package-lock.json'].sort());
 });
@@ -380,6 +388,12 @@ test('selections whose image build inputs differ from the running image are refu
   const s = await settle(stale);
   assert.equal(s.job.state, 'refused');
   assert.deepEqual(s.job.rebuild, [{ file: 'Dockerfile', why: 'differs from the running image' }]);
+  // the same for the managed Codex config: an image built with another cap
+  const otherCap = instance({ imageInputs: { ...MAIN, 'codex-managed-config.toml': '# other cap\n' } });
+  otherCap.dp.switchTo({ prs: [{ number: 2 }] });
+  const c = await settle(otherCap);
+  assert.equal(c.job.state, 'refused');
+  assert.deepEqual(c.job.rebuild, [{ file: 'codex-managed-config.toml', why: 'differs from the running image' }]);
 
   // An image built from #4's own Dockerfile runs #4 in place: what counts is
   // the running image, not main.
