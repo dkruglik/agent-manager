@@ -406,6 +406,11 @@ test('a session whose hook called once reads as silent when a later turn brought
   assert.equal(r.guard.read(vibe).silent, false, 'a reader that knows no turn time goes by the first call alone');
   await r.guard.handle(vibe, 'run', { event: 'hello', runId: 'run', key: 'root' });
   assert.equal(silent(prompted), false);
+  r.tick(600);
+  const again = r.now; // a later turn goes silent again: a new stretch, logged again
+  r.tick(61);
+  assert.equal(silent(again), true);
+  assert.equal(r.logs.filter((l) => /v2 had a turn .* no hook call/.test(l)).length, 2, 'each silent stretch is logged once');
 });
 
 test('hello with a key counts nothing: no slot, no total, counted false', async () => {

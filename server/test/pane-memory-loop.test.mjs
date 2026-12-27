@@ -190,7 +190,7 @@ test('a pane already marked slow whose sweep still runs is skipped at once: no n
   await r.fire(); // the sweep starts and never ends
   const before = r.timers.length;
   const round = r.fire();
-  for (let i = 0; i < 5; i++) { await new Promise((res) => setImmediate(res)); r.timers.slice(before).filter((t) => t.live && !t.rearm).forEach((t) => { t.live = false; t.fn(); }); }
+  await untilRoundEnds(r, before, round);
   await round; // marks the pane slow
   const mark = r.timers.length;
   await Promise.race([r.fire(), new Promise((_, rej) => setTimeout(() => rej(new Error('the round waited for the stuck sweep')), 500).unref())]);
@@ -198,12 +198,24 @@ test('a pane already marked slow whose sweep still runs is skipped at once: no n
 });
 
 // Review R6-S1: a sweep that never ends must not switch a pane's limits off silently and for good.
+// Fires the round's deadline timers as they appear, until the round has ended (Review R15: a fixed
+// number of event-loop hops broke when the loop gained one more await, with no word on why).
+async function untilRoundEnds(r, before, round) {
+  let ended = false;
+  round.then(() => { ended = true; }, () => { ended = true; });
+  for (let i = 0; i < 1000 && !ended; i++) {
+    await new Promise((res) => setImmediate(res));
+    r.timers.slice(before).filter((t) => t.live && !t.rearm).forEach((t) => { t.live = false; t.fn(); });
+  }
+  assert.ok(ended, 'the round did not end after its deadline timers fired');
+}
+
 async function markSlow(r) {
   r.loop.start();
   await r.fire(); // the sweep starts
   const before = r.timers.length;
   const round = r.fire();
-  for (let i = 0; i < 5; i++) { await new Promise((res) => setImmediate(res)); r.timers.slice(before).filter((t) => t.live && !t.rearm).forEach((t) => { t.live = false; t.fn(); }); }
+  await untilRoundEnds(r, before, round);
   await round; // the round's deadline passed: the pane is marked slow
 }
 const START = 1_000_000;
@@ -267,7 +279,7 @@ test('an abandoned sweep is told so, and a second slow sweep of the same launch 
   assert.equal(flags[0](), true);
   const before = r.timers.length;
   const round = r.fire();
-  for (let i = 0; i < 5; i++) { await new Promise((res) => setImmediate(res)); r.timers.slice(before).filter((t) => t.live && !t.rearm).forEach((t) => { t.live = false; t.fn(); }); }
+  await untilRoundEnds(r, before, round);
   await round; // slow again
   assert.equal(notes.length, 1, 'one notice per launch');
   assert.equal(r.logs.filter((l) => /runs longer than one interval/.test(l)).length, 2, 'each slow sweep is logged');
@@ -277,7 +289,7 @@ test('an abandoned sweep is told so, and a second slow sweep of the same launch 
 async function slowRound(r) {
   const before = r.timers.length;
   const round = r.fire();
-  for (let i = 0; i < 5; i++) { await new Promise((res) => setImmediate(res)); r.timers.slice(before).filter((t) => t.live && !t.rearm).forEach((t) => { t.live = false; t.fn(); }); }
+  await untilRoundEnds(r, before, round);
   await round;
 }
 

@@ -30,7 +30,7 @@ function fakeVibeDir(root, home) {
   return bin;
 }
 
-async function boot(t, { withClaude = false, withVibe = false, vibeHook = false, amConfig = null, blockConfigDir = false, noJq = false, movableClock = false } = {}) {
+async function boot(t, { withClaude = false, withVibe = false, vibeHook = false, amConfig = null, blockConfigDir = false, noJq = false, movableClock = false, vibeHooksText = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-sg-http-'));
   // `movableClock`: the server's Date.now runs ahead by 61 s each time it gets SIGUSR2 from this test.
   const preload = path.join(root, 'clock.mjs');
@@ -40,6 +40,7 @@ async function boot(t, { withClaude = false, withVibe = false, vibeHook = false,
   fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   if (amConfig) fs.writeFileSync(path.join(dataDir, 'am-config.json'), JSON.stringify(amConfig));
+  if (vibeHooksText !== null) { fs.mkdirSync(path.join(home, '.vibe'), { recursive: true }); fs.writeFileSync(path.join(home, '.vibe', 'hooks.toml'), vibeHooksText); }
   // A config directory under a regular file cannot be created: the hook install fails.
   if (blockConfigDir) fs.writeFileSync(path.join(root, 'blocker'), 'x');
   const claudeConfigDir = blockConfigDir ? path.join(root, 'blocker', '.claude') : path.join(home, '.claude');
@@ -249,4 +250,19 @@ test('a Vibe pane whose hook called once reads hook-silent a minute after a prom
   await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
   const back = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
   assert.equal(back.body.resources.subagents.alive, 0, 'a call ends the silence');
+});
+
+test('a Vibe pane whose hook the installer skipped carries the skip\'s reason as detail', async (t) => {
+  const env = await boot(t, { withVibe: true, vibeHook: true, vibeHooksText: 'hooks = [' });
+  const row = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.equal(row.body.resources.subagents.reason, 'hook-not-installed');
+  assert.match(row.body.resources.subagents.detail, /hooks\.toml does not parse/);
+  assert.equal(fs.readFileSync(path.join(env.home, '.vibe', 'hooks.toml'), 'utf8'), 'hooks = [', 'the operator\'s file is left as it is');
+});
+
+test('a server that installs the Vibe hook removes, at start, the marker folders of servers that no longer run', async (t) => {
+  const dead = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-seen-2147483646-')); // above any pid this kernel hands out
+  t.after(() => fs.rmSync(dead, { recursive: true, force: true }));
+  await boot(t, { withVibe: true, vibeHook: true });
+  assert.equal(fs.existsSync(dead), false);
 });

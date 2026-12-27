@@ -16,11 +16,12 @@ export class SettingsRejected extends Error {}
 export const net = { sent: [], next: null };
 export const saveConfig = async (body, base) => {
   net.sent.push({ body: JSON.parse(JSON.stringify(body)), base });
+  if (net.hang) { net.hang = false; return new Promise(() => {}); } // an answer that never comes
   const n = net.next; net.next = null;
   if (n) throw n;
   return { ok: true, ...body, rev: 'rev-' + net.sent.length, resourceGuardProblem: null, resourceGuardEnforcing: true };
 };
-export const getConfig = async () => ({});
+export const getConfig = async () => net.stored ?? ({});
 export const getSecrets = async () => ({});
 export const saveSecrets = async (body, base) => { net.sent.push({ body, base }); const n = net.next; net.next = null; if (n) throw n; return { ok: true, rev: 'srev-' + net.sent.length }; };
 export const getDerivedStatus = async () => ({ pending: false });
@@ -246,4 +247,25 @@ test('a copy of the guard values that were read is not an edit (the form rebuild
   S.noteServerRead('config', { ...PROBLEM, resourceGuard: { enabled: false, maxLiveSubagents: 3 } });
   await S.configSaver.request(cfg(62, { ...{ enabled: false, maxLiveSubagents: 3 } }));
   assert.equal('resourceGuard' in net.sent.at(-1).body, false);
+});
+
+// Review R15: the lost-answer check on a page that shows placeholders runs through the saver itself.
+test('a lost answer on a page showing placeholders reads as saved when the rest landed, not as a conflict', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  S.noteServerRead('config', PROBLEM);
+  net.hang = true;
+  const saving = S.configSaver.request(cfg(70));
+  await tick();
+  t.mock.timers.tick(15_000); // the answer is lost
+  await saving.catch(() => {});
+  await tick();
+  // What is stored: the save landed (new revision, the other setting), the guard is still the invalid one.
+  net.stored = { ...PROBLEM, rev: 'r1', jobs: { askAboveUsd: 70 } };
+  const sends = net.sent.length;
+  await S.configSaver.retry();
+  await tick();
+  net.stored = null;
+  assert.equal(S.settingsSlot('config').conflict, null, 'not offered as somebody else\'s change');
+  assert.equal(net.sent.length, sends, 'nothing is sent again');
+  assert.equal(S.settingsSlot('config').rev, 'r1');
 });
