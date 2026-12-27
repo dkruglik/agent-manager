@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { nativeFetch as fetch } from './native-client.mjs';
 import { freePort } from './free-port.mjs';
 import { cleanCliPath } from './clean-cli-path.mjs';
+import WebSocket from 'ws';
 
 const { SPACE_ID, AM_DISTRIBUTE_SKILLS, AM_ALLOW_MISSING_ORIGIN, ...BASE_ENV } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -30,11 +31,21 @@ function fakeVibeDir(root, home) {
   return bin;
 }
 
+// Moves the test server's clock 61 s ahead and waits until the server says it has.
+async function clockAhead(env) {
+  const was = Number(fs.existsSync(env.clockFile) ? fs.readFileSync(env.clockFile, 'utf8') : 0);
+  env.server.kill('SIGUSR2');
+  for (let i = 0; i < 200 && Number(fs.existsSync(env.clockFile) ? fs.readFileSync(env.clockFile, 'utf8') : 0) === was; i++) await sleep(25);
+  assert.notEqual(Number(fs.readFileSync(env.clockFile, 'utf8')), was, 'the server clock did not move');
+}
+
 async function boot(t, { withClaude = false, withVibe = false, vibeHook = false, amConfig = null, blockConfigDir = false, noJq = false, movableClock = false, vibeHooksText = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-sg-http-'));
-  // `movableClock`: the server's Date.now runs ahead by 61 s each time it gets SIGUSR2 from this test.
+  // `movableClock`: the server's Date.now runs ahead by 61 s each time it gets SIGUSR2 from this test,
+  // and it writes how far it is ahead to `clockFile`, so the test waits for the jump, not for a delay.
   const preload = path.join(root, 'clock.mjs');
-  if (movableClock) fs.writeFileSync(preload, "const real = Date.now; let ahead = 0; Date.now = () => real() + ahead; process.on('SIGUSR2', () => { ahead += 61_000; });\n");
+  const clockFile = path.join(root, 'clock-ahead');
+  if (movableClock) fs.writeFileSync(preload, `import fs from 'node:fs'; const real = Date.now; let ahead = 0; Date.now = () => real() + ahead; process.on('SIGUSR2', () => { ahead += 61_000; fs.writeFileSync(${JSON.stringify(clockFile)}, String(ahead)); });\n`);
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
   fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
@@ -83,7 +94,7 @@ async function boot(t, { withClaude = false, withVibe = false, vibeHook = false,
     const id = made.body.id;
     const file = path.join(root, `run-${id}`);
     for (let i = 0; i < 100 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i++) await sleep(100);
-    return { call, marker, operator, id, home, server, runId: fs.readFileSync(file, 'utf8'), seenDir: fs.readFileSync(path.join(root, `seen-${id}`), 'utf8') };
+    return { call, marker, operator, id, home, server, port, clockFile, runId: fs.readFileSync(file, 'utf8'), seenDir: fs.readFileSync(path.join(root, `seen-${id}`), 'utf8') };
   }
   const id = (await call('/api/sessions', { body: { cli: 'files', path: '.', name: 'guard' }, headers: operator })).body.id;
   return { call, marker, id };
@@ -237,7 +248,7 @@ test('a Vibe pane on a server that did not install the hook says so, with the se
 // (a Vibe journal has no prompt times).
 test('a Vibe pane whose hook called once reads hook-silent a minute after a prompt that brought no call', async (t) => {
   const env = await boot(t, { withVibe: true, vibeHook: true, movableClock: true });
-  const ahead = async () => { env.server.kill('SIGUSR2'); await sleep(200); };
+  const ahead = () => clockAhead(env);
   await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
   await ahead(); // the next turn begins more than 60 s after the last call
   const sent = await env.call(`/api/sessions/${env.id}/input`, { body: { text: 'next task' }, headers: env.operator });
@@ -265,4 +276,24 @@ test('a server that installs the Vibe hook removes, at start, the marker folders
   t.after(() => fs.rmSync(dead, { recursive: true, force: true }));
   await boot(t, { withVibe: true, vibeHook: true });
   assert.equal(fs.existsSync(dead), false);
+});
+
+// Review R16-I1: in the pane itself only a submitted line of text is a new turn.
+test('in a Vibe pane an Enter on an empty line or a slash command is no turn; a typed prompt is', async (t) => {
+  const env = await boot(t, { withVibe: true, vibeHook: true, movableClock: true });
+  const ws = new WebSocket(`ws://127.0.0.1:${env.port}/ws?session=${env.id}&cols=80&rows=24`, { headers: { 'x-am-request': '1' } });
+  t.after(() => ws.close());
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+  const type = async (d) => { ws.send(JSON.stringify({ t: 'i', d })); await sleep(100); };
+  const reason = async () => (await env.call(`/api/agents/${env.id}`, { method: 'GET' })).body.resources.subagents.reason;
+  await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
+  await clockAhead(env);
+  await type('\r');
+  await type('/status\r');
+  await type('\x1b[200~two\rlines\x1b[201~');
+  await clockAhead(env);
+  assert.equal(await reason(), undefined, 'no turn began, so the hook owed no call');
+  await type('\r'); // the pasted text, now submitted
+  await clockAhead(env);
+  assert.equal(await reason(), 'hook-silent');
 });
