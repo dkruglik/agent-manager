@@ -4,6 +4,7 @@
 // abandoned conversation, so `--resume` restored the pre-/clear thread after a
 // restart. Run with: node test/repin.test.mjs
 import fs from 'node:fs';
+import { parse as parseToml } from 'smol-toml';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -245,11 +246,12 @@ const repoRoot = path.dirname(scripts);
 const requirements = fs.readFileSync(path.join(repoRoot, 'codex-requirements.toml'), 'utf8');
 check('Codex hook is managed (no user trust prompt)', requirements.includes('managed_dir = "/etc/codex/hooks"'), true);
 check('managed policy runs the root-owned hook', requirements.includes('command = "/etc/codex/hooks/am-codex-repin-hook.sh"'), true);
-// REQ-13: Codex's own cap on open subagent threads, in the one file Codex lets no user or project
-// config override (/etc/codex/managed_config.toml; its requirements file has no agents key).
+// REQ-13: Codex's own cap on open subagent threads, in /etc/codex/managed_config.toml, which no user,
+// project or command-line config overrides (Codex's requirements file has no agents key).
 const managedPath = path.join(repoRoot, 'codex-managed-config.toml');
-const managed = fs.existsSync(managedPath) ? fs.readFileSync(managedPath, 'utf8') : '';
-check('the managed config caps open subagent threads at 3', /^\[agents\]\s*\nmax_concurrent_threads_per_session = 3$/m.test(managed), true);
+let managed = null;
+try { managed = parseToml(fs.readFileSync(managedPath, 'utf8')); } catch (e) { console.log(`  managed config: ${e.message}`); }
+check('the managed config caps open subagent threads at 3, and sets nothing else', JSON.stringify(managed), JSON.stringify({ agents: { max_concurrent_threads_per_session: 3 } }));
 const dockerfile = fs.readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf8');
 check('the image installs it where Codex reads managed config', /^COPY codex-managed-config\.toml \/etc\/codex\/managed_config\.toml$/m.test(dockerfile), true);
 const hookPayload = JSON.stringify({ session_id: E, transcript_path: '/tmp/t.jsonl', cwd: WORKDIR, source: 'clear' });

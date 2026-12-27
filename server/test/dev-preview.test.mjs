@@ -92,6 +92,7 @@ gh.pr(9, (w) => write(path.join(w, 'web/leak.js'), `
   process.stderr.write('LEAK-ATTEMPT\\n' + out + '\\n');
   process.exit(1);
 `));
+gh.pr(11, (w) => write(path.join(w, 'codex-managed-config.toml'), '[agents]\nmax_concurrent_threads_per_session = 6\n'));
 gh.pr(10, (w) => write(path.join(w, 'web/marker.txt'), 'closed pr\n'));
 
 // The GitHub API as the fixture origin answers it right now. `closed` lists
@@ -264,6 +265,23 @@ test('every Dockerfile COPY source is either swapped in place or a full-rebuild 
   for (const src of sources) assert.ok(covered(src), `Dockerfile COPY ${src} is neither swapped nor in REBUILD_FILES`);
 });
 
+// The image keeps a copy of each full-rebuild input in /app/.image-inputs; a file missing there makes
+// every switch read as "differs from the running image".
+test('the image copies every full-rebuild input into /app/.image-inputs, and nothing else', () => {
+  const docker = read(path.join(REPO_ROOT, 'Dockerfile'));
+  const copied = [];
+  for (const line of docker.split('\n')) {
+    const m = line.match(/^COPY\s+(.*)$/);
+    if (!m) continue;
+    const parts = m[1].split(/\s+/).filter((p) => !p.startsWith('--'));
+    const dest = parts.at(-1);
+    if (!dest.startsWith('/app/.image-inputs/')) continue;
+    const sub = dest.slice('/app/.image-inputs/'.length);
+    for (const src of parts.slice(0, -1)) copied.push(sub ? `${sub.replace(/\/$/, '')}/${path.basename(src)}` : src);
+  }
+  assert.deepEqual(copied.sort(), [...REBUILD_FILES, 'web/package.json', 'web/package-lock.json'].sort());
+});
+
 // ------------------------------------------------------------ switching
 
 test('switch to one PR: bound to the API head, merged onto main, built, swapped by one link, persisted, restarted', async () => {
@@ -346,7 +364,7 @@ test('a merge conflict stops the switch, names the files, and leaves the running
 });
 
 test('selections whose image build inputs differ from the running image are refused with the files', async () => {
-  for (const [pr, file] of [[4, 'Dockerfile'], [8, 'entrypoint.sh'], [7, 'web/package.json (playwright pin)']]) {
+  for (const [pr, file] of [[4, 'Dockerfile'], [8, 'entrypoint.sh'], [11, 'codex-managed-config.toml'], [7, 'web/package.json (playwright pin)']]) {
     const i = instance();
     i.dp.switchTo({ prs: [{ number: 2 }, { number: pr }] });
     const s = await settle(i);
