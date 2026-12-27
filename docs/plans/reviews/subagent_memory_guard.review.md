@@ -1,37 +1,39 @@
 # Review — docs/plans/subagent_memory_guard.plan.md (:check)
 
-Verdict: fail
+Verdict: pass
 
-Pre-push recheck, on branch `feature/subagent-memory-guard` at `1bd7d59`, compared
+Pre-push recheck, on branch `feature/subagent-memory-guard` at `0e77dee`, compared
 with `main` (merge base `8444176`), by an agent that did not write the plan.
 
-Since the last check (at `8556cde`), commit `1bd7d59` changed the plan (28
-lines) and only the `_note` text of `server/test/fixtures/pane-process-trees.json`.
-No other code changed since `d588891`, where the full verify passed 331 of 333
-suites; `removed-gemini-cli` and `trace-images` fail on `main` too.
+Since the last check (at `1bd7d59`), commit `0e77dee` changed only the plan
+(markdown). No code changed since `d588891` except the fixture note in
+`1bd7d59`. The full verify on `d588891` passed 331 of 333 suites;
+`removed-gemini-cli` and `trace-images` fail on `main` too.
 
 How the check ran:
 - The REQ conformance of the check at `d588891` still applies: 21 Match and
   1 Missing (`REQ-13`). The evaluator was not run again.
 - Three independent skeptics (S1, S2, S3) checked the edit and the whole plan,
   without seeing each other's output. A finding is confirmed at 2 of 3.
-- The main agent noticed the gap behind N1 when reading the diff and asked all
-  three skeptics to check the open lists. The quorum on N1 is therefore not
-  fully independent. It rests on the plan lines quoted below, which the main
-  agent checked.
-- Not run: Vibe, a server started by hand, `npm run verify`, and any test. The
-  fixture JSON was parsed and is valid.
+- The main agent checked every confirmed finding against the plan.
+- Not run: Vibe, a server started by hand, `npm run verify`, and any test.
 
-Why the verdict is fail:
+Why the verdict is pass:
 
-1. All five findings of the last check are resolved: M1a, M1b and M1c (the
-   rest of M1), m2 and m3.
-2. The edit marked three it-7 steps as open in the body, but the lists that
-   say what is open for it-7 still name only three probe questions and manual
-   run 1 (N1, Major, 3/3). This is the same kind of gap as M1, the other way
-   round.
+1. Both findings of the last check are resolved (3/3):
+   - N1: every it-7 open list now names the same seven items and the same
+     owner.
+   - N2: the probe is now said to have confirmed the hook's process chain on
+     a first launch.
+2. No confirmed finding of severity Blocker, Critical, Important or Major is
+   left.
+   - S3 rated the section 4 wording (m1 below) Major. S1 and S2 rated it
+     Minor, so it is calibrated Minor.
+   - Five confirmed Minor findings remain, all plan or release-guide wording.
 
-The fix is plan text only, through `:create`; no code change is needed.
+A pass of this check is not approval to push. The plan and its implementation
+may go to `am-feature-impl` for a push only after a human approves this
+review, including the decision on the known items at the end.
 
 Notes, not findings: there is no roadmap file and no GitLab project by design;
 no capacity table is needed (the feature fetches from no external host); and
@@ -39,96 +41,86 @@ no privacy notice is needed (no personal data is added).
 
 ## Recheck of the last check's findings
 
-| id | finding | state | evidence (plan at `1bd7d59`) |
+| id | finding | state | evidence (plan at `0e77dee`) |
 |---|---|---|---|
-| M1a | probe step still promised | resolved, 3/3 | L1047-1050: "Not done in the 2026-12-26 probe, and open: recording the live process tree of a Vibe pane, first launch and resumed, to replace the written fixture of it-4, and checking that a `vibe -p` started from the pane's tool shell posts nothing (the stand-in test above covers the shape)." |
-| M1b | fixture replacement promised | resolved, 3/3 | L508-510: "Open: the it-7 probe recorded only the hook chain of a first launch, so the written fixture stays until a live Vibe pane, first launch and resumed, is recorded". The fixture `_note` (`pane-process-trees.json:2`) agrees, and the JSON parses |
-| M1c | messaged-child assumption named the it-7 probe | resolved, 3/3 | L1349-1351: "not probed: the it-7 probe of 2026-12-26 did not answer it, and it stays open for a later probe" |
-| m2 | idle-pane recording promised | resolved, 3/3 | L496-499: "Open, for a later recording (the it-7 probe recorded only the hook chain): list every process under the app server of an idle Vibe pane …" |
-| m3 | it-7 recording catches an update | resolved, 3/3 | L780: "manual run 1, or a new live recording, catches that" |
-
-No other text in the plan claims the it-7 probe did or will do something it
-did not (3/3; whole-plan search for it-7, probe, recording and live). L316-318,
-L891-892, L1344-1346 and L1371-1373 agree with "Build status".
+| N1 | it-7 open lists omitted the new open items; no owner; two lists in section 9 it-7 | resolved, 3/3 | The seven items are AM's own hook (manual run 1), a cancelled child, a message to a finished child, the stderr line, the live process tree (first launch and resumed, replacing the it-4 fixture), the idle pane's helpers for `processNames`, and `vibe -p`. They are named with one owner, "the next live Vibe session alongside manual run 1", in: the frontmatter it-7 todo (L27); the "Build status" row (L70); the "Build status" bullet (L98-105); section 9 it-7, now one list (L1035-1046; the second list is gone); section 10 manual 1, which names the six probe items "In the same live Vibe session" (L1120-1124); and the finished-child assumption (L1359-1362) |
+| N2 | "the process shape" claimed too much | resolved, 3/3 | L27, L70 and L1038-1039: "the hook's process chain on a first launch". It agrees with L96-97 and L1382-1385 |
 
 ## Confirmed findings (>=2/3) — id, severity, evidence file:line, quote
 
-### Major
-
-**N1 `open-lists-omit-new-open-items`** — 3/3 (S1 Major, S2 Major, S3
-Major), confidence high; checked by the main agent.
-
-The edit names three open it-7 steps in the body:
-- a live recording of a Vibe pane, first launch and resumed, to replace the
-  written it-4 fixture (L508-510, L1047-1050);
-- the idle pane's long-lived helper processes, for `processNames` (L496-499);
-- the `vibe -p` check (L1047-1050).
-
-Every place that lists what is open for it-7 names only the three probe
-questions and manual run 1:
-- **Frontmatter it-7, L27:** "Open: three probe questions (a cancelled child,
-  a message to a finished child, where Vibe shows a hook's stderr line) and
-  manual run 1 …".
-- **"Build status" row, L70:** "Open: AM's own hook in a live Vibe pane
-  (manual run 1), and three probe questions (cancelled child, message to a
-  finished child, stderr)".
-- **"Build status" bullet, L98-100:** "Still not observed: what a cancelled
-  child fires, what a finished child fires on another message, where Vibe
-  shows a hook's stderr line, and AM's own hook with a denied spawn".
-- **Section 9 it-7, L1034-1036:** "Still open, for a later probe: …" lists
-  the three questions. Thirteen lines later, L1047 opens a second, different
-  list in the same entry.
-
-These items also have no owner:
-- Section 10 (the manual runs) does not assign them.
-- The Assumptions carry the resumed shape (L1371-1373), but not the helper
-  names or the `vibe -p` check.
-
-The plan's own rule (L62-64) makes "Build status" the truth. A reader of
-"Build status" or the frontmatter therefore takes the fixture and the helper
-names as settled.
-
-Fix through `:create`:
-- Add the three items to L27, L70 and L98-100, and merge the two lists of the
-  it-7 entry (L1034-1036 and L1047-1050).
-- Name who does them: a later probe or recording, or a manual run.
+No Blocker, Critical, Important or Major finding.
 
 ### Minor
 
-**N2 `process-shape-wording`** — 2/3 (S3 Major, S2 Minor), confidence
-medium.
-- The plan says the probe confirmed "the process shape":
-  - L27: "confirmed the hook calls, a child's session_id on its own tool
-    calls and the process shape";
-  - L70: "confirmed the hook calls, the `seen` assumption and the process
-    shape";
-  - L1033-1034: "and the process shape ("Build status")".
-- What the probe recorded is the hook's ancestor chain on a first launch
-  (L96-97: "every hook ran as `sh` under `vibe-app-server` under `vibe-rs`,
-  the pane root"), which is the shape the hook checks.
-- The edit now calls a pane's full process tree, resumed shape included, open
-  (L508-510). "Process shape" can be read as both.
-- Fix: write "the hook's process chain on a first launch".
+**m1 `section4-owner-drift`** — 3/3 (S1 Minor, S2 Minor, S3 Major),
+confidence high; checked by the main agent. Section 4 names the same two items
+as the merged list, but with an owner of its own.
+- **L501-502:** "Open, for a later recording (the it-7 probe recorded only
+  the hook chain): list every process under the app server of an idle Vibe
+  pane …".
+- **L513-515:** "the written fixture stays until a live Vibe pane, first
+  launch and resumed, is recorded".
+- S3 also counts **L785-786** ("manual run 1, or a new live recording,
+  catches that") and **L1385** ("the resumed shape is not yet recorded
+  live"). S1 and S2 read L785-786 as being about a later Vibe update, not the
+  open it-7 items.
+
+This is wording drift, not a contradiction. Fix: point these lines to section
+9 it-7, "the next live Vibe session alongside manual run 1".
+
+**m2 `cancelled-child-assumption-unowned`** — 2/3 (S1, S2), confidence
+medium; checked by the main agent.
+- The assumption at L1365-1367, "a Vibe child that is cancelled fires no
+  `post_agent`", does not say that it is open or when it is checked.
+- Its sibling at L1359-1362 does.
+- Section 1 L321-323 says "the first is still open" with no owner.
+
+**m3 `owner-is-an-event`** — 2/3 (S1, S3), confidence medium.
+- "The next live Vibe session alongside manual run 1" is one event that
+  closes all seven items, and section 10 manual 1 defines that event.
+- But it names no one who runs it. The release guide marks it
+  `TODO(operator)` (`docs/release_guides/subagent-memory-guard.md:133`); the
+  plan does not name the operator.
+
+**m4 `long-lines`** — 3/3 (S1, S2, S3), confidence high. The edit left lines
+far longer than their neighbours, or awkwardly wrapped:
+- L1362 is 111 characters, against about 75 around it;
+- L1037 is long;
+- L1047 holds only "Tests first, new";
+- L1055 holds only "That a real Vibe pane".
+
+The frontmatter L27 (822 characters) and the table row L70 grew with the
+seven-item lists. They are long like the other frontmatter lines.
+
+**m5 `release-guide-open-list`** — 3/3 (S1, S2, S3), confidence high;
+outside the plan.
+- `docs/release_guides/subagent-memory-guard.md:133` gives the open Vibe
+  work in less detail than the plan's seven items: the live tree, the idle
+  helpers and `vibe -p` are not named.
+- README.md has no list of open probe questions, so it needs no change.
 
 ### Severity delta
 
 | Finding | S1 | S2 | S3 | Calibrated | Reason |
 |---|---|---|---|---|---|
-| N1 | Major (plus two Minor parts: the two lists in one entry, no owner) | Major | Major (plus Minor: "three probe questions") | Major | "Build status" is the plan's stated truth, and its open list is incomplete |
-| N2 | not raised | Minor | Major | Minor | defensible in context (L96-97 describes the chain); a wording fix |
+| m1 | Minor | Minor | Major | Minor | majority; the merged lists, which the plan treats as authoritative, are complete and agree |
+| m2 | Minor | Minor | not checked | Minor | |
+| m3 | Minor | not raised | Minor | Minor | |
+| m4 | Minor | Minor | Minor | Minor | formatting only |
+| m5 | Minor | Minor | Minor | Minor | outside the plan |
 
 ## Unconfirmed (1/3, FYI)
 
-- `conditional-recording-wording` (S1, Minor, low). L780, "manual run 1, or a
-  new live recording, catches that", implies a recording that nothing
-  schedules. It goes away once N1 names an owner.
+- `it-10-todo-manual-run-1` (S3, Minor). The it-10 todo (L36) and its "Build
+  status" row (L72) say "the four manual runs" are open. They do not say that
+  manual run 1 now also carries the six it-7 probe items.
+- `resumed-shape-assumption-unowned` (S2, low). L1385 names no owner. It is
+  part of m1 in S3's reading.
 
 ## REQ conformance table (only with branch) — REQ | criterion | evaluator verdict PASS/FAIL/PARTIAL/NOT_VERIFIABLE | mapped Match/Partial/Missing/Extra | evidence | test result
 
-No production code changed since `d588891`. The only code-side change is the
-fixture's `_note` string, which the tests do not read as data; the author
-reports that the four memory-enforcer suites that load the file pass. The
-evaluator's verdicts from the check at `d588891` therefore stand.
+No production code changed since `d588891`, so the evaluator's verdicts from
+the check at that commit stand.
 
 | REQ | Verdict | Mapped |
 |---|---|---|
@@ -214,52 +206,44 @@ Grounding gaps:
 
 | Assumption | State |
 |---|---|
-| A Vibe child's own tool calls carry its `session_id`, and its `pre_agent` names the root as parent | Confirmed 2026-12-26 (L1344-1346) |
-| A Vibe pane's root shape | Hook chain of a first launch recorded; the resumed shape and the full tree are not (L508-510, L1371-1373) |
-| The long-lived Vibe helpers in `processNames` are complete | Open: an idle pane's process list is not recorded (L496-499) |
-| A `vibe -p` from the pane's tool shell posts nothing | Covered by a stand-in test; not checked live (L1047-1050) |
-| A finished child that gets another message fires `pre_agent` again | Open (L1346-1351) |
-| A cancelled child fires no `post_agent` | Open |
-| Where Vibe shows a hook's stderr line | Open |
+| A Vibe child's own tool calls carry its `session_id`, and its `pre_agent` names the root as parent | Confirmed 2026-12-26 |
+| A Vibe pane's root shape | Hook chain of a first launch recorded. The full tree, first launch and resumed, is open for the next live Vibe session |
+| The long-lived Vibe helpers in `processNames` are complete | Open for the next live Vibe session |
+| A `vibe -p` from the pane's tool shell posts nothing | Covered by a stand-in test; open live for the next live Vibe session |
+| A finished child that gets another message fires `pre_agent` again | Open for the next live Vibe session |
+| A cancelled child fires no `post_agent` | Open; the assumption text does not say when it is checked (m2) |
+| Where Vibe shows a hook's stderr line | Open for the next live Vibe session |
 | The Codex requirements file accepts the `agents` key | Not verified; it-8 is not built |
 | The command names for Cursor and Codex | Not verified on this host |
 | Claude writes `meta.json` before `SubagentStart` often enough | Not verified; fallback built |
 
 **Open questions**
 
-- For the owner, confirm what "Build status" marks as decided in the code:
-  - measure-only at start;
-  - give-up after a second failed stop;
-  - three failed samples take a pane out of the total;
-  - the 256 cap.
-- For the owner: confirm the "Total limit" points (a) to (c) of section 2.
-- Who records a live Vibe pane (first launch, resumed and idle) and checks
-  `vibe -p`, and when? (N1)
-- From the plan, does not block: should an `over-soft` pane also have new
-  spawns denied?
+For the owner:
+- Confirm what "Build status" marks as decided in the code: measure-only at
+  start, give-up after a second failed stop, three failed samples take a pane
+  out of the total, and the 256 cap.
+- Confirm the "Total limit" points (a) to (c) of section 2.
+- Who runs the next live Vibe session that closes manual run 1 and the six
+  it-7 probe items (m3)?
+
+From the plan, not blocking: should an `over-soft` pane also have new spawns
+denied?
 
 **Blockers**
 
-1. **N1: the it-7 open lists are incomplete.** In the plan, through `:create`:
-   - Add the live recording (first launch and resumed, replaces the it-4
-     fixture), the idle pane's helper processes and the `vibe -p` check to
-     the frontmatter it-7 todo (L27), the "Build status" row (L70) and bullet
-     (L98-100).
-   - Merge the two open lists of section 9 it-7 (L1034-1036 and L1047-1050).
-   - Name who does them.
-   - Fix N2's wording in the same edit.
+None from this check. The Minor findings m1 to m5 may be fixed in passing.
 
 **Known items that need a person.** These are not findings of this check;
 the owner decides whether to push without them:
 - `REQ-13`, the Codex cap (it-8). It needs an image change that has not been
   approved.
-- The four manual runs of it-10 in a deployed Agent Manager. They include
-  manual run 1 with AM's own hook in a live Vibe pane.
+- The four manual runs of it-10 in a deployed Agent Manager. Manual run 1 now
+  also carries the six open it-7 probe items in the same live Vibe session.
 
-The plan and its implementation may go to `am-feature-impl` for a push only
-after the blocker is fixed, a `:check` passes, and a human approves the review,
-including the decision on the known items.
+The plan and its implementation may go to `am-feature-impl` for a push once a
+human approves this review, including the decision on the known items.
 
 Note: draft requiring expert validation.
 
-Request: 8ac1c37b-f691-4b39-ae63-a8410f2931c9
+Request: 4fb9a28e-e787-478a-8be8-ff9b2f47eabf
