@@ -16,23 +16,30 @@ const OWN_NAMES = new Set(TABLES.map(([name]) => name));
 const TMP_MARK = '.am-tmp-';
 const STALE_TMP_MS = 10 * 60_000;
 
-// The file to write for `file`: the target of a link, also of one whose target does not exist yet.
+// The file to write for `file`: the target of a link, also of one whose target does not exist yet
+// (followed one level: in a chain of links to nothing, the last link is replaced by the file).
 function writeTarget(file) {
   try { return fs.realpathSync(file); } catch { /* not there, or a link to nothing */ }
   try { return path.resolve(path.dirname(file), fs.readlinkSync(file)); } catch { return file; }
 }
 
 // Temp files of starts that crashed long ago. A fresh one may belong to a server that starts now.
-function removeStaleTemps(target, now) {
+// Best effort: a folder that cannot be listed, or a file that cannot be removed, is logged and the install goes on.
+function removeStaleTemps(target, now, log) {
   const dir = path.dirname(target);
-  for (const name of fs.readdirSync(dir)) {
+  let names;
+  try { names = fs.readdirSync(dir); } catch (e) { log(`[vibe] old temp files were not checked: ${e.message}`); return; }
+  for (const name of names) {
     if (!name.startsWith(`${path.basename(target)}${TMP_MARK}`)) continue;
-    try { if (now - fs.statSync(path.join(dir, name)).mtimeMs > STALE_TMP_MS) fs.rmSync(path.join(dir, name), { force: true }); } catch { /* gone, or not ours to remove */ }
+    try { if (now - fs.statSync(path.join(dir, name)).mtimeMs > STALE_TMP_MS) fs.rmSync(path.join(dir, name), { force: true }); } catch (e) {
+      if (e.code !== 'ENOENT') log(`[vibe] the old temp file ${name} could not be removed: ${e.message}`);
+    }
   }
 }
 
 // Writes `next` beside `target` and renames it over it: no half-written file. `unchanged()` is asked
-// right before the rename, so an edit made meanwhile is not lost. Returns null, or why nothing was written.
+// right before the rename, so an edit made before that check is not lost; one made in the moment
+// between the check and the rename still is. Returns null, or why nothing was written.
 function replaceFile(target, next, unchanged) {
   const tmp = `${target}${TMP_MARK}${process.pid}-${crypto.randomBytes(4).toString('hex')}`; // no other server has this name
   try {
@@ -84,10 +91,13 @@ export function installVibeSpawnGuard({ file, command, log = console.warn, onSki
     if (!Array.isArray(after.hooks) || !complete(after.hooks.filter(isOwn))) return skipped(`${file} cannot take [[hooks]] tables; add the tables by hand`);
     const target = writeTarget(file);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    removeStaleTemps(target, now());
+    removeStaleTemps(target, now(), log);
     const unchanged = () => {
       beforeReplace();
-      try { return fs.readFileSync(target, 'utf8') === text; } catch (e) { return e.code === 'ENOENT' && text === ''; }
+      try { return fs.readFileSync(target, 'utf8') === text; } catch (e) {
+        if (e.code !== 'ENOENT') throw e; // reported with its code by replaceFile
+        return text === '';
+      }
     };
     const failed = replaceFile(target, next, unchanged);
     if (failed) return skipped(`${file}: ${failed}`);
@@ -100,7 +110,8 @@ export function installVibeSpawnGuard({ file, command, log = console.warn, onSki
  * Why this server must not touch the operator's Vibe hooks, or null. Three refusals: AM_VIBE_SPAWN_GUARD
  * is exactly 0 (an operator's switch; the test runner sets it), the server runs inside an Agent Manager
  * pane (AM_ID), or its DATA_DIR lies in the system temp folder (a test server; an unset DATA_DIR is not checked).
- * The third does not apply when the Vibe home (`vibeHomeDir`) is itself in the temp folder.
+ * The third does not apply when the Vibe home (`vibeHomeDir`) and the hooks.toml written there, links
+ * followed, are both in the temp folder.
  * A server started by hand outside a pane with a real data folder does install.
  */
 export function vibeGuardInstallRefusal(env = process.env, vibeHomeDir = null) {
@@ -109,7 +120,7 @@ export function vibeGuardInstallRefusal(env = process.env, vibeHomeDir = null) {
   const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const inside = (dir, root) => { const rel = path.relative(real(root), real(dir)); return !rel.startsWith('..') && !path.isAbsolute(rel); };
   // A Vibe home that is itself in the temp folder (a test that sets VIBE_HOME) is no operator's file.
-  if (vibeHomeDir && inside(vibeHomeDir, os.tmpdir())) return null;
+  if (vibeHomeDir && inside(vibeHomeDir, os.tmpdir()) && inside(writeTarget(path.join(vibeHomeDir, 'hooks.toml')), os.tmpdir())) return null;
   if (env.DATA_DIR && inside(env.DATA_DIR, os.tmpdir())) return 'the data folder is in the system temp folder, as for a test server';
   return null;
 }
@@ -137,7 +148,8 @@ export function removeVibeSeenDir(dir, { log = console.warn } = {}) {
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 /**
  * Removes the marker folders of servers that no longer run (a crash leaves them): this user's
- * folders whose name carries the pid of a dead process. Returns how many were removed. Never throws.
+ * folders whose name carries the pid of a dead process. Returns how many were removed. Never throws;
+ * a folder that vanished meanwhile (a second server swept it) is skipped.
  */
 export function sweepVibeSeenDirs({ tmpdir = os.tmpdir(), alive = pidAlive, log = console.warn } = {}) {
   let removed = 0;
@@ -146,10 +158,11 @@ export function sweepVibeSeenDirs({ tmpdir = os.tmpdir(), alive = pidAlive, log 
       const pid = Number(new RegExp(`^${SEEN_PREFIX}(\\d+)-`).exec(name)?.[1]);
       const dir = path.join(tmpdir, name);
       if (!pid || pid === process.pid || alive(pid)) continue;
-      const st = fs.lstatSync(dir);
+      let st;
+      try { st = fs.lstatSync(dir); } catch (e) { if (e.code !== 'ENOENT') log(`[vibe] the marker folder ${dir} was not checked: ${e.message}`); continue; }
       if (!st.isDirectory() || st.uid !== process.getuid?.()) continue;
       removeVibeSeenDir(dir, { log });
-      removed += 1;
+      if (!fs.existsSync(dir)) removed += 1;
     }
   } catch (e) { log(`[vibe] old marker folders were not checked: ${e.message}`); }
   return removed;

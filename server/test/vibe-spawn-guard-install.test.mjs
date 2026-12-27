@@ -240,10 +240,27 @@ test('at start the marker folders of servers that no longer run are removed; tho
   for (const name of ['am-vibe-seen-111-aaaaaa', 'am-vibe-seen-222-bbbbbb', `am-vibe-seen-${process.pid}-cccccc`, 'am-vibe-seen-old-style', 'other']) fs.mkdirSync(path.join(tmp, name));
   fs.writeFileSync(path.join(tmp, 'am-vibe-seen-111-aaaaaa', 'child-1'), '');
   fs.writeFileSync(path.join(tmp, 'am-vibe-seen-333-file'), 'not a folder');
+  fs.symlinkSync(path.join(tmp, 'other'), path.join(tmp, 'am-vibe-seen-444-link')); // a link to a folder is not swept, nor what it names
   assert.equal(sweepVibeSeenDirs({ tmpdir: tmp, alive: (pid) => pid === 222 }), 1);
-  assert.deepEqual(fs.readdirSync(tmp).sort(), ['am-vibe-seen-222-bbbbbb', 'am-vibe-seen-333-file', `am-vibe-seen-${process.pid}-cccccc`, 'am-vibe-seen-old-style', 'other'].sort());
+  assert.deepEqual(fs.readdirSync(tmp).sort(), ['am-vibe-seen-222-bbbbbb', 'am-vibe-seen-333-file', 'am-vibe-seen-444-link', `am-vibe-seen-${process.pid}-cccccc`, 'am-vibe-seen-old-style', 'other'].sort());
   assert.equal(sweepVibeSeenDirs({ tmpdir: path.join(tmp, 'missing'), log: () => {} }), 0);
 });
+
+// True when every value given to DATA_DIR traces back, through path.join steps, to a mkdtemp result
+// in the same file. Comments and destructuring patterns (`const { DATA_DIR: x } = process.env`) are skipped.
+function dataDirFromMkdtemp(source) {
+  const text = source.replace(/\/\/[^\n]*/g, '').replace(/(?:const|let|var)\s*\{[^}]*\}\s*=/g, '');
+  const values = [...text.matchAll(/\bDATA_DIR['"]?\s*(?::|=(?!=))\s*([^,;}\n]+)/g)].map((m) => m[1].trim());
+  const traces = (expr, depth = 0) => {
+    if (/^(fs\.)?mkdtemp(Sync)?\(/.test(expr)) return true;
+    const join = /^path\.(?:join|resolve)\(\s*([A-Za-z_$][\w$]*)/.exec(expr);
+    const name = join ? join[1] : /^([A-Za-z_$][\w$]*)$/.exec(expr)?.[1];
+    if (!name || name === 'process' || depth > 4) return false;
+    const defs = [...text.matchAll(new RegExp(`\\b${name}\\s*=(?!=)\\s*([^;\\n]+)`, 'g'))].map((m) => m[1].trim());
+    return defs.some((d) => traces(d, depth + 1));
+  };
+  return values.length > 0 && values.every((v) => traces(v));
+}
 
 // Review R11-I1, R12-S3: a test server is kept out of the real Vibe home by its temporary data folder
 // (or by the switch, set to 0 in its own environment); the runner's switch is the second lock.
@@ -261,12 +278,89 @@ test('each file that starts the server gives it a data folder made in the temp f
   for (const known of ['spawn-guard-http.test.mjs', 'codex-coordination-live.test.mjs', 'migration.test.mjs', 'fixture-server.mjs']) {
     assert.ok(starters.some((f) => path.basename(f) === known), `${known} is found as a file that starts the server`);
   }
-  const safe = (text) => /AM_VIBE_SPAWN_GUARD['"]?\s*:\s*['"]0['"]/.test(text) || (/DATA_DIR['"]?\s*[:=,]/.test(text) && /mkdtemp(Sync)?\(/.test(text));
+  const safe = (text) => /AM_VIBE_SPAWN_GUARD['"]?\s*:\s*['"]0['"]/.test(text) || dataDirFromMkdtemp(text);
   assert.deepEqual(starters.filter((f) => !safe(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(repo, f)), []);
   assert.equal(safe('// AM_VIBE_SPAWN_GUARD is mentioned\nspawn(node, ["src/index.js"])'), false, 'a mention in a comment does not count');
   assert.equal(safe('env: { AM_VIBE_SPAWN_GUARD: \'1\' }'), false, 'the switch set to 1 does not count');
+  // Review R15: a DATA_DIR and a mkdtemp call that are not related do not count.
+  assert.equal(safe('const a = fs.mkdtempSync(x);\nconst env = { DATA_DIR: "/data" };'), false);
+  assert.equal(safe('const root = fs.mkdtempSync(x);\nconst data = path.join(root, "d");\nenv = { DATA_DIR: data };'), true);
+  assert.equal(safe('// DATA_DIR: the temp one\nconst root = fs.mkdtempSync(x);\nconst env = { DATA_DIR: process.env.DATA_DIR };'), false, 'a comment or an inherited value does not count');
   const { suiteEnv } = await import('../../scripts/run-suites.mjs');
   assert.equal(suiteEnv({}, {}).AM_VIBE_SPAWN_GUARD, '0');
   assert.equal(suiteEnv({ AM_VIBE_SPAWN_GUARD: '1' }, {}).AM_VIBE_SPAWN_GUARD, '0', 'a suite cannot switch it on');
   assert.equal(suiteEnv({}, { AM_VIBE_SPAWN_GUARD: '1' }).AM_VIBE_SPAWN_GUARD, '0', 'nor can the shell');
+});
+
+// Review R15 suggestions.
+test('a re-read error other than a missing file is reported with its code, not as an edit made meanwhile', { skip: process.getuid?.() === 0 }, (t) => {
+  const r = rig(t, OWN);
+  const reasons = [];
+  const installed = installVibeSpawnGuard({ file: r.file, command: COMMAND, log: () => {}, onSkip: (why) => reasons.push(why), beforeReplace: () => fs.chmodSync(r.file, 0o000) });
+  fs.chmodSync(r.file, 0o600);
+  assert.equal(installed, false);
+  assert.match(reasons[0], /writing failed \(EACCES/);
+  assert.equal(fs.readFileSync(r.file, 'utf8'), OWN);
+});
+
+test('a file removed between the read and the rename is not recreated', (t) => {
+  const r = rig(t, OWN);
+  assert.equal(installVibeSpawnGuard({ file: r.file, command: COMMAND, log: (m) => r.logs.push(m), beforeReplace: () => fs.rmSync(r.file) }), false);
+  assert.match(r.logs.join('\n'), /changed while/);
+  assert.deepEqual(fs.readdirSync(path.dirname(r.file)), []);
+});
+
+test('a dangling link with a relative target is written beside the link, not in the working folder', (t) => {
+  const r = rig(t);
+  fs.mkdirSync(path.dirname(r.file), { recursive: true });
+  fs.symlinkSync('later.toml', r.file);
+  assert.equal(r.install(), true);
+  assert.equal(parse(fs.readFileSync(path.join(path.dirname(r.file), 'later.toml'), 'utf8')).hooks.length, 3);
+  assert.equal(fs.existsSync(path.join(process.cwd(), 'later.toml')), false);
+});
+
+test('a fault in the installer logs its stack, and the reason handed to the pane holds none', (t) => {
+  const r = rig(t, OWN);
+  const reasons = [];
+  assert.equal(installVibeSpawnGuard({ file: r.file, command: COMMAND, log: (m) => r.logs.push(m), onSkip: (why) => reasons.push(why), now: () => { throw new TypeError('boom'); } }), false);
+  assert.match(r.logs[0], /boom[\s\S]*\n\s+at /);
+  assert.equal(reasons[0].includes('\n'), false, reasons[0]);
+});
+
+test('a folder that can be written but not listed still takes the tables; the temp-file sweep says it was skipped', { skip: process.getuid?.() === 0 }, (t) => {
+  const r = rig(t, OWN);
+  fs.chmodSync(path.dirname(r.file), 0o300);
+  let installed;
+  try { installed = r.install(); } finally { fs.chmodSync(path.dirname(r.file), 0o700); } // before the rig's cleanup
+  assert.equal(installed, true, r.logs.join('\n'));
+  assert.match(r.logs.join('\n'), /old temp files were not checked/);
+});
+
+test('a Vibe home in the temp folder whose hooks.toml, or the home itself, links outside it is refused', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-home-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const tmpData = { DATA_DIR: path.join(tmp, 'data') };
+  const outside = path.join(os.homedir(), '.vibe-am-test-never-created');
+  const home = path.join(tmp, 'home');
+  fs.mkdirSync(home);
+  fs.symlinkSync(path.join(outside, 'hooks.toml'), path.join(home, 'hooks.toml'));
+  assert.match(vibeGuardInstallRefusal(tmpData, home), /system temp folder/, 'the file written would be outside');
+  const linkedHome = path.join(tmp, 'linked');
+  fs.symlinkSync(os.homedir(), linkedHome);
+  assert.match(vibeGuardInstallRefusal(tmpData, linkedHome), /system temp folder/);
+  const plain = path.join(tmp, 'plain');
+  fs.mkdirSync(plain);
+  assert.equal(vibeGuardInstallRefusal(tmpData, plain), null);
+});
+
+test('the sweep goes on past a folder that vanished, and counts only folders it removed', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-seen-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  for (const name of ['am-vibe-seen-111-a', 'am-vibe-seen-222-b', 'am-vibe-seen-333-c']) fs.mkdirSync(path.join(tmp, name));
+  const logs = [];
+  // A second server removes 222's folder while this one is between its listing and its check.
+  const alive = (pid) => { if (pid === 111) fs.rmSync(path.join(tmp, 'am-vibe-seen-222-b'), { recursive: true }); return false; };
+  assert.equal(sweepVibeSeenDirs({ tmpdir: tmp, alive, log: (m) => logs.push(m) }), 2);
+  assert.deepEqual(fs.readdirSync(tmp), []);
+  assert.deepEqual(logs, []);
 });

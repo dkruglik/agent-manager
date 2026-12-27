@@ -2628,7 +2628,9 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   const captureResize = cliById(session.cli)?.resizeMode === 'repaint';
   const runId = crypto.randomUUID();
 
-  // The Vibe hook's marker folder, private to this launch (removed in the exit handler).
+  // The Vibe hook's marker folder, private to this launch: removed when the pane's process exits
+  // (registered right after the spawn, so a start that fails later still removes it), or at once
+  // when the spawn itself fails.
   const vibeSeenDir = session.cli === 'vibe' ? makeVibeSeenDir() : null;
   const env = {
     ...TERM_ENV,
@@ -2660,9 +2662,10 @@ export function ensureRunning(session, cols = 120, rows = 34) {
       name: 'xterm-256color', cols, rows, cwd: workdir, env,
     });
   } catch (e) {
-    removeVibeSeenDir(vibeSeenDir); // no pane, so no exit handler would remove it
+    removeVibeSeenDir(vibeSeenDir); // no pane process, so no exit would remove it
     throw e;
   }
+  if (vibeSeenDir) term.onExit(() => removeVibeSeenDir(vibeSeenDir));
   const vt = ghostty.createTerminal({ cols, rows, scrollbackLimit: SCROLLBACK_BYTES });
   const loadedHistory = loadTerminalHistory(HISTORY_DIR, session.id);
   // Older agent checkpoints may contain startup repaint frames or a turn that
@@ -2801,7 +2804,6 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     paneMemory.clear(session.id);
     memoryEnforcer.clear(session.id);
     spawnGuard.clear(session.id);
-    removeVibeSeenDir(host.vibeSeenDir);
     guardIgnoredLogged.delete(session.id);
     if (host.resizeCapture) {
       clearCaptureTimers(host.resizeCapture);
