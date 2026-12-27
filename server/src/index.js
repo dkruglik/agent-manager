@@ -1108,6 +1108,7 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
   }
   cancelled();
   await sendInput(session.id, prompt, { confirmEcho: started && session.cli === 'opencode', runId });
+  promptSentAt.set(session.id, Date.now());
   return started;
 }
 
@@ -1117,6 +1118,9 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
 // in from one you abandoned months ago (see runstate.js). Throttled: this is
 // called per keystroke and each write lands on the FUSE bucket.
 const inputTouched = new Map(); // session id -> ms of the last recorded touch
+// When AM last typed a prompt into a pane, or the operator pressed Enter in it. A Vibe journal
+// records no prompt times, so this is the spawn guard's turn time for Vibe (promptedAtOf).
+const promptSentAt = new Map(); // session id -> ms
 function touchInput(id) {
   const now = Date.now();
   if (now - (inputTouched.get(id) || 0) < 60_000) return;
@@ -1365,7 +1369,7 @@ async function agentEvidence(session, bulk) {
 // 30 s retry while no read was good): these GET paths do no file read. A hand
 // edit applies at the next of those moments.
 const codexTotal = createCodexTotalCache({ roster: subagentRoster });
-const promptedAtOf = (row) => (row.lastPromptAt ? Date.parse(row.lastPromptAt) : null);
+const promptedAtOf = (row, id) => Math.max(row.lastPromptAt ? Date.parse(row.lastPromptAt) : 0, promptSentAt.get(id) || 0) || null;
 const resourcePorts = (instance = resourceGuardKeeper.current()) => ({
   readMemory: paneMemoryRead,
   readSpawn: (s, opts) => spawnGuard.read(s, opts),
@@ -1397,7 +1401,7 @@ api.get('/api/agents', async (req, res) => {
     if (state !== null) row.state = state;
     row.trace = evidence.trace;
     row.activityError = evidence.error;
-    row.resources = await agentResources(s, ports, { promptedAt: promptedAtOf(row) });
+    row.resources = await agentResources(s, ports, { promptedAt: promptedAtOf(row, s.id) });
     return row;
     }));
     agents.push(...batch);
@@ -1428,7 +1432,7 @@ api.get('/api/agents/:id', async (req, res) => {
   row.trace = evidence.trace;
   row.activityError = evidence.error;
   row.digest = evidence.digest;
-  row.resources = await agentResources(s, resourcePorts(), { promptedAt: promptedAtOf(row) });
+  row.resources = await agentResources(s, resourcePorts(), { promptedAt: promptedAtOf(row, s.id) });
   // Detail only (never agentRow, which the list shares): code and length, no text.
   row.busyLine = busyLine(s.id);
   res.json(row);
@@ -2511,11 +2515,13 @@ api.put('/api/config', async (req, res) => {
   // field. A caller that wants to change one field reads, edits, and sends the
   // result — and is refused if the ground moved under it.
   let commit;
+  let storedGuardInvalid = false;
   try {
     // A partial resourceGuard is completed from the STORED one, and an omitted
     // one keeps it: a client must not reset what it did not send. The stored
     // value is read inside the revision-guarded commit, then the whole is checked.
     commit = commitSettings(AM_CONFIG_FILE, cfg, baseOf(req), (stored) => {
+      storedGuardInvalid = !!checkStoredResourceGuard(stored?.resourceGuard);
       // No good value yet and none sent: the stored (invalid) one stays as it is,
       // so the operator still sees the problem; nothing is derived from the placeholder.
       if (checkStoredResourceGuard(stored?.resourceGuard) && !resourceGuardKeeper.hasGood()) {
@@ -2533,7 +2539,7 @@ api.put('/api/config', async (req, res) => {
       return cfg;
     });
     if (!commit.refused) {
-      resourceGuardKeeper.normalize(cfg.resourceGuard, guardSwitchSource(b)); // an omitted guard, or one without `enabled`, leaves the switch to the stored value
+      resourceGuardKeeper.normalize(cfg.resourceGuard, guardSwitchSource(b, storedGuardInvalid)); // over a valid stored guard, one without `enabled` leaves the switch to the stored value
       // An invalid value left in the file is not echoed; the page reads the problem.
       if (checkStoredResourceGuard(cfg.resourceGuard)) cfg.resourceGuard = resourceGuardKeeper.current();
     }
@@ -4894,7 +4900,10 @@ wss.on('connection', (ws, req) => {
       // Not every frame on this channel is you: the emulator answers the TUI's
       // device-attribute and cursor queries down the same path, instantly on
       // attach. Opening a pane is not sending it something.
-      if (!terminalReply) { touchInput(session.id); clearDeliveryError(session.id); }
+      if (!terminalReply) {
+        touchInput(session.id); clearDeliveryError(session.id);
+        if (typeof msg.d === 'string' && msg.d.includes('\r')) promptSentAt.set(session.id, Date.now());
+      }
     }
     else if (msg.t === 'r') handle.resize(msg.cols, msg.rows);
     else if (msg.t === 'claim') handle.claim();

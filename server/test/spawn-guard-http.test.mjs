@@ -30,8 +30,11 @@ function fakeVibeDir(root, home) {
   return bin;
 }
 
-async function boot(t, { withClaude = false, withVibe = false, vibeHook = false, amConfig = null, blockConfigDir = false, noJq = false } = {}) {
+async function boot(t, { withClaude = false, withVibe = false, vibeHook = false, amConfig = null, blockConfigDir = false, noJq = false, movableClock = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-sg-http-'));
+  // `movableClock`: the server's Date.now runs ahead by 61 s each time it gets SIGUSR2 from this test.
+  const preload = path.join(root, 'clock.mjs');
+  if (movableClock) fs.writeFileSync(preload, "const real = Date.now; let ahead = 0; Date.now = () => real() + ahead; process.on('SIGUSR2', () => { ahead += 61_000; });\n");
   const dataDir = path.join(root, 'data');
   const home = path.join(root, 'home');
   fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
@@ -44,7 +47,7 @@ async function boot(t, { withClaude = false, withVibe = false, vibeHook = false,
   const bin = withVibe ? fakeVibeDir(root, home) : withClaude ? fakeClaudeDir(root, home) : null;
   const vibeEnv = withVibe ? { VIBE_HOME: path.join(home, '.vibe'), MISTRAL_API_KEY: 'test-key', AM_VIBE_SPAWN_GUARD: vibeHook ? '1' : '0', ...(vibeHook ? { AM_ID: '' } : {}) } : {}; // AM_ID: this suite may itself run inside a pane, which alone refuses the install
   const basePath = cleanCliPath(root, BASE_ENV.PATH, noJq ? ['jq'] : []); // no real agent CLI; `noJq` also hides jq
-  const server = spawn(process.execPath, ['src/index.js'], {
+  const server = spawn(process.execPath, [...(movableClock ? ['--import', preload] : []), 'src/index.js'], {
     env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent', AM_LIVE_HOME: home, ...vibeEnv }, // not the operator's home: the disk check runs `du` over it
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -79,7 +82,7 @@ async function boot(t, { withClaude = false, withVibe = false, vibeHook = false,
     const id = made.body.id;
     const file = path.join(root, `run-${id}`);
     for (let i = 0; i < 100 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i++) await sleep(100);
-    return { call, marker, operator, id, home, runId: fs.readFileSync(file, 'utf8'), seenDir: fs.readFileSync(path.join(root, `seen-${id}`), 'utf8') };
+    return { call, marker, operator, id, home, server, runId: fs.readFileSync(file, 'utf8'), seenDir: fs.readFileSync(path.join(root, `seen-${id}`), 'utf8') };
   }
   const id = (await call('/api/sessions', { body: { cli: 'files', path: '.', name: 'guard' }, headers: operator })).body.id;
   return { call, marker, id };
@@ -227,4 +230,23 @@ test('a Vibe pane on a server that did not install the hook says so, with the se
   assert.equal(fs.existsSync(path.join(env.home, '.vibe', 'hooks.toml')), false);
   const row = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
   assert.deepEqual(row.body.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed', detail: 'AM_VIBE_SPAWN_GUARD is 0' });
+});
+
+// Review R15-I1: the turn time a Vibe pane reads by comes from the prompt AM typed, not from the journal
+// (a Vibe journal has no prompt times).
+test('a Vibe pane whose hook called once reads hook-silent a minute after a prompt that brought no call', async (t) => {
+  const env = await boot(t, { withVibe: true, vibeHook: true, movableClock: true });
+  const ahead = async () => { env.server.kill('SIGUSR2'); await sleep(200); };
+  await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
+  await ahead(); // the next turn begins more than 60 s after the last call
+  const sent = await env.call(`/api/sessions/${env.id}/input`, { body: { text: 'next task' }, headers: env.operator });
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  const soon = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.equal(soon.body.resources.subagents.alive, 0, 'the call may still come');
+  await ahead();
+  const later = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.equal(later.body.resources.subagents.reason, 'hook-silent', JSON.stringify(later.body.resources.subagents));
+  await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
+  const back = await env.call(`/api/agents/${env.id}`, { method: 'GET' });
+  assert.equal(back.body.resources.subagents.alive, 0, 'a call ends the silence');
 });

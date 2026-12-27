@@ -395,7 +395,8 @@ The Codex started total can be up to 60 seconds old.
   of each turn. If the text stays after a prompt, the hook is not running:
   relaunch the pane, and see the process-shape limit below. A pane whose
   hook worked and then stops shows the same text about a minute after its
-  next turn began without a call; the server log says so once.
+  next prompt (typed by Agent Manager, or Enter pressed in the pane) brought
+  no call; the server log says so once.
 - The Vibe hook was built from recorded Vibe 3.2.7 hook calls. A logging
   hook in a live Vibe 3.2.7 pane confirmed those calls and the process
   shape; the hook itself, and a denied spawn, have not yet run in a live

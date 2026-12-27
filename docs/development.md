@@ -157,7 +157,9 @@ start removes the folders of servers that no longer run). The root's
 "subagents not counted: the spawn hook has not reported yet". The same text
 returns when a turn began more than 60 s after the last call and 60 s have
 passed since (`SILENT_AFTER_MS` in `server/src/spawn-guard.js`; the turn time
-is the transcript's last prompt time). The timeouts are those of the Claude script (3 s for the
+is the later of the transcript's last prompt time and the moment AM last typed a
+prompt into the pane or the operator pressed Enter in it; a Vibe journal has
+no prompt times, so for Vibe it is the second). The timeouts are those of the Claude script (3 s for the
 acquire, 2 s otherwise; registered 6 s and 3 s), and it fails open the same way. Vibe gives a hook no pid of the CLI, so the script accepts
 one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
 `vibe-rs`, which must be the pane root or its direct child.
