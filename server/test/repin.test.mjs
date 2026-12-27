@@ -250,12 +250,23 @@ check('managed policy runs the root-owned hook', requirements.includes('command 
 // project or command-line config overrides (Codex's requirements file has no agents key). Both keys:
 // multi-agent version 2 reads its own (it counts the root thread, so 4) before the agents key.
 const managedPath = path.join(repoRoot, 'codex-managed-config.toml');
-let managed = null;
-try { managed = parseToml(fs.readFileSync(managedPath, 'utf8')); } catch (e) { console.log(`  managed config: ${e.message}`); }
-const capOf = (v) => (Number.isInteger(v) ? v : `not an integer: ${v}`);
-check('the managed config caps open subagent threads at 3, in both multi-agent versions, and sets nothing else',
-  JSON.stringify(managed && { agents: Object.keys(managed.agents || {}).map((k) => [k, capOf(managed.agents[k])]), features: managed.features && { multi_agent_v2: Object.keys(managed.features.multi_agent_v2 || {}).map((k) => [k, capOf(managed.features.multi_agent_v2[k])]) }, other: Object.keys(managed).filter((k) => k !== 'agents' && k !== 'features').concat(Object.keys(managed.features || {}).filter((k) => k !== 'multi_agent_v2')) }),
-  JSON.stringify({ agents: [['max_concurrent_threads_per_session', 3]], features: { multi_agent_v2: [['max_concurrent_threads_per_session', 4]] }, other: [] }));
+// A table's keys with each value as a TOML integer, or a note: Codex reads these keys as integers, and
+// a float such as 3.0 would parse to the same JS number, so integers are read as BigInt here.
+const intsOf = (table) => (table && typeof table === 'object'
+  ? Object.fromEntries(Object.entries(table).map(([k, v]) => [k, typeof v === 'bigint' ? Number(v) : `not an integer: ${v}`]))
+  : `not a table: ${JSON.stringify(table)}`);
+const capsOf = (text) => {
+  let t;
+  try { t = parseToml(text, { integersAsBigInt: true }); } catch (e) { return { error: e.message }; }
+  const { agents, features, ...rest } = t;
+  const { multi_agent_v2: v2, ...otherFeatures } = features || {};
+  return { agents: intsOf(agents), v2: intsOf(v2), other: [...Object.keys(rest), ...Object.keys(otherFeatures)] };
+};
+const managedCaps = capsOf(fs.readFileSync(managedPath, 'utf8'));
+check('managed config: version 1 caps subagent threads at 3', JSON.stringify(managedCaps.agents), JSON.stringify({ max_concurrent_threads_per_session: 3 }));
+check('managed config: version 2 caps threads at 4, the root and 3 subagents', JSON.stringify(managedCaps.v2), JSON.stringify({ max_concurrent_threads_per_session: 4 }));
+check('managed config: sets nothing else', JSON.stringify(managedCaps.other ?? managedCaps.error), '[]');
+check('the cap check refuses a float', capsOf('[agents]\nmax_concurrent_threads_per_session = 3.0\n').agents.max_concurrent_threads_per_session, 'not an integer: 3');
 const dockerfile = fs.readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf8');
 check('the image installs it where Codex reads managed config', /^COPY codex-managed-config\.toml \/etc\/codex\/managed_config\.toml$/m.test(dockerfile), true);
 const hookPayload = JSON.stringify({ session_id: E, transcript_path: '/tmp/t.jsonl', cwd: WORKDIR, source: 'clear' });

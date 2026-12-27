@@ -243,23 +243,39 @@ test('the repository is a constant: production passes no remote, and only file:/
   }
 });
 
-// The Dockerfile's COPY instructions as { sources, dest, from }. Joins continued lines and reads the JSON
-// form; refuses an ADD of a local file, so it cannot slip past the checks below.
+// The Dockerfile's COPY instructions as { sources, dest, from } (from: true for a copy out of another
+// build stage). Drops comment lines first, as Docker does, then joins continued lines and reads the JSON
+// form. Refuses an ADD with any local source, so it cannot slip past the checks below.
 function dockerCopies(docker) {
   const copies = [];
-  for (const raw of docker.replace(/\\\n/g, ' ').split('\n')) {
+  const lines = docker.replace(/\r\n/g, '\n').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  for (const raw of lines.replace(/\\\n/g, ' ').split('\n')) {
     const line = raw.trim();
-    // An ADD of a URL fetches nothing from the repository; an ADD of a local file would need covering.
-    assert.ok(!/^ADD\s/i.test(line) || /^ADD\s+(--\S+\s+)*https?:\/\//i.test(line), `Dockerfile ADD of a local file is not covered by these checks: ${line}`);
-    const m = line.match(/^COPY\s+(.*)$/i);
+    const m = line.match(/^(COPY|ADD)\s+(.*)$/i);
     if (!m) continue;
-    const flags = m[1].match(/--\S+/g) || [];
-    const rest = m[1].replace(/--\S+/g, '').trim();
+    const flags = m[2].match(/--\S+/g) || [];
+    const rest = m[2].replace(/--\S+/g, '').trim();
     const parts = rest.startsWith('[') ? JSON.parse(rest) : rest.split(/\s+/);
-    copies.push({ sources: parts.slice(0, -1), dest: parts.at(-1), from: flags.some((f) => f.startsWith('--from=')) });
+    const sources = parts.slice(0, -1);
+    if (/^ADD$/i.test(m[1])) {
+      // An ADD of a URL fetches nothing from the repository; a local source would need covering.
+      const local = sources.filter((src) => !/^https?:\/\//i.test(src));
+      assert.deepEqual(local, [], `Dockerfile ADD of a local file is not covered by these checks: ${line}`);
+      continue;
+    }
+    copies.push({ sources, dest: parts.at(-1), from: flags.some((f) => f.startsWith('--from=')) });
   }
   return copies;
 }
+
+test('the COPY reader joins continued lines, skips comments, reads the JSON form and refuses a local ADD', () => {
+  const read = (text) => dockerCopies(text).map((c) => `${c.from ? 'from:' : ''}${c.sources.join('+')}>${c.dest}`);
+  assert.deepEqual(read('# note \\\nCOPY a /x\r\ncopy --chown=1 b \\\n  c /y/\nCOPY ["d e", "/z"]\nCOPY --from=web /w /v\n'),
+    ['a>/x', 'b+c>/y/', 'd e>/z', 'from:/w>/v']);
+  assert.deepEqual(read('ADD https://example.test/f /t\n'), []);
+  assert.throws(() => dockerCopies('ADD https://example.test/f local.tar /t\n'), /ADD of a local file/);
+  assert.throws(() => dockerCopies('ADD local.tar /t\n'), /ADD of a local file/);
+});
 
 test('every Dockerfile COPY source is either swapped in place or a full-rebuild input', () => {
   const docker = read(path.join(REPO_ROOT, 'Dockerfile'));
@@ -388,12 +404,16 @@ test('selections whose image build inputs differ from the running image are refu
   const s = await settle(stale);
   assert.equal(s.job.state, 'refused');
   assert.deepEqual(s.job.rebuild, [{ file: 'Dockerfile', why: 'differs from the running image' }]);
+  assert.equal(s.restartPending, false);
+  assert.equal(stale.restarts.length, 0);
   // the same for the managed Codex config: an image built with another cap
   const otherCap = instance({ imageInputs: { ...MAIN, 'codex-managed-config.toml': '# other cap\n' } });
   otherCap.dp.switchTo({ prs: [{ number: 2 }] });
   const c = await settle(otherCap);
   assert.equal(c.job.state, 'refused');
   assert.deepEqual(c.job.rebuild, [{ file: 'codex-managed-config.toml', why: 'differs from the running image' }]);
+  assert.equal(c.restartPending, false);
+  assert.equal(otherCap.restarts.length, 0);
 
   // An image built from #4's own Dockerfile runs #4 in place: what counts is
   // the running image, not main.
