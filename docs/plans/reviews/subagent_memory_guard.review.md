@@ -244,6 +244,9 @@ the owner decides whether to push without them:
 The plan and its implementation may go to `am-feature-impl` for a push once a
 human approves this review, including the decision on the known items.
 
+Approved by the operator on 2026-12-27. The known items (REQ-13 and the four
+manual runs) stay open; this approval does not decide them.
+
 Note: draft requiring expert validation.
 
 Request: 4fb9a28e-e787-478a-8be8-ff9b2f47eabf
