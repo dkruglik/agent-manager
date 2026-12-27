@@ -24,7 +24,7 @@ todos:
     content: "Claude hook script on PreToolUse, PostToolUse and PostToolUseFailure (matcher Agent), SubagentStart, SubagentStop and Stop, limited to the pane's own CLI, installed append-only. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-7-vibe-hook
-    content: "Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Built 2026-12-26 from the payloads the it-1 probe recorded; tests pass. Open: the live probe (a child's own tool calls, a cancelled child, a second message) and manual run 1 in a Vibe pane; both need the deployed build and a relaunched Vibe pane."
+    content: "Vibe hook script on pre_tool, pre_agent and post_agent, limited to the pane's own CLI, appended to the user hooks.toml. Built 2026-12-26 from the payloads the it-1 probe recorded; tests pass. A live probe with a logging hook (2026-12-26) confirmed the hook calls, a child's session_id on its own tool calls and the process shape. Open: three probe questions (a cancelled child, a message to a finished child, where Vibe shows a hook's stderr line) and manual run 1 with AM's own hook in a Vibe pane, which needs the deployed build and a relaunched Vibe pane."
     status: in_progress
   - id: it-8-codex-cap
     content: "Codex native cap agents.max_concurrent_threads_per_session at the default limit in the managed config; dropped if Codex rejects the key. Blocked 2026-12-23: the cap is a config.toml key that needs an image change, which was not approved; not started."
@@ -33,7 +33,7 @@ todos:
     content: "API fields on GET /api/agents and GET /api/agents/:id; terminal pane header and Settings group. Built on feature/subagent-memory-guard (2026-12-23)."
     status: completed
   - id: it-10-docs-verify
-    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane. README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); review blocker R4-C1 (a Settings save in the measure-only state stored the guard switched off) fixed 2026-12-24. Full npm run verify on 0ed06ea: 328 of 330 suites pass, the two failures also fail on main. Open: the four manual runs; manual run 1 was not yet run in a Vibe pane."
+    content: "README, ADR, release guide, delegation regression test, full npm run verify, manual runs in a Claude pane and a Vibe pane. README, ADR and release guide written on feature/subagent-memory-guard (2026-12-23); review blocker R4-C1 (a Settings save in the measure-only state stored the guard switched off) fixed 2026-12-24. Full npm run verify on d588891 (2026-12-27, after review round 19): 331 of 333 suites pass, the two failures also fail on main. Open: the four manual runs; manual run 1 was not yet run in a Vibe pane."
     status: in_progress
 isProject: false
 ---
@@ -57,7 +57,7 @@ client in `web/`. The sections the skill asks for are kept; "Data model" and
 repository has no product roadmap file and no GitLab project, so the roadmap
 link and the work items (skill sections 6 and 7) are skipped.
 
-## Build status (2026-12-26)
+## Build status (2026-12-27)
 
 Branch `feature/subagent-memory-guard`. This section is the truth about what
 exists; sections 1 to 11 are the design as approved, and where they differ
@@ -69,7 +69,7 @@ from the code, this section wins.
 | it-2 to it-6, it-9 | Built and tested |
 | it-7 Vibe hook | **Built 2026-12-26**. Script, installer and tests are in; a live probe with a logging hook confirmed the hook calls, the `seen` assumption and the process shape. Open: AM's own hook in a live Vibe pane (manual run 1), and three probe questions (cancelled child, message to a finished child, stderr) |
 | it-8 Codex cap | **Not built.** Blocked: the key belongs in the image's managed config, and that image change was not approved |
-| it-10 | README, ADR, release guide and the regression test are written. Full `npm run verify` on `0ed06ea` (2026-12-25): 328 of 330 suites pass; `removed-gemini-cli` and `trace-images` fail, as they do on `main`. Open: the four manual runs of section 10 |
+| it-10 | README, ADR, release guide and the regression test are written. Full `npm run verify` on `d588891` (2026-12-27, after review round 19): 331 of 333 suites pass; `removed-gemini-cli` and `trace-images` fail, as they do on `main`. Open: the four manual runs of section 10 |
 
 Dates, from the commit history (UTC): `:check` round 8 passed on 2026-12-23
 at 14:55, the first build commit is from 2026-12-23 16:58, and it-2 to it-9
@@ -79,8 +79,8 @@ of section 2 was written into the plan by commits of 2026-12-23 14:17 and
 14:26 UTC, so it is one day ahead of the commit dates. The approvals came
 before the build.
 
-Consequences of it-7 being unprobed and it-8 being open, wherever the body
-says otherwise:
+What the it-7 build and its live probe settled, and what it-8 being open
+means, wherever the body says otherwise:
 
 - The Vibe hook (`scripts/am-vibe-spawn-guard-hook.sh`) and its installer
   (`server/src/vibe-spawn-guard-install.js`) are built and tested with the
@@ -311,11 +311,11 @@ logging hook, nothing in the repository changed):
     The root's hooks and a child's hooks had the same `vibe-app-server`
     parent, so a child runs in the CLI's own processes. Vibe gives a hook no
     variable with its own pid.
-  - Not observed: what fires when a child is cancelled, and whether a child's
-    own tool calls fire `pre_tool` with the child's `session_id`. The second
-    probe could not run: the Vibe sign-in on this host expired on 2026-12-23
-    during the probes and needs `vibe --setup` by the operator. it-7 starts
-    with that probe (section 9).
+  - Not observed in it-1: what fires when a child is cancelled, and whether a
+    child's own tool calls fire `pre_tool` with the child's `session_id`. The
+    Vibe sign-in expired during the it-1 probes. The it-7 live probe of
+    2026-12-26 confirmed the second (see "Build status"); the first is still
+    open.
 - **Request pipeline.** Every POST, PUT, PATCH and DELETE under `/api/` needs
   an origin and is refused with HTTP 400 `origin-required` without `?from=`
   (`server/src/operations.js:246-252`); each such call is written to the
@@ -886,8 +886,8 @@ its own approval.
 **it-0-approvals** - section 2. Completed 2026-12-23 (UTC; see "Build status", Dates).
 
 **it-1-probes** - Completed 2026-12-23 (UTC), results in section 1. No code. One
-Vibe probe (a child's own tool calls, a cancelled child) could not run and
-opens it-7.
+Vibe probe (a child's own tool calls, a cancelled child) could not run; it-7's
+live probe of 2026-12-26 answered the first question ("Build status").
 
 **it-2-guard-settings** - Built. Tests first, new
 `server/test/resource-guard-config.test.mjs` (unit) and
@@ -1025,16 +1025,13 @@ Implementation: `scripts/am-spawn-guard-hook.sh`, entries and their own
 presence check in `installClaudeRepinHook`, the real `readSidecar` and
 `readLastWrote` ports.
 
-**it-7-vibe-hook** - **Built 2026-12-26; the live probe is open.** Precondition for the probe: the operator has signed Vibe in again
-(`vibe --setup`). First, read-only, the probe that could not run in it-1: a
-child that runs a shell command, with a logging user-level hook in a
-temporary `VIBE_HOME` that holds no copy of the sign-in files. It records
-whether the child's `pre_tool` carries the child's `session_id` and a
-`parent_session_id`, what fires when a child is cancelled, what fires
-when a finished child gets another message, and where Vibe shows a hook's stderr line. If a child's
-tool calls do not identify the child, the `seen` event is dropped from the
-plan, the Vibe sweep rule stays as written, and the known limit in section 1
-is corrected in the same commit. Tests first, new
+**it-7-vibe-hook** - **Built 2026-12-26; live probe run 2026-12-26.** The probe
+used a logging user-level hook in a live Vibe 3.2.7 pane. It confirmed that a
+child's `pre_tool` carries the child's `session_id` (so the `seen` event
+holds), the `parent_session_id` on the child's `pre_agent`, and the process
+shape ("Build status"). Still open, for a later probe: what fires when a
+child is cancelled, what fires when a finished child gets another message,
+and where Vibe shows a hook's stderr line. Tests first, new
 `server/test/vibe-spawn-guard-hook.test.mjs`, with the probe payloads as
 fixtures. The lines below give the behaviours as first written, not the test titles:
 - "pre_tool for agents.spawn posts acquire; a deny answer prints Vibe's deny JSON with the reason" (REQ-6)
@@ -1341,9 +1338,9 @@ statted at most once a minute per pane, and only for live slots past
 - Assumption: the Codex managed requirements file accepts the `agents` key
   (it-8; no Codex binary on this host to check). The fallback is written in
   it-8.
-- Assumption: a Vibe child's own tool calls fire `pre_tool` with the child's
-  `session_id` and a `parent_session_id` (not probed; it-7 probes it first
-  and names the fallback).
+- Confirmed 2026-12-26 by the it-7 live probe (was an assumption): a Vibe
+  child's own tool calls fire `pre_tool` with the child's `session_id`; the
+  child's `pre_agent` carries the root's as `parent_session_id`.
 - Assumption: a Vibe child that gets another message fires `pre_agent`
   again with the same `session_id` (Vibe's hook scope is per turn,
   `vibe/app_server/_local_client_hooks.py:402`; not probed). it-7's probe
@@ -1367,8 +1364,9 @@ statted at most once a minute per pane, and only for live slots past
   prove the rules, not the real name. The names for
   Claude and Vibe were read on this host.
 - Assumption: a Vibe pane's root is `vibe-rs` on a first launch and bash
-  with `vibe-rs` as its child when resumed, as in the probe run. it-7
-  records it from a live pane.
+  with `vibe-rs` as its child when resumed, as in the probe run. The it-7
+  live probe of 2026-12-26 recorded the first-launch shape (`vibe-rs` as
+  the pane root); the resumed shape is not yet recorded live.
 - Assumption: Claude writes a subagent's `meta.json` before `SubagentStart`
   often enough for the exact binding; when it does not, the oldest pending
   slot is used (section 5).
