@@ -184,6 +184,13 @@ test('a lost answer counts as landed only when the stored value holds what was s
   assert.equal(S.configLanded(sent, { ...stored, ...ok, resourceGuard: { ...stored.resourceGuard, maxLiveSubagents: 3 } }, false), true, 'a guard that was left out of the save is not compared');
   assert.equal(S.configLanded(sent, { ...stored, resourceGuardProblem: 'bad', resourceGuardEnforcing: false }, true), false, 'placeholders read back are not the guard that was sent');
   assert.equal(S.configLanded(sent, { ...stored, ...ok, agentPermissions: { a: false } }, true), false);
+  // Review R15-I2: the server stores the Claude switches in its own order; the page adds a switch at the end.
+  const mine = { ...sent, agentPermissions: { claude: { allow: [], deny: [], blockWrites: true, blockReads: true } } };
+  const disk = { ...stored, ...ok, agentPermissions: { claude: { allow: [], deny: [], blockReads: true, blockWrites: true } } };
+  assert.equal(S.configLanded(mine, disk, true), true, 'the same switches in the server\'s order are what was sent');
+  assert.equal(S.configLanded(mine, { ...disk, agentPermissions: { claude: { allow: [], deny: ['x'], blockReads: true, blockWrites: true } } }, true), false);
+  const two = (allow) => ({ ...disk, agentPermissions: { claude: { allow, deny: [], blockReads: true, blockWrites: true } } });
+  assert.equal(S.configLanded(two(['a', 'b']), two(['b', 'a']), true), false, 'a list in another order is another value');
   assert.equal(S.configLanded(sent, { ...stored, ...ok, jobs: { askAboveUsd: 6 } }, true), false);
 });
 

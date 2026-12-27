@@ -80,9 +80,12 @@ const TIMEOUT_MS = 15_000;
 // Compare only the fields that are actually stored: a response carries derived
 // status, the default Space and a revision, none of which are the value.
 type Stored = (Partial<ConfigValue> & { agentPermissions?: unknown; resourceGuard?: Record<string, unknown> }) | null | undefined;
+// Key order is not content, at any level: a form adds a key at the end, the server stores its own order.
+// An array becomes an object by index, so its order still counts.
+const sortedJson = (v: unknown) => JSON.stringify(v, (_k, x) => (x && typeof x == 'object' ? Object.fromEntries(Object.entries(x).sort()) : x));
 const configShape = (value: unknown, guardKeys?: string[]) => {
   const c = value as Stored;
-  return JSON.stringify([c?.artifacts, c?.jobs, c?.archive, c?.revive, c?.agentPermissions, guardKeys?.map((k) => c?.resourceGuard?.[k])]);
+  return sortedJson([c?.artifacts, c?.jobs, c?.archive, c?.revive, c?.agentPermissions, guardKeys?.map((k) => c?.resourceGuard?.[k])]);
 };
 /**
  * True when the stored config `read` holds what `sent` asked for. The guard counts only when it was
@@ -92,11 +95,7 @@ export const configLanded = (sent: unknown, read: GuardState, guardSent: boolean
   const keys = guardSent ? Object.keys((sent as Stored)?.resourceGuard || {}) : undefined;
   return configShape(read, keys) === configShape(sent, keys) && !(guardSent && isPlaceholder(guardOf(read)));
 };
-// Key order is not content: the same descriptions rebuilt by a form and the
-// same descriptions read back from disk must compare equal.
-const notesShape = (value: unknown) => JSON.stringify(Object.fromEntries(
-  Object.entries((value || {}) as NotesValue).sort(),
-));
+const notesShape = (value: unknown) => sortedJson(value || {});
 
 // What every read tells the slot, whoever asked for it.
 function takeRead(slot: SettingsSlot, read: GuardState & { readError?: string | null; derived?: api.DerivedStatus }) {
