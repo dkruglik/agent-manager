@@ -278,22 +278,27 @@ test('a server that installs the Vibe hook removes, at start, the marker folders
   assert.equal(fs.existsSync(dead), false);
 });
 
-// Review R16-I1: in the pane itself only a submitted line of text is a new turn.
-test('in a Vibe pane an Enter on an empty line or a slash command is no turn; a typed prompt is', async (t) => {
+// Review R16-I1, R17-I1/I2: keys typed in the pane itself start no turn (an answer to Vibe's question,
+// a slash command or a paste cannot be told from a prompt there); a prompt AM types does.
+test('in a Vibe pane keys typed into the terminal start no turn; a prompt Agent Manager types does', async (t) => {
   const env = await boot(t, { withVibe: true, vibeHook: true, movableClock: true });
   const ws = new WebSocket(`ws://127.0.0.1:${env.port}/ws?session=${env.id}&cols=80&rows=24`, { headers: { 'x-am-request': '1' } });
   t.after(() => ws.close());
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  const type = async (d) => { ws.send(JSON.stringify({ t: 'i', d })); await sleep(100); };
   const reason = async () => (await env.call(`/api/agents/${env.id}`, { method: 'GET' })).body.resources.subagents.reason;
   await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
   await clockAhead(env);
-  await type('\r');
-  await type('/status\r');
-  await type('\x1b[200~two\rlines\x1b[201~');
+  // The frames are sent before the input below, on the same connection order the server reads them in.
+  for (const d of ['an answer to a question\r', '/status\r', 'next task\r']) ws.send(JSON.stringify({ t: 'i', d }));
+  const sent = await env.call(`/api/sessions/${env.id}/input`, { body: { text: 'probe of order' }, headers: env.operator });
+  assert.equal(sent.status, 200);
   await clockAhead(env);
-  assert.equal(await reason(), undefined, 'no turn began, so the hook owed no call');
-  await type('\r'); // the pasted text, now submitted
+  assert.equal(await reason(), 'hook-silent', 'the prompt AM typed began a turn');
+  await env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId: env.runId, key: 'root-session' }, headers: env.marker });
   await clockAhead(env);
-  assert.equal(await reason(), 'hook-silent');
+  for (const d of ['an answer to a question\r', 'next task\r']) ws.send(JSON.stringify({ t: 'i', d }));
+  await env.call(`/api/agents/${env.id}`, { method: 'GET' }); // a request after the frames
+  await clockAhead(env);
+  await clockAhead(env);
+  assert.equal(await reason(), undefined, 'keys typed in the pane began no turn');
 });

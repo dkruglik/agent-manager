@@ -158,8 +158,10 @@ start removes the folders of servers that no longer run). The root's
 returns when a turn began more than 60 s after the last call and 60 s have
 passed since (`SILENT_AFTER_MS` in `server/src/spawn-guard.js`; the turn time
 is the later of the transcript's last prompt time and the moment AM last typed a
-prompt into the pane or the operator pressed Enter in it; a Vibe journal has
-no prompt times, so for Vibe it is the second). The timeouts are those of the Claude script (3 s for the
+prompt into the pane; a Vibe journal has no prompt times, so for Vibe it is
+the second. Keys typed straight into the pane's terminal are not read for this:
+an answer to Vibe's question, a slash command or a paste cannot be told from
+a prompt there, and a false turn would show a working hook as silent). The timeouts are those of the Claude script (3 s for the
 acquire, 2 s otherwise; registered 6 s and 3 s), and it fails open the same way. Vibe gives a hook no pid of the CLI, so the script accepts
 one shape of ancestors: at most one `sh`, then `vibe-app-server`, then
 `vibe-rs`, which must be the pane root or its direct child.
@@ -191,8 +193,8 @@ The server does not install in three cases, so that a test or dev server
 cannot change the operator's Vibe hooks: `AM_VIBE_SPAWN_GUARD=0` (the test
 runner sets it for every suite), a server inside an Agent Manager pane
 (`AM_ID` is set), and a data folder in the system temp folder. The third
-does not apply when the Vibe home is in the temp folder too: such a home is a
-test's own.
+does not apply when the Vibe home and its `hooks.toml`, links followed, are in
+the temp folder too: such a home is a test's own.
 
 **Vibe gates.** The Vibe script exits 0 with empty stdout unless `AM_ID`,
 `AM_RUN_ID`, `AM_PANE_PID` and `AM_PORT` pass the same checks, `AM_CLI` is

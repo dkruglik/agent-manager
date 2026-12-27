@@ -25,7 +25,6 @@ import {
 } from './config.js';
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
 import { agentResources, resourceGuardTotal, createCodexTotalCache } from './agent-resources.js';
-import { createTurnInput } from './turn-input.js';
 import { createResourceGuardKeeper, checkResourceGuard, checkResourceGuardShape, normalizeResourceGuard, checkStoredResourceGuard, RESOURCE_GUARD_DEFAULTS, checkOverride, effectiveResourceGuard, guardSwitchSource } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
 import { startModelCatalog, launchOptions, refreshModelLists, checkLaunchChoice } from './model-catalog.js';
@@ -1119,13 +1118,13 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
 // in from one you abandoned months ago (see runstate.js). Throttled: this is
 // called per keystroke and each write lands on the FUSE bucket.
 const inputTouched = new Map(); // session id -> ms of the last recorded touch
-// When AM last typed a prompt into a pane (deliver), or the operator submitted one in the pane
-// (turnInput: a line of text, not a slash command, a paste's own Enters or an answer to the pane's
-// question). A Vibe journal records no prompt times, so this is the spawn guard's turn time for
-// Vibe (promptedAtOf). The quickstart path that boots and then types does not set it; Vibe panes
-// get their first prompt with the launch.
+// When AM last typed a prompt into a pane (deliver: the API, the page's prompt box, a delegation, a
+// cron job). A Vibe journal records no prompt times, so this is the spawn guard's turn time for Vibe
+// (promptedAtOf). Keys typed straight into the pane's terminal do not count: an answer to Vibe's own
+// question, a slash command or a paste cannot be told from a prompt there, and a false turn would
+// show a working hook as silent. The quickstart path that boots and then types does not set it either;
+// Vibe panes get their first prompt with the launch.
 const promptSentAt = new Map(); // session id -> ms
-const turnInput = createTurnInput();
 function touchInput(id) {
   const now = Date.now();
   if (now - (inputTouched.get(id) || 0) < 60_000) return;
@@ -4549,7 +4548,6 @@ api.delete('/api/sessions/:id', async (req, res) => {
   boards.sessionRemoved(s.id);
   store.remove(s.id);
   promptSentAt.delete(s.id);
-  turnInput.clear(s.id);
   terminalAttachmentInsertions.delete(s.id);
   try { await removeSessionAttachments(s.id); } catch (e) { console.error('[attachments.remove]', e && e.message); }
   res.json({ ok: true });
@@ -4907,10 +4905,7 @@ wss.on('connection', (ws, req) => {
       // Not every frame on this channel is you: the emulator answers the TUI's
       // device-attribute and cursor queries down the same path, instantly on
       // attach. Opening a pane is not sending it something.
-      if (!terminalReply) {
-        touchInput(session.id); clearDeliveryError(session.id);
-        if (turnInput.feed(session.id, msg.d, () => !!agentInfo().get(session.id)?.inputRequired)) promptSentAt.set(session.id, Date.now());
-      }
+      if (!terminalReply) { touchInput(session.id); clearDeliveryError(session.id); }
     }
     else if (msg.t === 'r') handle.resize(msg.cols, msg.rows);
     else if (msg.t === 'claim') handle.claim();

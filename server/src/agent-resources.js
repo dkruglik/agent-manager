@@ -58,8 +58,7 @@ export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TO
 }
 
 // `promptedAt` (ms or null): when the session's last turn began: the later of its transcript's last
-// prompt time and the last prompt AM typed or the operator submitted in the pane (a Vibe journal has
-// no prompt times).
+// prompt time and the last prompt AM typed into the pane (a Vibe journal has no prompt times).
 // `detail` goes to the pane's tooltip as is: it may hold a file path and a file system error text.
 export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal, spawnInstalled = () => null, spawnDetail = () => null }, { promptedAt = null } = {}) {
   const cfg = settingsOf(session);
