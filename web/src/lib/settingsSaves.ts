@@ -81,8 +81,8 @@ const TIMEOUT_MS = 15_000;
 // status, the default Space and a revision, none of which are the value.
 type Stored = (Partial<ConfigValue> & { agentPermissions?: unknown; resourceGuard?: Record<string, unknown> }) | null | undefined;
 // Key order is not content, at any level: a form adds a key at the end, the server stores its own order.
-// An array becomes an object by index, so its order still counts.
-const sortedJson = (v: unknown) => JSON.stringify(v, (_k, x) => (x && typeof x == 'object' ? Object.fromEntries(Object.entries(x).sort()) : x));
+// Only plain objects are sorted: a list keeps its order and stays a list.
+const sortedJson = (v: unknown) => JSON.stringify(v, (_k, x) => (x?.constructor == Object ? Object.fromEntries(Object.entries(x).sort()) : x));
 const configShape = (value: unknown, guardKeys?: string[]) => {
   const c = value as Stored;
   return sortedJson([c?.artifacts, c?.jobs, c?.archive, c?.revive, c?.agentPermissions, guardKeys?.map((k) => c?.resourceGuard?.[k])]);
@@ -140,7 +140,7 @@ async function reconcileWith<R extends GuardState & { rev?: string | null; readE
   return {
     outcome: 'conflict',
     error: new api.SettingsConflict(
-      'these settings were changed somewhere else while this save was unanswered',
+      'changed somewhere else while this save was unanswered',
       'stale', current.rev ?? null, valueOf(current),
     ),
   };

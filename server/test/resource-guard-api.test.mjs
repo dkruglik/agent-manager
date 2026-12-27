@@ -40,7 +40,8 @@ async function boot(t, existingRoot, { withClaude = false } = {}) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});
-  server.stderr.on('data', () => {});
+  let log = '';
+  server.stderr.on('data', (d) => { log += d; });
   const stop = async () => {
     if (server.exitCode !== null || server.signalCode) return;
     server.kill('SIGTERM');
@@ -90,7 +91,7 @@ async function boot(t, existingRoot, { withClaude = false } = {}) {
     });
     return { status: r.status, body: await r.json().catch(() => null) };
   };
-  return { root, dataDir, call, config, save, newAgent, newClaude, hook, stop };
+  return { root, dataDir, call, config, save, newAgent, newClaude, hook, stop, log: () => log };
 }
 const stored = (env) => JSON.parse(fs.readFileSync(path.join(env.dataDir, 'am-config.json'), 'utf8'));
 
@@ -526,4 +527,19 @@ test('S12: with the guard in measure-only state a Claude pane starts and its sub
     const r = await env.hook(id, { event: 'acquire', key, parentKey: null });
     assert.equal(r.body.decision, 'allow', JSON.stringify(r.body));
   }
+});
+
+// Review R16: the log line that ends a problem names the save when the save replaced the invalid guard,
+// also when the save did not send `enabled` (it took the switch from the last good value).
+test('a partial save over an invalid stored guard ends the problem, and the log names the save as the source', async (t) => {
+  const env = await boot(t);
+  assert.equal((await env.save({ resourceGuard: { enabled: true, maxLiveSubagents: 3 } })).status, 200);
+  const file = path.join(env.dataDir, 'am-config.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), resourceGuard: { enabled: 'yes' } }));
+  assert.ok((await env.config()).body.resourceGuardProblem, 'the server read the invalid value');
+  const r = await env.save({ resourceGuard: { maxLiveSubagents: 4 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.resourceGuardProblem, null);
+  for (let i = 0; i < 40 && !/a valid resourceGuard is in force/.test(env.log()); i++) await sleep(50);
+  assert.match(env.log(), /a valid resourceGuard is in force; the guard is enforcing \(by a settings save\)/);
 });

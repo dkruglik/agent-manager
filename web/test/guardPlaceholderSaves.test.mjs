@@ -47,7 +47,7 @@ const cfg = (askAboveUsd, resourceGuard = PLACEHOLDER) => ({ jobs: { askAboveUsd
 const PROBLEM = { rev: 'r0', resourceGuard: PLACEHOLDER, resourceGuardProblem: 'the stored resourceGuard is not valid', resourceGuardEnforcing: false };
 const tick = () => new Promise((res) => setImmediate(res));
 // One store for the whole file: each test starts with nothing owed and no failure waiting.
-test.beforeEach(() => { net.next = null; S.adoptServerSettings('config'); S.adoptServerSettings('secrets'); });
+test.beforeEach(() => { net.next = null; net.hang = false; net.stored = null; S.adoptServerSettings('config'); S.adoptServerSettings('secrets'); });
 
 test('a page that read placeholders leaves resourceGuard out of its saves, "Keep mine" included', async () => {
   S.noteServerRead('config', PROBLEM);
@@ -192,6 +192,9 @@ test('a lost answer counts as landed only when the stored value holds what was s
   assert.equal(S.configLanded(mine, { ...disk, agentPermissions: { claude: { allow: [], deny: ['x'], blockReads: true, blockWrites: true } } }, true), false);
   const two = (allow) => ({ ...disk, agentPermissions: { claude: { allow, deny: [], blockReads: true, blockWrites: true } } });
   assert.equal(S.configLanded(two(['a', 'b']), two(['b', 'a']), true), false, 'a list in another order is another value');
+  // Review R16: only plain objects are sorted; a list stays a list.
+  assert.equal(S.configLanded({ ...mine, agentPermissions: {} }, { ...disk, agentPermissions: [] }, true), false, 'an empty list is not an empty object');
+  assert.equal(S.configLanded({ ...mine, agentPermissions: ['a'] }, { ...disk, agentPermissions: { 0: 'a' } }, true), false);
   assert.equal(S.configLanded(sent, { ...stored, ...ok, jobs: { askAboveUsd: 6 } }, true), false);
 });
 

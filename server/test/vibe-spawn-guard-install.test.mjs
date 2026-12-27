@@ -247,10 +247,12 @@ test('at start the marker folders of servers that no longer run are removed; tho
 });
 
 // True when every value given to DATA_DIR traces back, through path.join steps, to a mkdtemp result
-// in the same file. Comments and destructuring patterns (`const { DATA_DIR: x } = process.env`) are skipped.
+// in the same file. One assignment of a name that does is enough: the check does not see scopes, so a
+// name set again elsewhere (another test's own `root`) cannot be told apart. Comments and destructuring patterns (`const { DATA_DIR: x } = process.env`) are skipped.
 function dataDirFromMkdtemp(source) {
-  const text = source.replace(/\/\/[^\n]*/g, '').replace(/(?:const|let|var)\s*\{[^}]*\}\s*=/g, '');
+  const text = source.replace(/(^|\s)\/\/[^\n]*/g, '$1').replace(/(?:const|let|var)\s*\{[^}]*\}\s*=/g, '');
   const values = [...text.matchAll(/\bDATA_DIR['"]?\s*(?::|=(?!=))\s*([^,;}\n]+)/g)].map((m) => m[1].trim());
+  if (/[{,]\s*DATA_DIR\s*[,}]/.test(text)) values.push('DATA_DIR'); // the shorthand { DATA_DIR }
   const traces = (expr, depth = 0) => {
     if (/^(fs\.)?mkdtemp(Sync)?\(/.test(expr)) return true;
     const join = /^path\.(?:join|resolve)\(\s*([A-Za-z_$][\w$]*)/.exec(expr);
@@ -286,6 +288,8 @@ test('each file that starts the server gives it a data folder made in the temp f
   assert.equal(safe('const a = fs.mkdtempSync(x);\nconst env = { DATA_DIR: "/data" };'), false);
   assert.equal(safe('const root = fs.mkdtempSync(x);\nconst data = path.join(root, "d");\nenv = { DATA_DIR: data };'), true);
   assert.equal(safe('// DATA_DIR: the temp one\nconst root = fs.mkdtempSync(x);\nconst env = { DATA_DIR: process.env.DATA_DIR };'), false, 'a comment or an inherited value does not count');
+  assert.equal(safe('const root = fs.mkdtempSync(x);\nconst env = { url: "http://h", DATA_DIR: root };'), true, 'a URL in a string is no comment');
+  assert.equal(safe('const DATA_DIR = fs.mkdtempSync(x);\nconst env = { DATA_DIR };'), true, 'the shorthand names a traced variable');
   const { suiteEnv } = await import('../../scripts/run-suites.mjs');
   assert.equal(suiteEnv({}, {}).AM_VIBE_SPAWN_GUARD, '0');
   assert.equal(suiteEnv({ AM_VIBE_SPAWN_GUARD: '1' }, {}).AM_VIBE_SPAWN_GUARD, '0', 'a suite cannot switch it on');
@@ -299,7 +303,7 @@ test('a re-read error other than a missing file is reported with its code, not a
   const installed = installVibeSpawnGuard({ file: r.file, command: COMMAND, log: () => {}, onSkip: (why) => reasons.push(why), beforeReplace: () => fs.chmodSync(r.file, 0o000) });
   fs.chmodSync(r.file, 0o600);
   assert.equal(installed, false);
-  assert.match(reasons[0], /writing failed \(EACCES/);
+  assert.match(reasons[0], /re-reading the file failed \(EACCES/);
   assert.equal(fs.readFileSync(r.file, 'utf8'), OWN);
 });
 
@@ -336,7 +340,7 @@ test('a folder that can be written but not listed still takes the tables; the te
   assert.match(r.logs.join('\n'), /old temp files were not checked/);
 });
 
-test('a Vibe home in the temp folder whose hooks.toml, or the home itself, links outside it is refused', (t) => {
+test('a Vibe home in the temp folder whose hooks.toml, or the home itself, links outside it is refused', { skip: path.relative(os.tmpdir(), os.homedir()).startsWith('..') ? false : 'the home folder is inside the temp folder' }, (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-home-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const tmpData = { DATA_DIR: path.join(tmp, 'data') };
@@ -347,6 +351,13 @@ test('a Vibe home in the temp folder whose hooks.toml, or the home itself, links
   assert.match(vibeGuardInstallRefusal(tmpData, home), /system temp folder/, 'the file written would be outside');
   const linkedHome = path.join(tmp, 'linked');
   fs.symlinkSync(os.homedir(), linkedHome);
+  const toExisting = path.join(tmp, 'to-existing');
+  fs.mkdirSync(toExisting);
+  fs.symlinkSync(path.join(os.homedir(), '.bashrc-am-test-existing-target'), path.join(toExisting, 'hooks.toml'));
+  const existing = path.join(os.homedir(), '.bashrc-am-test-existing-target');
+  fs.writeFileSync(existing, '');
+  t.after(() => fs.rmSync(existing, { force: true }));
+  assert.match(vibeGuardInstallRefusal(tmpData, toExisting), /system temp folder/, 'a link to an existing file outside');
   assert.match(vibeGuardInstallRefusal(tmpData, linkedHome), /system temp folder/);
   const plain = path.join(tmp, 'plain');
   fs.mkdirSync(plain);
@@ -363,4 +374,17 @@ test('the sweep goes on past a folder that vanished, and counts only folders it 
   assert.equal(sweepVibeSeenDirs({ tmpdir: tmp, alive, log: (m) => logs.push(m) }), 2);
   assert.deepEqual(fs.readdirSync(tmp), []);
   assert.deepEqual(logs, []);
+});
+
+test('a marker folder that could not be removed is not counted as removed', { skip: process.getuid?.() === 0 }, (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'am-vibe-seen-test-'));
+  const stuck = path.join(tmp, 'am-vibe-seen-111-a', 'inner');
+  fs.mkdirSync(stuck, { recursive: true });
+  fs.writeFileSync(path.join(stuck, 'marker'), '');
+  fs.chmodSync(stuck, 0o500); // its file cannot be removed
+  try {
+    const logs = [];
+    assert.equal(sweepVibeSeenDirs({ tmpdir: tmp, alive: () => false, log: (m) => logs.push(m) }), 0);
+    assert.match(logs.join('\n'), /could not be removed/);
+  } finally { fs.chmodSync(stuck, 0o700); fs.rmSync(tmp, { recursive: true, force: true }); }
 });

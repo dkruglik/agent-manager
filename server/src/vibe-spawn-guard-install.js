@@ -17,7 +17,7 @@ const TMP_MARK = '.am-tmp-';
 const STALE_TMP_MS = 10 * 60_000;
 
 // The file to write for `file`: the target of a link, also of one whose target does not exist yet
-// (followed one level: in a chain of links to nothing, the last link is replaced by the file).
+// (followed one level: in a chain of links to nothing, the link that `file` points to is replaced).
 function writeTarget(file) {
   try { return fs.realpathSync(file); } catch { /* not there, or a link to nothing */ }
   try { return path.resolve(path.dirname(file), fs.readlinkSync(file)); } catch { return file; }
@@ -51,7 +51,7 @@ function replaceFile(target, next, unchanged) {
     return null;
   } catch (e) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* the write error is the one to report */ }
-    return `writing failed (${e.message})`;
+    return `${e.reread ? 're-reading the file failed' : 'writing failed'} (${e.message})`;
   }
 }
 
@@ -95,7 +95,7 @@ export function installVibeSpawnGuard({ file, command, log = console.warn, onSki
     const unchanged = () => {
       beforeReplace();
       try { return fs.readFileSync(target, 'utf8') === text; } catch (e) {
-        if (e.code !== 'ENOENT') throw e; // reported with its code by replaceFile
+        if (e.code !== 'ENOENT') { e.reread = true; throw e; } // reported with its code by replaceFile
         return text === '';
       }
     };
@@ -162,7 +162,7 @@ export function sweepVibeSeenDirs({ tmpdir = os.tmpdir(), alive = pidAlive, log 
       try { st = fs.lstatSync(dir); } catch (e) { if (e.code !== 'ENOENT') log(`[vibe] the marker folder ${dir} was not checked: ${e.message}`); continue; }
       if (!st.isDirectory() || st.uid !== process.getuid?.()) continue;
       removeVibeSeenDir(dir, { log });
-      if (!fs.existsSync(dir)) removed += 1;
+      if (fs.lstatSync(dir, { throwIfNoEntry: false }) === undefined) removed += 1;
     }
   } catch (e) { log(`[vibe] old marker folders were not checked: ${e.message}`); }
   return removed;

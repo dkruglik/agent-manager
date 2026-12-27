@@ -2629,8 +2629,8 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   const runId = crypto.randomUUID();
 
   // The Vibe hook's marker folder, private to this launch: removed when the pane's process exits
-  // (registered right after the spawn, so a start that fails later still removes it), or at once
-  // when the spawn itself fails.
+  // (registered right after the spawn; after a start that fails later, the removal waits for that
+  // process to end), or at once when the spawn itself fails.
   const vibeSeenDir = session.cli === 'vibe' ? makeVibeSeenDir() : null;
   const env = {
     ...TERM_ENV,
@@ -2689,7 +2689,6 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
-    vibeSeenDir,
     spawnGuardHook: spawnGuardLaunchStatus(session.cli), // true, or the reason the pane is not limited
     spawnGuardDetail: session.cli === 'vibe' && !vibeSpawnGuardInstalled ? vibeSpawnGuardSkip : null,
     pty: term,
