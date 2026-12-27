@@ -245,6 +245,13 @@ const repoRoot = path.dirname(scripts);
 const requirements = fs.readFileSync(path.join(repoRoot, 'codex-requirements.toml'), 'utf8');
 check('Codex hook is managed (no user trust prompt)', requirements.includes('managed_dir = "/etc/codex/hooks"'), true);
 check('managed policy runs the root-owned hook', requirements.includes('command = "/etc/codex/hooks/am-codex-repin-hook.sh"'), true);
+// REQ-13: Codex's own cap on open subagent threads, in the one file Codex lets no user or project
+// config override (/etc/codex/managed_config.toml; its requirements file has no agents key).
+const managedPath = path.join(repoRoot, 'codex-managed-config.toml');
+const managed = fs.existsSync(managedPath) ? fs.readFileSync(managedPath, 'utf8') : '';
+check('the managed config caps open subagent threads at 3', /^\[agents\]\s*\nmax_concurrent_threads_per_session = 3$/m.test(managed), true);
+const dockerfile = fs.readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf8');
+check('the image installs it where Codex reads managed config', /^COPY codex-managed-config\.toml \/etc\/codex\/managed_config\.toml$/m.test(dockerfile), true);
 const hookPayload = JSON.stringify({ session_id: E, transcript_path: '/tmp/t.jsonl', cwd: WORKDIR, source: 'clear' });
 let hook = spawnSync('sh', [path.join(scripts, 'am-repin-hook.sh')], {
   input: hookPayload,

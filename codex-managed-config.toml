@@ -1,0 +1,10 @@
+# Agent Manager's managed Codex config, installed as /etc/codex/managed_config.toml.
+# Codex lets no user, project or command-line config override this file, so
+# every Codex pane gets the same cap. Codex's requirements file has no agents
+# key, which is why the cap is here and not in codex-requirements.toml.
+#
+# At most 3 subagent threads open at once per Codex session (the old name of
+# the key is max_threads). Agent Manager's own subagent limit for Codex panes
+# is shown, not enforced: Codex itself refuses the fourth spawn.
+[agents]
+max_concurrent_threads_per_session = 3

@@ -45,6 +45,7 @@ const MAIN = {
   '.dockerignore': '**/node_modules\n',
   'entrypoint.sh': '#!/bin/sh\n',
   'codex-requirements.toml': '# req\n',
+  'codex-managed-config.toml': '# managed\n',
   'scripts/cli-allowlist.sh': '# allowlist\n',
   'am-install-clis': '# none\n',
 };
