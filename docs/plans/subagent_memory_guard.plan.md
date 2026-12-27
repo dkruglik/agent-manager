@@ -114,8 +114,8 @@ says otherwise:
   reads `hook-silent` again when a turn began more than 60 s after the last
   call and 60 s have passed; the pane's `hook-not-installed` carries the
   server's reason as `detail`; only AM's three exact table names count as
-  AM's; the installer keeps the file's mode and a link, and does not overwrite
-  a file that changed while it ran; marker folders of dead servers are
+  AM's; the installer keeps the file's mode and a link, and does not overwrite a file that
+  changed between its read and a check just before the rename; marker folders of dead servers are
   removed at start; after a lost save answer the page compares the guard it
   sent with the stored one. Tests: `server/test/vibe-spawn-guard-hook.test.mjs`,
   `vibe-spawn-guard-install.test.mjs`, `spawn-guard.test.mjs`,
