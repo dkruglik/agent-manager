@@ -355,7 +355,9 @@ test('a Vibe home in the temp folder whose hooks.toml, or the home itself, links
   const toExisting = path.join(tmp, 'to-existing');
   fs.mkdirSync(toExisting);
   fs.symlinkSync(process.execPath, path.join(toExisting, 'hooks.toml')); // an existing file outside, nothing written
-  assert.match(vibeGuardInstallRefusal(tmpData, toExisting), /system temp folder/, 'a link to an existing file outside');
+  if (path.relative(os.tmpdir(), fs.realpathSync(process.execPath)).startsWith('..')) {
+    assert.match(vibeGuardInstallRefusal(tmpData, toExisting), /system temp folder/, 'a link to an existing file outside');
+  }
   assert.match(vibeGuardInstallRefusal(tmpData, linkedHome), /system temp folder/);
   const plain = path.join(tmp, 'plain');
   fs.mkdirSync(plain);
