@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import WebSocket from 'ws';
 import { spawn } from 'node:child_process';
 import { nativeFetch as fetch } from './native-client.mjs';
 import { freePort } from './free-port.mjs';
@@ -93,7 +94,7 @@ async function boot(t, { withClaude = false, withVibe = false, vibeHook = false,
     const id = made.body.id;
     const file = path.join(root, `run-${id}`);
     for (let i = 0; i < 100 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i++) await sleep(100);
-    return { call, marker, operator, id, home, server, port, clockFile, runId: fs.readFileSync(file, 'utf8'), seenDir: fs.readFileSync(path.join(root, `seen-${id}`), 'utf8') };
+    return { call, marker, operator, id, home, server, port, clockFile, runFile: file, runId: fs.readFileSync(file, 'utf8'), seenDir: fs.readFileSync(path.join(root, `seen-${id}`), 'utf8') };
   }
   const id = (await call('/api/sessions', { body: { cli: 'files', path: '.', name: 'guard' }, headers: operator })).body.id;
   return { call, marker, id };
@@ -272,3 +273,30 @@ test('a server that installs the Vibe hook removes, at start, the marker folders
   assert.equal(fs.existsSync(dead), false);
 });
 
+
+// Review R19: a relaunch is what makes a counted Vibe pane silent again (the exit handler clears the guard).
+test('a relaunched Vibe pane reads hook-silent until its new launch calls; a hello with the old run id is ignored', async (t) => {
+  const env = await boot(t, { withVibe: true, vibeHook: true });
+  const hello = (runId) => env.call(`/api/agents/${env.id}/spawn-guard?from=${env.id}`, { body: { event: 'hello', runId, key: 'root-session' }, headers: env.marker });
+  const subagents = async () => (await env.call(`/api/agents/${env.id}`, { method: 'GET' })).body.resources.subagents;
+  await hello(env.runId);
+  assert.equal((await subagents()).alive, 0);
+  fs.rmSync(env.runFile);
+  assert.equal((await env.call(`/api/sessions/${env.id}/stop`, { headers: env.operator })).status, 200);
+  let state;
+  for (let i = 0; i < 50 && (state = (await env.call(`/api/agents/${env.id}`, { method: 'GET' })).body.state) !== 'stopped'; i++) await sleep(100);
+  assert.equal(state, 'stopped');
+  // Opening the pane's terminal starts it again without typing (a prompt would wait for a ready screen the
+  // fake CLI never draws).
+  const ws = new WebSocket(`ws://127.0.0.1:${env.port}/ws?session=${env.id}&cols=80&rows=24`, { headers: { 'x-am-request': '1' } });
+  t.after(() => ws.close());
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+  for (let i = 0; i < 100 && !(fs.existsSync(env.runFile) && fs.readFileSync(env.runFile, 'utf8')); i++) await sleep(100);
+  const newRun = fs.readFileSync(env.runFile, 'utf8');
+  assert.notEqual(newRun, env.runId, 'a new launch has a new run id');
+  assert.equal((await subagents()).reason, 'hook-silent', 'the last launch\'s call does not count for this one');
+  await hello(env.runId);
+  assert.equal((await subagents()).reason, 'hook-silent', 'a hello with the old run id is ignored');
+  await hello(newRun);
+  assert.equal((await subagents()).alive, 0);
+});

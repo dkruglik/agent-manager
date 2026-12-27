@@ -390,15 +390,14 @@ test('a sweep that is abandoned while it reads applies nothing and says so', asy
 
 // A Vibe hook is silent until its first call of the launch. After that call the pane is counted until
 // it is relaunched, whatever happens later: AM cannot see when Vibe starts a turn, and each attempt to
-// guess it (rounds 15 to 18) showed a working hook as silent.
+// guess it showed a working hook as silent (see the plan's note on review round 18).
 test('a session whose hook called once in this launch is not read as silent again, also long after', async () => {
   const r = rig();
   const vibe = { id: 'v2', cli: 'vibe' };
   assert.equal(r.guard.read(vibe).silent, true, 'never called');
   await r.guard.handle(vibe, 'run', { event: 'hello', runId: 'run', key: 'root' });
   r.tick(3600);
-  assert.equal(r.guard.read(vibe, { promptedAt: r.now - 120_000 }).silent, false, 'no turn time is read');
-  assert.equal(r.logs.some((l) => /had a turn/.test(l)), false);
+  assert.equal(r.guard.read(vibe).silent, false, 'an hour later, with no further call');
   r.guard.clear('v2'); // a relaunch
   assert.equal(r.guard.read(vibe).silent, true, 'the next launch starts silent');
 });
