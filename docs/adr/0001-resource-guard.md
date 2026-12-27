@@ -54,7 +54,10 @@ create a cgroup per pane.
   settings file cannot be read, the save is refused.
 - The Vibe hook is built from recorded Vibe 3.2.7 payloads. A logging hook
   in a live Vibe 3.2.7 pane confirmed the calls and the process shape on
-  2026-12-26; the hook itself has not run in a live Vibe pane. Codex is capped by Codex itself: the image installs
-  `agents.max_concurrent_threads_per_session = 3` in
-  `/etc/codex/managed_config.toml` (Codex's requirements file has no such key),
-  fixed at image build. Cursor has memory limits only, by design.
+  2026-12-26; the hook itself has not run in a live Vibe pane. Codex is capped by Codex itself (decided 2026-12-27):
+  the image installs `agents.max_concurrent_threads_per_session = 3` and, for
+  Codex's multi-agent version 2, `features.multi_agent_v2.max_concurrent_threads_per_session = 4`
+  (root included) in `/etc/codex/managed_config.toml`, which no user, project
+  or command-line config overrides (Codex's requirements file has no such key).
+  Fixed at image build. The image installs the latest Codex, so a live check
+  after each rebuild proves the cap still applies. Cursor has memory limits only, by design.

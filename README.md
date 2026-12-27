@@ -373,17 +373,17 @@ The Codex started total can be up to 60 seconds old.
 - On a host that hides `/proc` entries from the server's user, the memory of a
   hidden process and everything it starts (for example `sudo`) is not
   counted, and nothing marks the pane.
-- The Codex cap is Codex's own setting `agents.max_concurrent_threads_per_session = 3`
-  in `/etc/codex/managed_config.toml`, which the image installs from
-  `codex-managed-config.toml`; no user, project or command-line config overrides it. It is
-  fixed at image build: the subagent limit in Settings and the per-agent
-  override do not change it, and Agent Manager shows no live count for Codex
-  (`alive` is null). A server started outside the image gets no Codex cap.
-  The image installs the latest Codex, and only the live check in the release
-  guide proves that Codex still applies the cap; repeat it after a rebuild
-  that brings a new Codex. In Codex's multi-agent version 2, a user or project
-  config that sets `[features.multi_agent_v2] max_concurrent_threads_per_session`
-  takes precedence over this key.
+- The Codex cap is Codex's own setting, in `/etc/codex/managed_config.toml`,
+  which the image installs from `codex-managed-config.toml`:
+  `agents.max_concurrent_threads_per_session = 3`, and for Codex's
+  multi-agent version 2 `features.multi_agent_v2.max_concurrent_threads_per_session = 4`
+  (that count includes the root thread). No user, project or command-line
+  config overrides this file. It is fixed at image build: the subagent limit
+  in Settings and the per-agent override do not change it, and Agent Manager
+  shows no live count for Codex (`alive` is null). A server started outside
+  the image gets no Codex cap. The image installs the latest Codex, and only
+  the live check in the release guide proves that Codex still applies the
+  cap; repeat it after a rebuild that brings a new Codex.
 - The Vibe hook is added to `hooks.toml` in the Vibe home folder when Agent
   Manager starts: the three tables `am-spawn-guard-pre-tool`,
   `am-spawn-guard-pre-agent` and `am-spawn-guard-post-agent`, appended after
