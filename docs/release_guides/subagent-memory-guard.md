@@ -1,6 +1,6 @@
 # Release guide: subagent and memory guard per session
 
-Branch: `feature/subagent-memory-guard` · MR: not opened yet · Plan: `docs/plans/subagent_memory_guard.plan.md` it-2 to it-10 (it-7 not yet run in a live Vibe pane; the it-8 Codex cap needs an image rebuild) · Date: 2026-12-23
+Branch: `feature/subagent-memory-guard` · MR: not opened yet · Plan: `docs/plans/subagent_memory_guard.plan.md` it-2 to it-10 (it-7 not yet run in a live Vibe pane; the it-8 Codex cap needs an image rebuild) · Date: 2026-12-23, Codex cap 2026-12-27
 
 Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopback, for example `http://localhost:7860`), `<AM_PORT>` is its port (exported as `AM_PORT`), `<AM_ID>` is the id of a Claude agent pane (exported as `AM_ID`), `<SHELL_ID>` is the id of a shell pane. Ids come from `GET /api/agents`.
 
@@ -8,7 +8,7 @@ Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopb
 
 Each agent session now has a limit on live subagents and a memory budget. Both are on by default after deploy. Details: README section "Limit subagents and memory per session".
 
-- Subagents: a Claude pane or a Vibe pane may have 3 subagents alive at once. The next spawn is denied with a text that tells the agent to wait and retry. This works through hooks that Agent Manager installs at server start: into Claude's `settings.json`, and into `hooks.toml` in the Vibe home. The Vibe hook was tested against recorded Vibe 3.2.7 payloads only; it has not run in a live Vibe pane. Cursor, Codex and the other CLIs have no spawn limit.
+- Subagents: a Claude pane or a Vibe pane may have 3 subagents alive at once. The next spawn is denied with a text that tells the agent to wait and retry. This works through hooks that Agent Manager installs at server start: into Claude's `settings.json`, and into `hooks.toml` in the Vibe home. The Vibe hook was tested against recorded Vibe 3.2.7 payloads only; it has not run in a live Vibe pane. Codex is limited to 3 open subagent threads by Codex itself, through a setting the container image installs (`/etc/codex/managed_config.toml`); Settings do not change it. Cursor and the other CLIs have no spawn limit.
 - Memory: each pane has a soft limit of 1.5 GiB (the pane is marked and you get one notification) and a hard limit of 2.5 GiB (the heaviest child process is stopped, then the pane if it is still over). Across all panes, shell panes included, the total is 4.5 GiB; at the total, new subagents are denied. Shell panes and CLIs without a process name (Antigravity, opencode, pi, Hermes, OpenClaw, fx) are measured and marked, never stopped. Codex shows only a started total.
 - A pane that cannot be stopped is announced and left alone until it is back under its limit; see the README.
 - Where to see it: `resources` in `GET /api/agents` and `GET /api/agents/<id>`, and the header of each pane.
@@ -35,7 +35,7 @@ Nothing to set. One optional variable is new: `AM_VIBE_SPAWN_GUARD=0` keeps the 
 
 ### Other requirements
 
-None. No new dependency, no Dockerfile change, no CI change.
+No new dependency and no CI change. One Dockerfile change, approved on 2026-12-27: `codex-managed-config.toml` is copied to `/etc/codex/managed_config.toml` (and into `/app/.image-inputs/`). It takes effect only with a container image rebuild.
 
 ## Deploy
 
@@ -124,15 +124,16 @@ Expected: the pane is marked (`over-soft` or `over-hard`) and nothing in it is s
 
 ## Rollback
 
-Switch the guard off: set `resourceGuard.enabled` to false in Settings > Resource guard. It takes effect at the next sample, with no restart. With it off, Agent Manager sends no signal, stops no pane and denies no spawn; it still measures and shows the fields.
+Switch the guard off: set `resourceGuard.enabled` to false in Settings > Resource guard. It takes effect at the next sample, with no restart. With it off, Agent Manager sends no signal, stops no pane and denies no spawn; it still measures and shows the fields. The Codex cap stays: it is Codex's own setting in the image, and only an image built without `codex-managed-config.toml` removes it.
 
 Or deploy the previous build. The hook entries left in Claude's `settings.json` are harmless without the server route: the hook allows the spawn when Agent Manager does not answer. They are listed in `docs/development.md`, section "Spawn-guard hook". The three `am-spawn-guard-*` tables left in Vibe's `hooks.toml` are harmless in the same way while the script file exists. If the previous build's folder no longer holds `scripts/am-vibe-spawn-guard-hook.sh`, every Vibe tool call runs a missing command: remove the three tables by hand then. There is nothing to undo in data.
 
 ## Known limits
 
 - TODO(operator): the Vibe spawn hook has not run in a live Vibe pane. After deploy, relaunch a Vibe pane, give it one prompt and check that its header shows "0 of 3 subagents alive" and not "subagents not counted: the spawn hook has not reported yet". If it shows "the spawn hook is not installed", the tooltip gives the server's reason. Then repeat check 3 (the six-subagent run) in that Vibe pane. A live probe with a logging hook confirmed the hook calls and that a subagent's own tool calls carry its session id. Three questions are still open and are not answered by that run: what a cancelled subagent reports, what a finished subagent reports when it gets another message, and where Vibe shows a hook's stderr line.
-- TODO(operator): the Codex subagent cap (plan it-8) is built but not yet tried with a real Codex: no Codex runs on the build host. After the image rebuild, check that `cat /etc/codex/managed_config.toml` in the container shows `max_concurrent_threads_per_session = 3` under `[agents]`, start a Codex pane, and check that it starts without a config error. Then give it a prompt for 6 parallel subagents: Codex should keep at most 3 open at once. If Codex refuses the file, remove the `COPY codex-managed-config.toml` line from the Dockerfile and rebuild.
+- TODO(operator): the Codex subagent cap (plan it-8) is built but not yet tried with a real Codex: no Codex runs on the build host. After the image rebuild, check that `cat /etc/codex/managed_config.toml` in the container shows `max_concurrent_threads_per_session = 3` under `[agents]`, start a Codex pane, and check that it starts without a config error. Then give it a prompt for 6 parallel subagents: Codex should keep at most 3 open at once. Repeat this check after each image rebuild that brings a new Codex: the image installs `@openai/codex@latest`, and only this check proves that Codex still applies the cap. If Codex refuses the file, follow the fallback in plan it-8 (`docs/plans/subagent_memory_guard.plan.md`). A check on 2026-12-27 with Codex 0.180.0 in a throwaway container found the file read: a value of 0 was refused with "agents.max_concurrent_threads_per_session must be at least 1", 3 was accepted, and a user `max_threads = 0` beside it lost to the managed value.
 - TODO(operator): run the four manual checks above after deploy; none was run in the build run.
 - If the stored `resourceGuard` in `am-config.json` is not valid when Agent Manager starts, the guard only measures until "Guard enabled" is ticked in Settings or the file is corrected. Check after deploy that Settings shows no problem note (check 1).
-- Cursor and Codex panes get the memory budget but no spawn limit. Codex shows only a started total, up to 60 seconds old.
+- Cursor panes get the memory budget but no spawn limit. Codex panes are capped at 3 open subagent threads by Codex itself, fixed at image build; Agent Manager counts only their started total, up to 60 seconds old.
+- In Codex's multi-agent version 2, a user or project config that sets `[features.multi_agent_v2] max_concurrent_threads_per_session` takes precedence over the managed `agents` key. The managed file does not set that table, because a table there would replace a user's `multi_agent_v2 = true` and turn the feature off for them.
 - Memory is the sum of `VmRSS` over the pane's process tree; shared pages count once per process, so it is a guard value, not exact accounting.

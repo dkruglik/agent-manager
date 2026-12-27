@@ -85,7 +85,8 @@ RUN . /opt/agent-manager/cli-allowlist.sh \
 # Manager's lifecycle adapter as a managed hook so it runs deterministically
 # without weakening trust for any user/project hooks.
 COPY codex-requirements.toml /etc/codex/requirements.toml
-# Codex's own cap on open subagent threads (Agent Manager's subagent limit).
+# Codex's own cap on open subagent threads: fixed at 3, the default of Agent
+# Manager's subagent limit; Settings do not change it.
 COPY codex-managed-config.toml /etc/codex/managed_config.toml
 COPY scripts/am-codex-repin-hook.sh /etc/codex/hooks/am-codex-repin-hook.sh
 RUN chmod 755 /etc/codex/hooks/am-codex-repin-hook.sh

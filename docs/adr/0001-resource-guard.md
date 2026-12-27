@@ -1,6 +1,6 @@
 # ADR 0001: Resource guard
 
-Status: accepted. Decisions taken on 2026-12-22, 2026-12-23 and 2026-12-24.
+Status: accepted. Decisions taken on 2026-12-22, 2026-12-23, 2026-12-24 and 2026-12-27 (the Codex cap's image change).
 
 ## Context
 

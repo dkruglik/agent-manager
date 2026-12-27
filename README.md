@@ -179,7 +179,8 @@ is saved, or, while the guard only measures, by the retry every 30 seconds.
 `resourceGuard` is not valid, `GET /api/config` and the `PUT /api/config`
 answer return the text in `resourceGuardProblem` (otherwise `null`) and
 `resourceGuardEnforcing`. At start the guard has no good settings and only
-measures: no cut-back, no stop and no spawn limit. On a running instance that
+measures: no cut-back, no stop and no spawn limit (Codex's own cap, an image
+setting, still applies). On a running instance that
 had good settings, it keeps enforcing them. The Settings group shows the
 problem with "The guard is not enforcing." or, when it
 enforces, "The guard keeps its last good settings until this is fixed." The
@@ -246,8 +247,9 @@ included. When the limit is reached, the next spawn is denied with:
 <n> subagents are alive; wait for one to finish, then retry.
 ```
 
-Claude's and Vibe's subagents are counted and denied. Codex, Cursor and the
-other CLIs report the subagent values as not counted.
+Claude's and Vibe's subagents are counted and denied. Codex limits its own
+subagents (see below) and reports only a started total. Cursor and the other
+CLIs report the subagent values as not counted.
 
 While the total memory limit is reached, a spawn is denied with:
 
@@ -373,10 +375,15 @@ The Codex started total can be up to 60 seconds old.
   counted, and nothing marks the pane.
 - The Codex cap is Codex's own setting `agents.max_concurrent_threads_per_session = 3`
   in `/etc/codex/managed_config.toml`, which the image installs from
-  `codex-managed-config.toml`; no user or project config overrides it. It is
+  `codex-managed-config.toml`; no user, project or command-line config overrides it. It is
   fixed at image build: the subagent limit in Settings and the per-agent
   override do not change it, and Agent Manager shows no live count for Codex
   (`alive` is null). A server started outside the image gets no Codex cap.
+  The image installs the latest Codex, and only the live check in the release
+  guide proves that Codex still applies the cap; repeat it after a rebuild
+  that brings a new Codex. In Codex's multi-agent version 2, a user or project
+  config that sets `[features.multi_agent_v2] max_concurrent_threads_per_session`
+  takes precedence over this key.
 - The Vibe hook is added to `hooks.toml` in the Vibe home folder when Agent
   Manager starts: the three tables `am-spawn-guard-pre-tool`,
   `am-spawn-guard-pre-agent` and `am-spawn-guard-post-agent`, appended after
