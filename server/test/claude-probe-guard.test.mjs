@@ -26,4 +26,8 @@ test('the test runner forces the probe off, whatever the shell or the task has',
   assert.equal(suiteEnv({ AM_TEST_DIST: '/d' }, {}).AM_TEST_DIST, '/d');
   assert.equal(suiteEnv({}, { BIND_HOST: '0.0.0.0' }).BIND_HOST, '127.0.0.1', 'no suite server listens on a wildcard address');
   assert.equal(suiteEnv({}, {}).BIND_HOST, '127.0.0.1');
+  const live = { CLAUDE_CONFIG_DIR: '/live/claude' };
+  const a = suiteEnv({}, live).CLAUDE_CONFIG_DIR, b = suiteEnv({}, live).CLAUDE_CONFIG_DIR;
+  assert.ok(a.startsWith(os.tmpdir()) && b.startsWith(os.tmpdir()), "no suite server writes its hooks into the caller's Claude settings");
+  assert.notEqual(a, b, 'each suite has its own Claude folder');
 });

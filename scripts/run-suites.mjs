@@ -139,8 +139,16 @@ const defaultJobs = (() => {
  * Code on the real HOME to read its model picker (server/src/model-catalog.js),
  * so the probe is forced off last, whatever the caller's shell has.
  * BIND_HOST is forced to loopback, so no test server listens on a wildcard address.
+ * CLAUDE_CONFIG_DIR is a folder of the suite's own, not created here: a server installs its
+ * hooks there at startup, and in the caller's folder they would name this checkout's scripts.
  */
-export const suiteEnv = (env = {}, base = process.env) => ({ ...base, ...env, AM_CLAUDE_MODEL_PROBE: '0', AM_VIBE_SPAWN_GUARD: '0', BIND_HOST: '127.0.0.1' });
+const claudeRoot = path.join(os.tmpdir(), `am-suites-claude-${process.pid}`);
+let claudeDirs = 0;
+process.on('exit', () => fs.rmSync(claudeRoot, { recursive: true, force: true }));
+export const suiteEnv = (env = {}, base = process.env) => ({
+  ...base, ...env, AM_CLAUDE_MODEL_PROBE: '0', AM_VIBE_SPAWN_GUARD: '0', BIND_HOST: '127.0.0.1',
+  CLAUDE_CONFIG_DIR: path.join(claudeRoot, String(++claudeDirs)),
+});
 
 /** Runs one command; resolves { code, signal, output, secs, timedOut }. */
 function runTask(task, { stream, env }) {
