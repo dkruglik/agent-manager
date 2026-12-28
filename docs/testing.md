@@ -45,10 +45,12 @@ Options (after `--`, e.g. `npm test -- --jobs 4`):
 | `--verbose` | print every suite's output, not only failures |
 | `--manual` | with a substring, also run matching suites marked manual |
 
-Inside an Agent Manager pane the next suite also waits until it fits below the
-pane's soft memory limit (Settings), because the memory guard may stop a run that
-is over it. The first line of the run names the MiB it may use. A suite that opens
-many panes should stop each one when it is done with it.
+Inside an Agent Manager pane the next suite also waits until it fits within the
+memory guard's limits (Settings), because the guard may stop a run that is over
+them. The first line of the run names the MiB it may use. A browser suite counts as
+1200 MiB and any other as 250. A suite that does not fit even alone waits for the
+other panes, at most 10 minutes over the whole run, and then runs anyway. A suite
+that opens many panes should stop each one when it is done with it.
 
 `AM_SUITE_TIMEOUT` (seconds, default 600) kills a hung suite and its children
 and counts it as failed.

@@ -39,9 +39,9 @@
 // A suite that runs longer than AM_SUITE_TIMEOUT seconds (default 600) is killed
 // with its process group and counted as failed, rather than hanging the run.
 //
-// MEMORY. Inside an Agent Manager pane the next suite waits until it fits below
-// the pane's soft limit (suite-memory.mjs): over it, the memory guard may stop
-// the whole run. One suite always runs, whatever its size.
+// MEMORY. Inside an Agent Manager pane the next suite waits until it fits within
+// the memory guard's limits (suite-memory.mjs): over them, the guard may stop the
+// whole run. A suite that does not fit even alone waits for the other panes, then runs.
 //
 // OPTING OUT. A suite that must not run in the default set says so in its own
 // header, on a line containing `am-test: manual` plus the reason. It is declared
@@ -58,7 +58,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { memoryBudgetMb, mayStart, treesMb } from './suite-memory.mjs';
+import { readLimits, budgetMb, mayStart, needMb, treesMb } from './suite-memory.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MANUAL = /am-test:\s*manual\s*[—:-]?\s*(.*)/;
@@ -97,7 +97,7 @@ function discover(pkgDir, { filters, wantManual }) {
     if (!matches(file)) continue;
     suites.push({
       name: `${pkg}/${file}`, cwd: pkgDir, cmd: [process.execPath, file],
-      serial: SERIAL.test(head), needsDist: NEEDS_DIST.test(src),
+      serial: SERIAL.test(head), needsDist: NEEDS_DIST.test(src), needMb: needMb(src),
     });
   }
   // Anything that looks like a suite but sits below the two scanned depths.
@@ -155,23 +155,24 @@ export const suiteEnv = (env = {}, base = process.env) => ({
   CLAUDE_CONFIG_DIR: path.join(claudeRoot, String(++claudeDirs)),
 });
 
-// What runs now, for the memory limit: { pid, t0 }. Pid -1 is room taken for a suite about to start.
+// What runs now, for the memory limits: { pid, needMb }. Pid -1 is room taken for a suite about to start.
+const BUILD_MB = 600; // the web build, and the typecheck
 const live = new Set();
 const liveSizes = () => {
   const entries = [...live];
   const sizes = treesMb(entries.map((e) => e.pid));
-  return entries.map((e, i) => ({ mb: sizes[i], ageMs: performance.now() - e.t0 }));
+  return entries.map((e, i) => ({ mb: sizes[i], needMb: e.needMb }));
 };
 
 /** Runs one command; resolves { code, signal, output, secs, timedOut }. */
-function runTask(task, { stream, env, entry = {} }) {
+function runTask(task, { stream, env, entry = { needMb: task.needMb ?? BUILD_MB } }) {
   return new Promise((resolve) => {
     const t0 = performance.now();
     const child = spawn(task.cmd[0], task.cmd.slice(1), {
       cwd: task.cwd, env: suiteEnv(env), detached: true,
       stdio: ['ignore', stream ? 'inherit' : 'pipe', stream ? 'inherit' : 'pipe'],
     });
-    live.add(Object.assign(entry, { pid: child.pid, t0 }));
+    live.add(Object.assign(entry, { pid: child.pid }));
     const chunks = [];
     child.stdout?.on('data', (d) => chunks.push(d));
     child.stderr?.on('data', (d) => chunks.push(d));
@@ -228,7 +229,11 @@ export async function runSuites({ pkgDirs, filters = [], wantManual = false, job
   const why = jobs ? 'as asked' : defaultJobs.why;
   jobs = Math.max(1, jobs || defaultJobs.n);
   const tasks = [...extraTasks, ...suites];
-  const budgetMb = await memoryBudgetMb();
+  let limits = await readLimits();
+  const baseMb = limits?.paneMb;
+  const budget = () => (limits ? budgetMb(limits, baseMb) : null);
+  // Agent Manager samples every few seconds, and so does this; a missed answer keeps the last one.
+  const refresh = limits && setInterval(async () => { limits = await readLimits() ?? limits; }, 3000);
   const stream = jobs === 1 && tasks.length === suites.length;
   const times = readTimes();
   // Longest first; an unknown duration counts as long, so a new suite is not the
@@ -236,7 +241,7 @@ export async function runSuites({ pkgDirs, filters = [], wantManual = false, job
   const est = (t) => times[t.name] ?? 60;
   const parallel = tasks.filter((t) => !t.serial).sort((a, b) => est(b) - est(a));
   const serial = tasks.filter((t) => t.serial);
-  console.log(`${label}: ${plural(suites.length)}${extraTasks.length ? ` + ${extraTasks.map((t) => t.name).join(', ')}` : ''}, ${jobs} at a time (${why})${budgetMb === null ? '' : `, within ${budgetMb} MiB of this pane's memory`}\n`);
+  console.log(`${label}: ${plural(suites.length)}${extraTasks.length ? ` + ${extraTasks.map((t) => t.name).join(', ')}` : ''}, ${jobs} at a time (${why})${limits ? `, within ${budget()} MiB while the other panes stay as they are` : ''}\n`);
 
   const t0 = performance.now();
   let dist = process.env.AM_TEST_DIST || null;
@@ -276,10 +281,17 @@ export async function runSuites({ pkgDirs, filters = [], wantManual = false, job
 
   let next = 0;
   let turn = Promise.resolve(); // one worker at a time asks for room, so two never take the same
-  const room = () => {
+  let waitedMs = 0; // with nothing running, for the other panes
+  const room = (need) => {
     turn = turn.then(async () => {
-      while (!mayStart(liveSizes(), budgetMb)) await new Promise((r) => setTimeout(r, 300));
-      const entry = { pid: -1, t0: performance.now() };
+      for (;;) {
+        const sizes = liveSizes();
+        if (mayStart(sizes, need, budget(), waitedMs)) break;
+        if (!sizes.length && !waitedMs) console.log(`  waiting for memory: the next suite needs ${need} MiB, ${budget()} are free`);
+        await new Promise((r) => setTimeout(r, 300));
+        if (!sizes.length) waitedMs += 300;
+      }
+      const entry = { pid: -1, needMb: need };
       live.add(entry);
       return entry;
     });
@@ -289,10 +301,11 @@ export async function runSuites({ pkgDirs, filters = [], wantManual = false, job
     while (next < parallel.length) {
       const task = parallel[next++];
       if (task.needsDist && build) await build;
-      await start(task, budgetMb === null ? undefined : await room());
+      await start(task, limits ? await room(task.needMb ?? BUILD_MB) : undefined);
     }
   }));
-  for (const task of serial) await start(task);
+  for (const task of serial) await start(task, limits ? await room(task.needMb) : undefined);
+  clearInterval(refresh);
   if (build && dist) fs.rmSync(dist, { recursive: true, force: true });
   writeTimes(times);
 

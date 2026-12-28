@@ -1,29 +1,42 @@
-// Memory limit of a test run inside an Agent Manager pane. The pane's memory guard may stop the
-// run once the pane is over its soft limit, so run-suites.mjs starts another suite only when it fits.
+// Memory limits of a test run inside an Agent Manager pane, for run-suites.mjs. The pane's memory
+// guard stops the heaviest process of a pane that is over its hard limit, or over its soft limit
+// while all panes together are over the host's total: a full test run is such a process.
 import fs from 'node:fs';
 
 const MIB = 1024 * 1024;
-export const NEW_SUITE_MB = 250;  // a typical suite: its node process, a test server and a pane or browser
-const NEW_SUITE_MS = 10_000;      // until then a suite's real size does not show yet
+export const SUITE_MB = 250;    // node, a test server and a pane
+export const BROWSER_MB = 1200; // measured 1.0 to 1.3 GiB for Chromium and its helpers
 const MARGIN_MB = 100;
+export const MAX_WAIT_MS = 10 * 60_000; // for a busy host, over the whole run
 
-/** MiB the run may use beside what the pane uses already, or null for no limit (not in a pane, or not known). */
-export async function memoryBudgetMb(env = process.env, { timeoutMs = 2000 } = {}) {
+/** The MiB a suite is expected to need, from its source. */
+export const needMb = (src) => (/['"]playwright['"]/.test(src) ? BROWSER_MB : SUITE_MB);
+
+/** The guard's limits and what is in use, in MiB, or null: not in a pane, guard off, or no answer. */
+export async function readLimits(env = process.env, { timeoutMs = 2000 } = {}) {
   if (!env.AM_ID || !env.AM_PORT) return null;
   try {
-    const res = await fetch(`http://${env.AM_HOST || '127.0.0.1'}:${env.AM_PORT}/api/agents/${encodeURIComponent(env.AM_ID)}`,
+    const res = await fetch(`http://${env.AM_HOST || '127.0.0.1'}:${env.AM_PORT}/api/agents?from=${encodeURIComponent(env.AM_ID)}`,
       { headers: { 'x-am-request': '1' }, signal: AbortSignal.timeout(timeoutMs) });
-    const memory = res.ok ? (await res.json()).resources?.memory : null;
-    if (!memory?.softBytes || !Number.isFinite(memory.rssBytes)) return null;
-    return Math.max(NEW_SUITE_MB, Math.floor((memory.softBytes - memory.rssBytes) / MIB) - MARGIN_MB);
+    if (!res.ok) return null;
+    const { agents, resourceGuard: host } = await res.json();
+    const pane = agents?.find((a) => a.id === env.AM_ID)?.resources?.memory;
+    const mb = [pane?.rssBytes, pane?.softBytes, pane?.hardBytes, host?.totalRssBytes - pane?.rssBytes, host?.totalBytes].map((v) => Math.floor(v / MIB));
+    if (!mb.every(Number.isFinite)) return null;
+    const [paneMb, softMb, hardMb, othersMb, totalMb] = mb;
+    return { paneMb, softMb, hardMb, othersMb, totalMb };
   } catch { return null; }
 }
 
-/** Whether one more suite fits beside `live` ([{ mb, ageMs }]). Alone it always starts, so a run never stalls. */
-export function mayStart(live, budgetMb) {
-  if (budgetMb === null || !live.length) return true;
-  const used = live.reduce((sum, s) => sum + (s.ageMs < NEW_SUITE_MS ? Math.max(s.mb, NEW_SUITE_MB) : s.mb), 0);
-  return used + NEW_SUITE_MB <= budgetMb;
+/** MiB the run may use now, beside the `baseMb` its pane used before it. */
+export const budgetMb = ({ softMb, hardMb, othersMb, totalMb }, baseMb) =>
+  Math.min(hardMb, Math.max(softMb, totalMb - othersMb)) - baseMb - MARGIN_MB;
+
+/** Whether a suite that needs `need` fits beside `live` ([{ mb, needMb }]). One that does not fit even alone waits for the host, at most MAX_WAIT_MS. */
+export function mayStart(live, need, budget, waitedMs) {
+  if (budget === null) return true;
+  if (!live.length && waitedMs >= MAX_WAIT_MS) return true;
+  return live.reduce((sum, s) => sum + Math.max(s.mb, s.needMb), 0) + need <= budget;
 }
 
 /** Resident MiB of each process together with everything under it (Linux /proc; 0 when it is gone). */

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 
-const { memoryBudgetMb, mayStart, treesMb, NEW_SUITE_MB } = await import('../../scripts/suite-memory.mjs');
+const { readLimits, budgetMb, mayStart, needMb, treesMb, SUITE_MB, BROWSER_MB, MAX_WAIT_MS } = await import('../../scripts/suite-memory.mjs');
 const MIB = 1024 * 1024;
 
 const am = async (t, reply) => {
@@ -16,41 +16,52 @@ const am = async (t, reply) => {
   return { env: { AM_ID: 'pane-1', AM_PORT: String(server.address().port) }, seen };
 };
 const json = (body) => (res) => res.end(JSON.stringify(body));
+const agents = (memory, resourceGuard = { totalRssBytes: 3000 * MIB, totalBytes: 4608 * MIB }) => ({
+  agents: [{ id: 'other', resources: { memory: { rssBytes: 9 } } }, { id: 'pane-1', resources: { memory } }], resourceGuard,
+});
+const pane = { rssBytes: 300 * MIB, softBytes: 1536 * MIB, hardBytes: 2560 * MIB };
 
-test('inside a pane the budget is what is left below its soft limit, less a margin', async (t) => {
-  const { env, seen } = await am(t, json({ resources: { memory: { softBytes: 1536 * MIB, rssBytes: 300 * MIB } } }));
-  assert.equal(await memoryBudgetMb(env), 1536 - 300 - 100);
-  assert.deepEqual(seen, [['/api/agents/pane-1', '1']]);
+test("the limits are the pane's own and the host's, read from Agent Manager", async (t) => {
+  const { env, seen } = await am(t, json(agents(pane)));
+  assert.deepEqual(await readLimits(env), { paneMb: 300, softMb: 1536, hardMb: 2560, othersMb: 2700, totalMb: 4608 });
+  assert.deepEqual(seen, [['/api/agents?from=pane-1', '1']]);
 });
 
-test('a pane that is almost full still gets the room of one suite', async (t) => {
-  const { env } = await am(t, json({ resources: { memory: { softBytes: 1536 * MIB, rssBytes: 1500 * MIB } } }));
-  assert.equal(await memoryBudgetMb(env), NEW_SUITE_MB);
+test('there are no limits outside a pane, with the guard off, or when Agent Manager does not answer', async (t) => {
+  assert.equal(await readLimits({}), null);
+  assert.equal(await readLimits({ AM_ID: 'x', AM_PORT: '1' }), null, 'nothing listens there');
+  assert.equal(await readLimits((await am(t, json(agents(null)))).env), null);
+  assert.equal(await readLimits((await am(t, json(agents(pane, null)))).env), null);
+  assert.equal(await readLimits((await am(t, (res) => { res.statusCode = 500; res.end('no'); })).env), null);
+  assert.equal(await readLimits((await am(t, () => {})).env, { timeoutMs: 50 }), null);
 });
 
-test('there is no budget outside a pane, without a limit, or when Agent Manager does not answer', async (t) => {
-  assert.equal(await memoryBudgetMb({}), null);
-  assert.equal(await memoryBudgetMb({ AM_ID: 'x', AM_PORT: '1' }), null, 'nothing listens there');
-  const none = await am(t, json({ resources: { memory: null } }));
-  assert.equal(await memoryBudgetMb(none.env), null);
-  const broken = await am(t, (res) => { res.statusCode = 500; res.end('no'); });
-  assert.equal(await memoryBudgetMb(broken.env), null);
-  const silent = await am(t, () => {});
-  assert.equal(await memoryBudgetMb(silent.env, { timeoutMs: 50 }), null);
+test('over its soft limit a pane is safe only while the host is under its total', () => {
+  const at = (othersMb, more = {}) => budgetMb({ softMb: 1536, hardMb: 2560, totalMb: 4608, othersMb, ...more }, 300);
+  assert.equal(at(2700), 4608 - 2700 - 300 - 100, 'up to the host total');
+  assert.equal(at(500), 2560 - 300 - 100, 'never up to the hard limit');
+  assert.equal(at(4500), 1536 - 300 - 100, 'a busy host leaves the room below the soft limit');
+  assert.equal(at(2700, { hardMb: 1000 }), 600, 'a hard limit below the soft one still holds');
 });
 
-test('a suite starts beside others only when it fits; alone it always starts', () => {
-  const old = (mb) => ({ mb, ageMs: 60_000 });
-  assert.equal(mayStart([], 10), true, 'the run always moves on');
-  assert.equal(mayStart([old(5000)], null), true, 'no budget, no limit');
-  assert.equal(mayStart([old(100)], 100 + NEW_SUITE_MB), true);
-  assert.equal(mayStart([old(101)], 100 + NEW_SUITE_MB), false);
+test('a browser suite needs more room than another one', () => {
+  assert.equal(needMb("import { chromium } from 'playwright';"), BROWSER_MB);
+  assert.equal(needMb("import test from 'node:test';"), SUITE_MB);
 });
 
-test('a suite that has just started counts as a full one until it shows its real size', () => {
-  assert.equal(mayStart([{ mb: 5, ageMs: 100 }], 2 * NEW_SUITE_MB - 1), false);
-  assert.equal(mayStart([{ mb: 5, ageMs: 60_000 }], 2 * NEW_SUITE_MB - 1), true);
-  assert.equal(mayStart([{ mb: NEW_SUITE_MB + 50, ageMs: 100 }], 2 * NEW_SUITE_MB), false, 'a bigger real size counts');
+test('a suite starts beside others only when it fits', () => {
+  const small = { mb: 5, needMb: SUITE_MB };
+  assert.equal(mayStart([small], SUITE_MB, null, 0), true, 'no limits, no waiting');
+  assert.equal(mayStart([small], SUITE_MB, 2 * SUITE_MB, 0), true);
+  assert.equal(mayStart([small], SUITE_MB, 2 * SUITE_MB - 1, 0), false, 'a small suite still holds its full room');
+  assert.equal(mayStart([{ mb: SUITE_MB + 1, needMb: SUITE_MB }], SUITE_MB, 2 * SUITE_MB, 0), false, 'a bigger real size counts');
+  assert.equal(mayStart([small], BROWSER_MB, BROWSER_MB, MAX_WAIT_MS), false, 'waiting long does not put it beside another');
+});
+
+test('a suite that does not fit even alone waits for the host, then starts anyway', () => {
+  assert.equal(mayStart([], BROWSER_MB, BROWSER_MB - 1, 0), false);
+  assert.equal(mayStart([], BROWSER_MB, BROWSER_MB, 0), true);
+  assert.equal(mayStart([], BROWSER_MB, BROWSER_MB - 1, MAX_WAIT_MS), true, 'the run never stalls');
 });
 
 test('a process is measured together with its children', async (t) => {
