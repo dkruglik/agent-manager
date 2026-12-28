@@ -12,7 +12,6 @@ import { cleanCliPath } from './clean-cli-path.mjs';
 
 const { SPACE_ID, AM_DISTRIBUTE_SKILLS, ...BASE_ENV } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const GIB = 1024 ** 3;
 
 // A fake `claude` that reports its launch id and sleeps, so a pane is really running (as spawn-guard-http does).
 function fakeClaudeDir(root, home) {
@@ -100,8 +99,7 @@ test('PUT /api/config with an invalid resourceGuard answers 400 and stores nothi
   const before = await env.config();
   assert.equal(before.body.resourceGuard.maxLiveSubagents, 3);
   for (const [bad, cause] of [
-    [{ memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, /memoryHardBytes must be an integer greater than memorySoftBytes/],
-    [{ memoryHardBytes: 3 * GIB, memoryTotalBytes: 2 * GIB }, /memoryTotalBytes must be an integer, at least memoryHardBytes/],
+    [{ staleSlotSecs: 1 }, /staleSlotSecs must be an integer between 900 and 86400/],
     [{ maxLiveSubagents: 0 }, /maxLiveSubagents must be an integer between 1 and 32/],
     ['x', /resourceGuard must be an object/],
   ]) {
@@ -122,7 +120,7 @@ test('a settings save round-trips resourceGuard', async (t) => {
   assert.equal(r.body.resourceGuard.enabled, false);
   const got = (await env.config()).body.resourceGuard;
   assert.equal(got.maxLiveSubagents, 5);
-  assert.equal(got.memoryHardBytes, 2684354560);
+  assert.deepEqual(got, { enabled: false, maxLiveSubagents: 5, staleSlotSecs: 1800 });
   assert.equal(stored(env).resourceGuard.maxLiveSubagents, 5);
 });
 
@@ -160,8 +158,7 @@ test('the override route stores a valid override, refuses an invalid one with 40
   for (const [bad, cause] of [
     [{ maxLiveSubagents: 0 }, /maxLiveSubagents must be an integer/],
     [{ maxLiveSubagents: 'a' }, /maxLiveSubagents must be an integer/],
-    [{ memorySoftBytes: 1 }, /memorySoftBytes must be an integer of at least/],
-    [{ memoryHardBytes: 1 * GIB }, /memoryHardBytes must be an integer greater than memorySoftBytes/],
+    [{ staleSlotSecs: 900 }, /staleSlotSecs cannot be overridden/],
     [[], /override must be an object or null/],
     [5, /override must be an object or null/],
   ]) {
@@ -184,62 +181,20 @@ test('the override route answers 404 for an unknown agent', async (t) => {
   assert.equal(r.status, 404);
 });
 
-test('an override hard limit above the instance total, or a soft limit above the instance hard limit, is refused with 400', async (t) => {
-  const env = await boot(t);
-  const id = await env.newAgent();
-  const route = `/api/agents/${id}/resource-guard?from=operator`;
-  const hard = await env.call(route, 'PUT', { memorySoftBytes: 2 * GIB, memoryHardBytes: 5 * GIB });
-  assert.equal(hard.status, 400);
-  assert.match(hard.body.error, /memoryHardBytes/);
-  const soft = await env.call(route, 'PUT', { memorySoftBytes: 3 * GIB });
-  assert.equal(soft.status, 400);
-  assert.match(soft.body.error, /memoryHardBytes/);
-});
-
-test('an instance change that makes a stored override invalid is accepted, and that session uses the instance values', async (t) => {
-  const env = await boot(t);
-  const id = await env.newAgent();
-  const route = `/api/agents/${id}/resource-guard?from=operator`;
-  assert.equal((await env.call(route, 'PUT', { maxLiveSubagents: 2, memoryHardBytes: 2 * GIB })).status, 200);
-  const r = await env.save({ resourceGuard: { memorySoftBytes: Math.round(2.2 * GIB), memoryHardBytes: Math.round(2.6 * GIB) } });
-  assert.equal(r.status, 200, JSON.stringify(r.body));
-  // the same override body, stored earlier, now resolves to the instance memory keys
-  const again = await env.call(route, 'PUT', { maxLiveSubagents: 2 });
-  assert.equal(again.body.effective.memoryHardBytes, Math.round(2.6 * GIB));
-  const sessions = fs.readFileSync(path.join(env.dataDir, 'sessions.json'), 'utf8');
-  assert.match(sessions, /"maxLiveSubagents": ?2/);
-});
-
-test('the agent list and one agent report resources through the real routes', async (t) => {
+test('the agent list and one agent report subagents, and no memory, through the real routes', async (t) => {
   const env = await boot(t, undefined, { withClaude: true });
   const files = await env.newAgent();
   const id = await env.newClaude();
-  let list;
-  let row;
-  for (let i = 0; i < 80; i++) { // the first sample comes with the first round
-    list = await env.call('/api/agents');
-    row = list.body.agents.find((a) => a.id === id);
-    if (row?.resources.memory) break;
-    await sleep(250);
-  }
+  const list = await env.call('/api/agents');
   assert.equal(list.status, 200, JSON.stringify(list.body));
-  assert.deepEqual(Object.keys(list.body.resourceGuard).sort(), ['stale', 'state', 'totalBytes', 'totalRssBytes']);
-  assert.equal(list.body.resourceGuard.stale, false);
-  assert.equal(list.body.resourceGuard.state, 'ok');
-  assert.ok(list.body.resourceGuard.totalRssBytes > 0, JSON.stringify(list.body.resourceGuard));
-  // a running Claude pane: counted subagents and a real sample
-  assert.deepEqual(row.resources.subagents, { alive: 0, total: 0, limit: 3, unguardedAllows: 0 });
-  assert.ok(row.resources.memory.rssBytes > 0, JSON.stringify(row.resources.memory));
-  assert.equal(row.resources.memory.softBytes, 1610612736);
-  assert.equal(row.resources.memory.stale, false);
-  // a files pane: not an agent CLI, so nothing is counted and nothing is sampled
+  assert.equal('resourceGuard' in list.body, false);
+  const row = list.body.agents.find((a) => a.id === id);
+  assert.deepEqual(row.resources, { subagents: { alive: 0, total: 0, limit: 3, unguardedAllows: 0 } });
   const filesRow = list.body.agents.find((a) => a.id === files);
-  assert.deepEqual(filesRow.resources.subagents, { alive: null, total: null, limit: null, unguardedAllows: null });
-  assert.equal(filesRow.resources.memory, null);
+  assert.deepEqual(filesRow.resources, { subagents: { alive: null, total: null, limit: null, unguardedAllows: null } });
   const one = await env.call(`/api/agents/${id}`);
   assert.equal(one.status, 200, JSON.stringify(one.body));
-  assert.deepEqual(one.body.resources.subagents, row.resources.subagents);
-  assert.equal(one.body.resources.memory.hardBytes, row.resources.memory.hardBytes);
+  assert.deepEqual(one.body.resources, row.resources);
 });
 
 test('an unreadable am-config.json keeps the guard values the operator saved', async (t) => {
@@ -293,50 +248,47 @@ test('PUT /api/config refuses an unknown resourceGuard key and a null resourceGu
 
 test('a partial resourceGuard is completed from the stored value, not the defaults', async (t) => {
   const env = await boot(t);
-  assert.equal((await env.save({ resourceGuard: { memorySoftBytes: 3 * GIB, memoryHardBytes: 4 * GIB, memoryTotalBytes: 6 * GIB } })).status, 200);
-  // against the default soft limit (1.5 GiB) 2 GiB would pass; against the stored 3 GiB it must not
-  const bad = await env.save({ resourceGuard: { memoryHardBytes: 2 * GIB } });
-  assert.equal(bad.status, 400, JSON.stringify(bad.body));
-  assert.match(bad.body.error, /memoryHardBytes/);
+  assert.equal((await env.save({ resourceGuard: { staleSlotSecs: 7200 } })).status, 200);
   const ok = await env.save({ resourceGuard: { maxLiveSubagents: 4 } });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
-  assert.equal(ok.body.resourceGuard.memorySoftBytes, 3 * GIB);
-  assert.equal(stored(env).resourceGuard.memorySoftBytes, 3 * GIB);
-  assert.equal(stored(env).resourceGuard.maxLiveSubagents, 4);
+  assert.deepEqual(stored(env).resourceGuard, { enabled: true, maxLiveSubagents: 4, staleSlotSecs: 7200 });
 });
 
-test('N-I1: a partial resourceGuard is checked against the stored values, not the defaults', async (t) => {
-  const env = await boot(t);
-  assert.equal((await env.save({ resourceGuard: { memorySoftBytes: 3 * GIB, memoryHardBytes: 4 * GIB, memoryTotalBytes: 6 * GIB } })).status, 200);
-  // valid against the stored hard limit (4 GiB), but not against the default one (2.5 GiB)
-  const ok = await env.save({ resourceGuard: { memorySoftBytes: Math.round(3.5 * GIB) } });
-  assert.equal(ok.status, 200, JSON.stringify(ok.body));
-  assert.equal(ok.body.resourceGuard.memoryHardBytes, 4 * GIB);
-  assert.equal(stored(env).resourceGuard.memorySoftBytes, Math.round(3.5 * GIB));
-  const high = await env.save({ resourceGuard: { memoryHardBytes: 5 * GIB } }); // valid against the stored total
-  assert.equal(high.status, 200, JSON.stringify(high.body));
-  // breaks a cross-field rule against the stored values
-  const bad = await env.save({ resourceGuard: { memorySoftBytes: 5 * GIB } });
-  assert.equal(bad.status, 400, JSON.stringify(bad.body));
-  assert.match(bad.body.error, /memoryHardBytes/);
-  assert.equal(stored(env).resourceGuard.memorySoftBytes, Math.round(3.5 * GIB));
+// The memory limits were removed. A file of the version before is valid, and so is a save from its still open page.
+test('retired memory values in the file are ignored and dropped by the next save, and a request that sends them is accepted', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
+  fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+  const old = { memorySoftBytes: 1, memoryHardBytes: 1, memoryTotalBytes: 1, sampleIntervalSecs: 5 };
+  fs.writeFileSync(path.join(root, 'data', 'am-config.json'), JSON.stringify({ resourceGuard: { enabled: true, maxLiveSubagents: 4, ...old, staleSlotSecs: 1800 } }));
+  const env = await boot(t, root);
+  const got = (await env.config()).body;
+  assert.equal(got.resourceGuardProblem, null);
+  assert.equal(got.resourceGuardEnforcing, true);
+  assert.deepEqual(got.resourceGuard, { enabled: true, maxLiveSubagents: 4, staleSlotSecs: 1800 });
+  const r = await env.save({ ...got, resourceGuard: { ...got.resourceGuard, ...old, maxLiveSubagents: 5 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(stored(env).resourceGuard, { enabled: true, maxLiveSubagents: 5, staleSlotSecs: 1800 });
+  const id = await env.newAgent();
+  const over = await env.call(`/api/agents/${id}/resource-guard?from=operator`, 'PUT', { maxLiveSubagents: 2, memorySoftBytes: 1 });
+  assert.equal(over.status, 200, JSON.stringify(over.body));
+  assert.deepEqual(over.body.resourceGuard, { maxLiveSubagents: 2 });
 });
 
 test('S15: a partial save is checked against a stored value that has a typo key; the typo is not kept', async (t) => {
   const env = await boot(t);
-  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 4, memoryHardBytess: 1 } }));
-  const r = await env.save({ resourceGuard: { sampleIntervalSecs: 7 } });
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 4, staleSlotSecss: 1 } }));
+  const r = await env.save({ resourceGuard: { staleSlotSecs: 7000 } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.resourceGuard.maxLiveSubagents, 4);
-  assert.equal(r.body.resourceGuard.sampleIntervalSecs, 7);
-  assert.equal('memoryHardBytess' in stored(env).resourceGuard, false);
+  assert.equal(r.body.resourceGuard.staleSlotSecs, 7000);
+  assert.equal('staleSlotSecss' in stored(env).resourceGuard, false);
 });
 
 // A data folder whose am-config.json holds an invalid guard, booted from.
 async function bootInvalidGuard(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'data', 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
+  fs.writeFileSync(path.join(root, 'data', 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 0 } }));
   return boot(t, root);
 }
 
@@ -350,12 +302,12 @@ test('R3-I1: a save of a body without the resourceGuard key beside an invalid st
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const file = stored(env);
   assert.equal(file.archive.after, 'week');
-  assert.deepEqual(file.resourceGuard, { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, 'the invalid value is not replaced by the placeholder');
+  assert.deepEqual(file.resourceGuard, { maxLiveSubagents: 0 }, 'the invalid value is not replaced by the placeholder');
   assert.ok((await env.config()).body.resourceGuardProblem, 'still reported');
 });
 
-// R4-C1: the Settings page sends back the whole config it read, the measure-only placeholder included.
-test('R4-C1: a save that echoes the measure-only placeholder beside an invalid stored guard leaves the guard as it is', async (t) => {
+// R4-C1: the Settings page sends back the whole config it read, the count-only placeholder included.
+test('R4-C1: a save that echoes the count-only placeholder beside an invalid stored guard leaves the guard as it is', async (t) => {
   const env = await bootInvalidGuard(t);
   const page = (await env.config()).body;
   assert.equal(page.resourceGuard.enabled, false, 'the page reads the placeholder');
@@ -363,7 +315,7 @@ test('R4-C1: a save that echoes the measure-only placeholder beside an invalid s
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const file = stored(env);
   assert.equal(file.archive.after, 'week');
-  assert.deepEqual(file.resourceGuard, { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB }, 'the placeholder is not stored');
+  assert.deepEqual(file.resourceGuard, { maxLiveSubagents: 0 }, 'the placeholder is not stored');
   assert.deepEqual(r.body.resourceGuard, page.resourceGuard, 'the answer shows what the page showed, not the invalid stored value');
   assert.ok(r.body.resourceGuardProblem, 'the save answer still reports the problem');
   assert.equal(r.body.resourceGuardEnforcing, false);
@@ -378,7 +330,7 @@ test('R4-C1: a page save with a changed guard value beside an invalid stored gua
   assert.equal(r.body.resourceGuardProblem, null);
   assert.equal(r.body.resourceGuardEnforcing, true);
   assert.equal(stored(env).resourceGuard.enabled, true);
-  assert.equal(stored(env).resourceGuard.memoryHardBytes, 2684354560);
+  assert.equal(stored(env).resourceGuard.maxLiveSubagents, 3);
 });
 
 // R6-I1: the page's form is built on the placeholder, so an edited limit arrives with `enabled: false`.
@@ -389,7 +341,7 @@ test('R6-I1: a page save with one changed limit and the guard still off beside a
   assert.equal(r.status, 400, JSON.stringify(r.body));
   assert.equal(r.body.code, 'invalid-input');
   assert.match(r.body.error, /switch the guard on/);
-  assert.deepEqual(stored(env).resourceGuard, { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB });
+  assert.deepEqual(stored(env).resourceGuard, { maxLiveSubagents: 0 });
   assert.ok((await env.config()).body.resourceGuardProblem, 'still reported');
   // The placeholder minus one key is the same case, not a partial save.
   const { staleSlotSecs: _dropped, ...nearEcho } = page.resourceGuard;
@@ -410,14 +362,14 @@ test('R6-I1: only { enabled: false } beside an invalid stored guard stores the d
   assert.equal(r.body.resourceGuardProblem, null);
   assert.equal(r.body.resourceGuardEnforcing, false);
   assert.equal(stored(env).resourceGuard.enabled, false);
-  assert.equal(stored(env).resourceGuard.memoryHardBytes, 2684354560);
+  assert.equal(stored(env).resourceGuard.maxLiveSubagents, 3);
 });
 
-// R7-S6: the refusal belongs to the measure-only state. With a good value the page shows the real values.
+// R7-S6: the refusal belongs to the count-only state. With a good value the page shows the real values.
 test('R7-S6: after a good value with the guard off, a limit edit beside a file gone invalid is stored, not refused', async (t) => {
   const env = await boot(t);
   assert.equal((await env.save({ resourceGuard: { enabled: false } })).status, 200);
-  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 0 } }));
   const page = (await env.config()).body;
   assert.equal(page.resourceGuard.enabled, false, 'the last good value is shown');
   const r = await env.save({ ...page, resourceGuard: { ...page.resourceGuard, maxLiveSubagents: 6 } });
@@ -443,7 +395,7 @@ test('R9-S5: a stale save after a hand correction answers 409 with the corrected
 test('R3-I1: a whole valid resourceGuard replaces an invalid stored one and enforcement resumes', async (t) => {
   const env = await bootInvalidGuard(t);
   assert.ok((await env.config()).body.resourceGuardProblem);
-  const r = await env.save({ resourceGuard: { enabled: true, maxLiveSubagents: 4, memorySoftBytes: GIB, memoryHardBytes: 2 * GIB, memoryTotalBytes: 4 * GIB, sampleIntervalSecs: 5, staleSlotSecs: 1800 } });
+  const r = await env.save({ resourceGuard: { enabled: true, maxLiveSubagents: 4, staleSlotSecs: 1800 } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const got = (await env.config()).body;
   assert.equal(got.resourceGuardProblem, null);
@@ -457,12 +409,11 @@ test('R3-I1: a partial resourceGuard beside an invalid stored one is completed f
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.resourceGuard.enabled, true);
   assert.equal(r.body.resourceGuard.maxLiveSubagents, 4);
-  assert.equal(r.body.resourceGuard.memoryHardBytes, 2684354560);
   assert.equal(stored(env).resourceGuard.enabled, true);
   assert.equal(r.body.resourceGuardEnforcing, true);
 });
 
-test('S13: a file that is not JSON at start measures only and reports readError', async (t) => {
+test('S13: a file that is not JSON at start counts only and reports readError', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
   fs.writeFileSync(path.join(root, 'data', 'am-config.json'), '{ not json');
@@ -477,14 +428,14 @@ test('W-1: GET and PUT answers say whether the guard enforces, beside the proble
   const env = await bootInvalidGuard(t);
   const got = (await env.config()).body;
   assert.ok(got.resourceGuardProblem);
-  assert.equal(got.resourceGuardEnforcing, false, 'never good: measure only');
+  assert.equal(got.resourceGuardEnforcing, false, 'never good: count only');
   const put = await env.save({ archive: { after: 'week' } });
   assert.equal(put.body.resourceGuardEnforcing, false);
   assert.ok(put.body.resourceGuardProblem, 'the PUT answer carries the problem');
   const ok = await boot(t);
   assert.equal((await ok.config()).body.resourceGuardEnforcing, true);
   assert.equal((await ok.save({ archive: { after: 'week' } })).body.resourceGuardEnforcing, true);
-  fs.writeFileSync(path.join(ok.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
+  fs.writeFileSync(path.join(ok.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 0 } }));
   const later = (await ok.config()).body;
   assert.ok(later.resourceGuardProblem);
   assert.equal(later.resourceGuardEnforcing, true, 'the last good settings stay in force');
@@ -493,13 +444,13 @@ test('W-1: GET and PUT answers say whether the guard enforces, beside the proble
   assert.equal(put2.body.resourceGuardEnforcing, true, 'the PUT answer says it enforces, not just that there is no problem');
   // After a good value a save without the key heals the file: the last good settings are written back.
   assert.equal(put2.body.resourceGuardProblem, null);
-  assert.equal(stored(ok).resourceGuard.memoryHardBytes, 2684354560);
+  assert.equal(stored(ok).resourceGuard.maxLiveSubagents, 3);
 });
 
 test('S10: a partial save is completed from the stored value, not the defaults', async (t) => {
   const env = await boot(t);
   fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 4 } }));
-  const r = await env.save({ resourceGuard: { sampleIntervalSecs: 7 } });
+  const r = await env.save({ resourceGuard: { staleSlotSecs: 7000 } });
   assert.equal(r.body.resourceGuard.maxLiveSubagents, 4);
   assert.equal(r.body.resourceGuardProblem, null, 'the key is present in the PUT answer');
   assert.equal(r.body.resourceGuardEnforcing, true, 'no problem: the guard enforces');
@@ -509,17 +460,17 @@ test('S10: a partial save is completed from the stored value, not the defaults',
 test('R5-S10: a partial resourceGuard beside an invalid stored one is completed from the last good values', async (t) => {
   const env = await boot(t);
   assert.equal((await env.save({ resourceGuard: { maxLiveSubagents: 5 } })).status, 200);
-  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
-  const r = await env.save({ resourceGuard: { sampleIntervalSecs: 7 } });
+  fs.writeFileSync(path.join(env.dataDir, 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 0 } }));
+  const r = await env.save({ resourceGuard: { staleSlotSecs: 7000 } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.resourceGuard.maxLiveSubagents, 5, 'the base is the last good value, not the defaults');
-  assert.equal(r.body.resourceGuard.sampleIntervalSecs, 7);
+  assert.equal(r.body.resourceGuard.staleSlotSecs, 7000);
 });
 
-test('S12: with the guard in measure-only state a Claude pane starts and its subagent acquires are allowed', async (t) => {
+test('S12: with the guard in count-only state a Claude pane starts and its subagent acquires are allowed', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-rg-api-'));
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'data', 'am-config.json'), JSON.stringify({ resourceGuard: { memorySoftBytes: 2 * GIB, memoryHardBytes: GIB } }));
+  fs.writeFileSync(path.join(root, 'data', 'am-config.json'), JSON.stringify({ resourceGuard: { maxLiveSubagents: 0 } }));
   const env = await boot(t, root, { withClaude: true });
   const id = await env.newClaude();
   assert.ok(id);

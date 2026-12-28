@@ -306,13 +306,8 @@ export interface ClaudePermissions extends PermissionLists {
 export interface ResourceGuardSettings {
   enabled: boolean;
   maxLiveSubagents: number;
-  memorySoftBytes: number;
-  memoryHardBytes: number;
-  memoryTotalBytes: number;
-  sampleIntervalSecs: number;
   staleSlotSecs: number;
 }
-export type MemoryState = 'ok' | 'over-soft' | 'over-hard';
 /** Subagent figures of one agent. Claude's and Vibe's are counted; Codex has a total only; every other CLI is not counted. */
 export type SubagentFigures =
   | { alive: number; total: number; limit: number; unguardedAllows: number }
@@ -321,18 +316,13 @@ export type SubagentFigures =
 /** `resources` of an agent in GET /api/agents. A null count is one AM cannot make. `alive: null` also marks a Claude or Vibe pane whose hook is not active (`reason`: not installed at start or the server did not install, jq or curl missing on the server's PATH, or a Vibe hook that has not called AM in this launch). */
 export interface AgentResources {
   subagents: SubagentFigures;
-  /** `stale` is true when the last memory sample of the pane failed, so the figures are old; the figures are null when no sample ever worked. */
-  memory: ({ softBytes: number; hardBytes: number } & (
-    | { rssBytes: number; peakBytes: number; state: MemoryState; sampledAt: string; stale: boolean }
-    | { rssBytes: null; peakBytes: null; state: null; sampledAt: null; stale: true }
-  )) | null;
 }
 
 export interface AmConfig {
   resourceGuard?: ResourceGuardSettings;
   /** Why the stored guard settings are not in force (unreadable file or invalid stored guard); null when there is no problem. */
   resourceGuardProblem?: string | null;
-  /** Whether the guard enforces now. With a problem: true means it keeps its last good settings, false means it only measures. */
+  /** Whether the guard enforces now. With a problem: true means it keeps its last good settings, false means it only counts. */
   resourceGuardEnforcing?: boolean;
   /** Permission rules applied to every agent of each CLI (Settings → General). */
   agentPermissions: { claude: ClaudePermissions; cursor: PermissionLists };
@@ -396,7 +386,7 @@ const settingsWrite = async <R extends object>(route: string, body: unknown, bas
   if (r.status === 409) {
     throw new SettingsConflict(payload.error || 'these settings changed elsewhere',
       payload.code || 'stale', payload.rev ?? null, payload.value ?? null,
-      'resourceGuardEnforcing' in payload ? { problem: payload.resourceGuardProblem ?? null, enforcing: payload.resourceGuardEnforcing === true } : null);
+      'resourceGuardEnforcing' in payload ? { problem: payload.resourceGuardProblem ?? null, enforcing: !!payload.resourceGuardEnforcing } : null);
   }
   if (!r.ok) {
     const failedPath = Array.isArray(payload.details)

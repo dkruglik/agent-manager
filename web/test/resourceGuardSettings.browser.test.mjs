@@ -30,11 +30,12 @@ try {
     await page.locator('#rg-maxLiveSubagents').fill('5');
     await page.keyboard.press('Tab');
     await page.waitForFunction(async () => (await fetch('/api/config').then((r) => r.json())).resourceGuard.maxLiveSubagents === 5);
-    assert.equal(await page.evaluate(() => document.activeElement?.id), 'rg-memorySoftBytes', 'focus after Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'rg-staleSlotSecs', 'focus after Tab');
     // The draft of another field survives the save of this one.
-    await page.locator('#rg-sampleIntervalSecs').fill('7');
-    await page.locator('#rg-memorySoftBytes').focus();
-    assert.equal(await page.locator('#rg-sampleIntervalSecs').inputValue(), '7');
+    await page.locator('#rg-staleSlotSecs').fill('3600');
+    await page.locator('#rg-maxLiveSubagents').focus();
+    assert.equal(await page.locator('#rg-staleSlotSecs').inputValue(), '3600');
+    assert.equal(await page.locator('[id^="rg-memory"], #rg-sampleIntervalSecs').count(), 0, 'no memory fields');
     console.log('  ok  Tab after an edit saves it and keeps focus');
   } catch (e) { failed++; console.log(`  FAIL Tab keeps focus\n       ${String(e.message).split('\n')[0]}`); }
 
@@ -69,13 +70,13 @@ try {
       const note = pp.locator('.cfg-bad-note', { hasText: 'The saved guard settings are not valid.' });
       await note.waitFor();
       assert.match(await note.innerText(), sentence);
-      assert.equal(await note.innerText().then((t) => t.includes(enforcing ? 'only measures' : 'last good settings')), false, 'only the sentence for this state');
+      assert.equal(await note.innerText().then((t) => t.includes(enforcing ? 'only counts' : 'last good settings')), false, 'only the sentence for this state');
       // A save answers with the real server's state: no problem, so the note goes.
       await pp.locator('#rg-maxLiveSubagents').fill(enforcing ? '8' : '4');
       await pp.keyboard.press('Tab');
       await note.waitFor({ state: 'detached' });
       await pctx.close();
-      console.log(`  ok  the problem note ${enforcing ? 'while enforcing' : 'while only measuring'} shows its sentence and clears after a save`);
+      console.log(`  ok  the problem note ${enforcing ? 'while enforcing' : 'while only counting'} shows its sentence and clears after a save`);
     } catch (e) { failed++; console.log(`  FAIL problem note (enforcing ${enforcing})\n       ${String(e.message).split('\n')[0]}`); }
   }
 } finally {

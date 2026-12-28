@@ -6,7 +6,7 @@ const POLL_MS = 5000;
 
 /**
  * Pane header, polled every 5 s while the pane runs: subagents alive of limit (Claude and Vibe), subagents started
- * (a Codex total can be up to 60 s old), memory now and at peak, "not updated" for old figures, and the over-budget mark with its text label.
+ * (a Codex total can be up to 60 s old) and "not updated" for old figures. Nothing for a CLI whose subagents AM does not count.
  */
 export default function PaneResources({ id, active }: { id: string; active: boolean }) {
   const [state, setState] = useState<ResourceState>({ res: null, stale: false });
@@ -27,7 +27,6 @@ export default function PaneResources({ id, active }: { id: string; active: bool
     <span className="ph-res" role="group" title={resourceTitle(d)} aria-label={resourceLabel(d)}>
       <span className="ph-res-text" aria-hidden="true">{text}</span>
       {d.stale && <span className="ph-res-stale" aria-hidden="true">not updated</span>}
-      {d.mark && <span className={`ph-res-mark ${d.mark.level}`} aria-hidden="true">{d.mark.label}</span>}
     </span>
   );
 }

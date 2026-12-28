@@ -28,13 +28,10 @@ import {
 import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
 import { withCpuHints } from './resources.js';
-import { createPaneMemorySampler, createSamplingLoop, TOTAL_STATE } from './pane-memory.js';
 import { installVibeSpawnGuard, makeVibeSeenDir, removeVibeSeenDir, sweepVibeSeenDirs, vibeGuardInstallRefusal } from './vibe-spawn-guard-install.js';
-import { readProcessTree, readProcessSnapshot, sliceTree, readStartTime } from './proc-tree.js';
-import { createMemoryEnforcer } from './memory-enforcer.js';
 import { createSpawnGuard } from './spawn-guard.js';
+import { createSlotSweeper } from './slot-sweeper.js';
 import { createSubagentPorts } from './subagent-ports.js';
-import { sendToAll } from './push.js';
 import { RESOURCE_GUARD_DEFAULTS, effectiveResourceGuard } from './resource-guard-config.js';
 
 // libghostty-vt ships prebuilts for linux x64/arm64 and macOS arm64. Loading it
@@ -210,92 +207,37 @@ const MAX_ROWS = 500;
 const hosts = new Map(); // session id -> host
 const stopping = new Set();
 
-// Per-pane memory sampler (resource guard). index.js supplies the instance
-// settings; until then the defaults apply. One sampler and one shared timer
-// for the process: every sampleIntervalSecs one /proc snapshot is sliced per pane.
+// Resource guard: index.js supplies the instance settings; until then the defaults apply.
 let instanceGuard = () => RESOURCE_GUARD_DEFAULTS;
 export function setResourceGuardSource(fn) { instanceGuard = fn; }
 const guardIgnoredLogged = new Set();
-const notifyGuard = async ({ title, body }) => {
-  const result = await sendToAll({ title, body, url: '/' });
-  if (!result || result.sent === 0) console.warn(`[resource-guard] "${title}" reached no device (${result ? `${result.failed} failed, ${result.devices} subscribed` : 'no result'})`);
-  return result;
-};
 const guardSettings = (session) => (session
   ? effectiveResourceGuard(instanceGuard(), session.resourceGuard, {
-    onIgnored: (what) => {
+    onIgnored: () => {
       if (guardIgnoredLogged.has(session.id)) return;
       guardIgnoredLogged.add(session.id);
-      const dropped = what === 'all' ? 'the whole override is ignored' : 'its memory keys are ignored';
-      console.warn(`[resource-guard] override of ${session.id} no longer fits the instance limits; ${dropped}`);
+      console.warn(`[resource-guard] the stored override of ${session.id} is not valid and is ignored`);
     },
   })
   : instanceGuard());
-const paneMemory = createPaneMemorySampler({
-  ports: { readProcessTree, notifyOperator: notifyGuard, clock: Date.now },
-  settings: guardSettings,
-});
-// Hard and total limit: signals only descendants of a pane's PTY; stops a pane through stop().
-const memoryEnforcer = createMemoryEnforcer({
-  ports: {
-    signalProcess: (pid, signal) => process.kill(pid, signal),
-    stopPane: (id) => stop(id),
-    notifyOperator: notifyGuard,
-    readStartTime,
-    clock: Date.now,
-    setTimer: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
-    clearTimer: clearTimeout,
-    stopEscalateMs: () => stopEscalateMs(),
-  },
-  settings: guardSettings,
-  sampler: paneMemory,
-});
 // Subagent slots per session (spawn-guard.js). The sidecar and transcript ports
 // are read-only file reads (subagent-ports.js).
 const subagentPorts = createSubagentPorts();
 export const spawnGuard = createSpawnGuard({
   settings: guardSettings,
   clock: Date.now,
-  isOverTotal: () => paneMemory.total().state === TOTAL_STATE.OVER,
   readSidecar: subagentPorts.readSidecar,
   readLastWrote: subagentPorts.readLastWrote,
   subagentDir: subagentPorts.subagentDir,
 });
-export const paneMemoryRead = (id) => paneMemory.read(id);
-export const paneMemoryTotal = () => paneMemory.total();
-
-let skippedProcEntries = 0;
-function logSkippedProcEntries(count) {
-  const was = skippedProcEntries;
-  skippedProcEntries = count;
-  if (was === 0 && count > 0) console.warn(`[resource-guard] ${count} /proc entries are not readable and are skipped; memory of such processes inside a pane is not counted`);
-  else if (was > 0 && count === 0) console.warn('[resource-guard] every /proc entry is readable again');
-}
-
-const memoryLoop = createSamplingLoop({
-  ports: {
-    readSnapshot: () => readProcessSnapshot('/proc', { onSkipped: logSkippedProcEntries }),
-    isCurrent: ({ host }) => hosts.get(host.id) === host,
-    sliceTree: (snapshot, pid) => sliceTree(snapshot, pid),
-    targets: () => {
-      const sessions = list();
-      return [...hosts.values()].filter((h) => h.guardSession)
-        .map((h) => ({ host: h, session: sessions.find((x) => x.id === h.id) || h.guardSession }));
-    },
-    setTimer: (fn, ms) => setTimeout(fn, ms),
-    clearTimer: clearTimeout,
-    intervalMs: () => instanceGuard().sampleIntervalSecs * 1000,
-    notifyOperator: (n) => notifyGuard(n),
+// The stored session is preferred over the launch's copy: its conversation id, which names the transcripts, can change.
+const slotSweeper = createSlotSweeper({
+  sessions: () => {
+    const stored = new Map(list().map((s) => [s.id, s]));
+    return [...hosts.values()].filter((h) => h.guardSession).map((h) => stored.get(h.id) || h.guardSession);
   },
-  sampler: paneMemory,
-  afterSample: (session, host, { startedAt }) => memoryEnforcer.tick(session, host, { startedAt }),
-  sweep: (session, _host, abandoned) => spawnGuard.sweep(session, abandoned),
+  sweep: (session) => spawnGuard.sweep(session),
 });
-
-function startPaneMemorySampling(session, host) {
-  host.guardSession = session;
-  memoryLoop.start();
-}
 
 function djb2(s) {
   let h = 5381;
@@ -2812,8 +2754,6 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     if (host.gridTimer) { clearTimeout(host.gridTimer); host.gridTimer = null; }
     if (host.traceHistoryTimer) { clearTimeout(host.traceHistoryTimer); host.traceHistoryTimer = null; }
     if (host.sampleTimer) { clearTimeout(host.sampleTimer); host.sampleTimer = null; }
-    paneMemory.clear(session.id);
-    memoryEnforcer.clear(session.id);
     spawnGuard.clear(session.id);
     guardIgnoredLogged.delete(session.id);
     if (host.resizeCapture) {
@@ -2829,7 +2769,8 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   });
 
   hosts.set(session.id, host);
-  startPaneMemorySampling(session, host);
+  host.guardSession = session;
+  slotSweeper.start();
   launched.add(session.id);
   stopping.delete(session.id);
   if (!persistedHistory && captureResize) hydrateTraceHistory(session, host);
