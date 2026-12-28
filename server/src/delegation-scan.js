@@ -1,7 +1,7 @@
 // Native-trace evidence for delegations: per-CLI record consumption and trace scanning.
 import fs from 'node:fs';
 import {ApiError} from './api-errors.js';
-import {vibeUserText,vibeActionResult,vibePartText,vibeNewestJournal} from './vibe-conversation.js';
+import {vibeUserText,vibeActionResult,vibePartText,vibeNewestJournal,vibeCheckpointTurn} from './vibe-conversation.js';
 import {hash,textOf,inputText} from './delegation-text.js';
 const fail = (code, message) => new ApiError(409, code, message);
 // Only harness records can end the exact dispatched exchange. A tool output,
@@ -155,16 +155,16 @@ function scanCursor(job) {
 // resolves the newest journal and re-reads a consistent tail with fresh
 // evidence, exactly like scanCursor's rewritten-file handling: a shorter or
 // rotated trace never extends an append-only offset, and a match that
-// disappears from the tail fails closed.
-function scanVibe(job) {
+// disappears from the tail fails closed. A match made before this journal began
+// is kept in `job.vibe.base`, the evidence every read of this journal starts from.
+function scanVibeJournal(job) {
   const v=job.vibe;
   if(!v || !v.session)throw fail('delegation-trace-changed','No Vibe session is pinned for this delegation.');
   const max=job.scanBytes||CURSOR_SCAN_BYTES;
   const newest=vibeNewestJournal(v.session);
   const file=newest||v.file;
   if(!file)return;
-  const rotated=file!==v.file;
-  if(rotated){v.file=file;v.offset=0;v.dev=undefined;v.ino=undefined;}
+  if(file!==v.file){v.file=file;v.offset=0;v.dev=undefined;v.ino=undefined;v.unread=true;}
   const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try {
     const s=fs.fstatSync(fd);
@@ -174,12 +174,13 @@ function scanVibe(job) {
     lastRead.delete(job);
     const slice=readScanTail(fd,s,max);
     if(slice===null){job.evidence.caughtUp=false;return;}
-    const fresh={};
     // On rotation the matched prompt lives in the superseded file: carry the
     // match (and accumulated answer) so rotation is not read as a rewrite.
-    if(rotated && job.evidence?.matched){
-      for(const k of ['matched','turnId','recentTurn','answer','blocked'])if(job.evidence[k]!==undefined)fresh[k]=job.evidence[k];
+    if(v.unread){
+      delete v.unread;delete v.base;
+      if(job.evidence?.matched){v.base={};for(const k of ['matched','turnId','recentTurn','answer','blocked'])if(job.evidence[k]!==undefined)v.base[k]=job.evidence[k];}
     }
+    const fresh={...v.base};
     consumeScanTail(slice,fresh,job.expectedHash,'vibe');
     fresh.caughtUp=true;
     if(job.evidence?.matched && !job.evidence.outcome && !fresh.matched && !fresh.outcome){
@@ -187,6 +188,33 @@ function scanVibe(job) {
     }
     job.evidence=fresh;v.dev=s.dev;v.ino=s.ino;v.offset=s.size;remember(job,file,s);
   } finally { fs.closeSync(fd); }
+}
+
+// The journals with the prompt or the end of the turn may be pruned before a
+// scan sees them; the session's checkpoint still has both. It can be older than
+// the journal, so a turn that is not the job's only counts against a match that
+// came from a checkpoint itself.
+const seenGeneration=new WeakMap();
+function scanVibeCheckpoint(job) {
+  const v=job.vibe,e=job.evidence;
+  const turn=vibeCheckpointTurn(v.session,{known:seenGeneration.get(job)});
+  if(!turn)return;
+  seenGeneration.set(job,turn.generation);
+  if(turn.prompt===null || hash(inputText(turn.prompt,'vibe'))!==job.expectedHash){
+    if(v.checkpointTurn && v.checkpointTurn!==turn.turnId){e.outcome='uncertain';e.reason='turn-changed';}
+    return;
+  }
+  v.checkpointTurn=turn.turnId;
+  if(!e.matched){e.matched=true;v.base={...v.base,matched:true};}
+  if(turn.status==='completed'){
+    if(turn.output)e.answer=turn.output.slice(-16000);
+    e.outcome=e.answer ? 'completed' : 'uncertain';e.reason=e.answer ? 'harness-turn-ended' : 'no-final-result';
+  } else if(turn.status==='failed' || turn.status==='interrupted'){e.outcome='failed';e.reason='harness-'+turn.status;}
+}
+
+function scanVibe(job) {
+  scanVibeJournal(job);
+  if(!job.evidence.outcome)scanVibeCheckpoint(job);
 }
 
 export function scanEvidence(job) {

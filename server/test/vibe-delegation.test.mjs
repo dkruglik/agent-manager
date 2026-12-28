@@ -153,3 +153,130 @@ test('scanEvidence carries a match across rotation instead of trace-rewritten', 
   assert.equal(job.evidence.answer, 'after rotation');
   assert.ok(job.vibe.file.endsWith('0000000000000004.jsonl'));
 });
+
+// ---------- journals pruned before a scan: the session checkpoint ----------
+// Vibe 3.2.9 starts a new journal every few records, keeps only the last two, and leaves an
+// empty one at the end of a turn. Its checkpoint (CURRENT -> generations/<n>/) keeps the prompt,
+// the turn's status and the final answer. Shapes recorded from a live session, 2026-12-28.
+let sessionNo = 0;
+const vibeSession = (prompt) => {
+  const id = `3f2b8c1e-5a4d-4e6f-9b7a-${String(++sessionNo).padStart(12, '0')}`;
+  const root = path.join(process.env.HOME, '.vibe', 'logs', 'session', 'unified', id);
+  const put = (rel, body) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), body);
+  };
+  const journal = (seq, records) => put(`journal/${String(seq).padStart(16, '0')}.jsonl`, records.map((r) => JSON.stringify(r) + '\n').join(''));
+  const checkpoint = (seq, { text = prompt, turn = 'turn-1', status, outcome }) => {
+    const gen = String(seq).padStart(16, '0'), chunk = String(seq).padStart(64, '0'), entry = `rs-${turn}`;
+    put(`chunks/${chunk}.json`, JSON.stringify([
+      { id: entry, type: 'message', role: 'user', turnId: turn, content: [{ type: 'text', text }] },
+      { id: 'assistant-1', type: 'message', role: 'assistant', turnId: turn, content: [{ type: 'text', text: 'on it' }] },
+    ]));
+    put(`generations/${gen}/manifest.json`, JSON.stringify({ projection_state: { chunks: [chunk] } }));
+    put(`generations/${gen}/projection-state.json`, JSON.stringify({ snapshot: { latestTurn: { id: turn, inputEntryId: entry, status } } }));
+    put(`generations/${gen}/checkpoint.json`, JSON.stringify({ turn: outcome ? { type: 'terminal', turn_id: turn, outcome } : { type: 'running', turn_id: turn } }));
+    put('CURRENT', JSON.stringify({ generation: gen, session_id: id }));
+  };
+  const job = { cli: 'vibe', expectedHash: hash(inputText(prompt, 'vibe')), evidence: {}, vibe: { session: id, chat: id, file: null } };
+  return { root, journal, checkpoint, job, drop: (seq) => fs.rmSync(path.join(root, `journal/${String(seq).padStart(16, '0')}.jsonl`)) };
+};
+const done = (text) => ({ type: 'completed', output: [{ type: 'text', text }] });
+
+test('a turn whose journals are already gone completes from the checkpoint', () => {
+  const s = vibeSession('six subagents [AM delegation a]');
+  s.journal(299, []);
+  s.checkpoint(298, { status: 'completed', outcome: done('all 6 finished') });
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.matched, true);
+  assert.equal(s.job.evidence.outcome, 'completed');
+  assert.equal(s.job.evidence.reason, 'harness-turn-ended');
+  assert.equal(s.job.evidence.answer, 'all 6 finished');
+});
+
+test('a turn that ends just before the journal changes completes', () => {
+  const s = vibeSession('end then rotate [AM delegation b]');
+  s.journal(1, [user('end then rotate [AM delegation b]'), result('tool_call', [textPart('working')])]);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.matched, true);
+  assert.equal(s.job.evidence.outcome, undefined);
+  s.journal(1, [user('end then rotate [AM delegation b]'), result('tool_call', [textPart('working')]), result('stop', [textPart('the end')])]);
+  s.journal(20, []);
+  s.checkpoint(19, { status: 'completed', outcome: done('the end') });
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.outcome, 'completed');
+  assert.equal(s.job.evidence.answer, 'the end');
+});
+
+test('a prompt missed in the journal is matched mid-turn from the checkpoint and stays matched', () => {
+  const s = vibeSession('long turn [AM delegation c]');
+  s.journal(40, [result('tool_call', [textPart('step')])]);
+  s.checkpoint(39, { status: 'in_progress' });
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.matched, true);
+  assert.equal(s.job.evidence.outcome, undefined);
+  s.job.vibe = JSON.parse(JSON.stringify(s.job.vibe)); // the job is saved and restored
+  s.journal(40, [result('tool_call', [textPart('step')]), result('stop', [textPart('answer')])]);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.outcome, 'completed');
+  assert.match(s.job.evidence.answer, /answer$/);
+});
+
+test('a match survives every scan of the new journal, not only the first', () => {
+  const s = vibeSession('grow twice [AM delegation d]');
+  s.journal(1, [user('grow twice [AM delegation d]')]);
+  scanEvidence(s.job);
+  s.journal(2, [result('tool_call', [textPart('one ')])]);
+  scanEvidence(s.job);
+  s.journal(2, [result('tool_call', [textPart('one ')]), result('tool_call', [textPart('two ')])]);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.outcome, undefined, 'a grown journal is not a rewritten trace');
+  s.journal(2, [result('tool_call', [textPart('one ')]), result('tool_call', [textPart('two ')]), result('stop', [textPart('three')])]);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.outcome, 'completed');
+  assert.equal(s.job.evidence.answer, 'one two three', 'no text is counted twice');
+});
+
+test('a failed or interrupted turn in the checkpoint fails the job', () => {
+  for (const [status, outcome] of [['failed', { type: 'failed', error: { code: 'model_stream_failed' } }], ['interrupted', { type: 'interrupted', reason: 'client interrupt' }]]) {
+    const s = vibeSession(`ends ${status} [AM delegation e]`);
+    s.journal(9, []);
+    s.checkpoint(8, { status, outcome });
+    scanEvidence(s.job);
+    assert.equal(s.job.evidence.outcome, 'failed');
+    assert.equal(s.job.evidence.reason, `harness-${status}`);
+  }
+});
+
+test("another turn's checkpoint never matches, and a later turn ends a checkpoint match as uncertain", () => {
+  const s = vibeSession('mine [AM delegation f]');
+  s.journal(5, []);
+  s.checkpoint(4, { text: 'someone else', turn: 'turn-0', status: 'completed', outcome: done('not mine') });
+  scanEvidence(s.job);
+  assert.equal(!!s.job.evidence.matched, false);
+  assert.equal(s.job.evidence.outcome, undefined);
+  s.journal(9, []);
+  s.checkpoint(8, { status: 'in_progress' });
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.matched, true);
+  s.journal(15, []);
+  s.checkpoint(14, { text: 'next prompt', turn: 'turn-2', status: 'in_progress' });
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.outcome, 'uncertain');
+  assert.equal(s.job.evidence.reason, 'turn-changed');
+});
+
+test('a checkpoint that is missing, half written or names a path outside the session is ignored, then read again', () => {
+  const s = vibeSession('retry me [AM delegation g]');
+  s.journal(9, []);
+  s.checkpoint(8, { status: 'completed', outcome: done('later') });
+  const current = path.join(s.root, 'CURRENT'), good = fs.readFileSync(current);
+  for (const bad of ['{"generation":', JSON.stringify({ generation: '../../x' }), JSON.stringify({ generation: '0000000000000007' })]) {
+    fs.writeFileSync(current, bad);
+    scanEvidence(s.job);
+    assert.equal(s.job.evidence.outcome, undefined);
+  }
+  fs.writeFileSync(current, good);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.outcome, 'completed');
+});
