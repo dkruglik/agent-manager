@@ -85,6 +85,9 @@ RUN . /opt/agent-manager/cli-allowlist.sh \
 # Manager's lifecycle adapter as a managed hook so it runs deterministically
 # without weakening trust for any user/project hooks.
 COPY codex-requirements.toml /etc/codex/requirements.toml
+# Codex's own cap on open subagent threads: fixed at 3, the default of Agent
+# Manager's subagent limit; Settings do not change it.
+COPY codex-managed-config.toml /etc/codex/managed_config.toml
 COPY scripts/am-codex-repin-hook.sh /etc/codex/hooks/am-codex-repin-hook.sh
 RUN chmod 755 /etc/codex/hooks/am-codex-repin-hook.sh
 # Newer agents, best-effort so a publish hiccup can't break the image build;
@@ -374,7 +377,7 @@ COPY --chown=node:node session.bashrc /app/
 # tell whether a PR stack needs a full rebuild instead (server/src/dev-preview.js
 # REBUILD_FILES; the playwright pin is read from web/package.json). Small, and
 # inert unless the Space sets AM_DEV_PREVIEW=1.
-COPY --chown=node:node Dockerfile .dockerignore entrypoint.sh codex-requirements.toml am-install-clis /app/.image-inputs/
+COPY --chown=node:node Dockerfile .dockerignore entrypoint.sh codex-requirements.toml codex-managed-config.toml am-install-clis /app/.image-inputs/
 COPY --chown=node:node scripts/am-codex-repin-hook.sh scripts/cli-allowlist.sh /app/.image-inputs/scripts/
 COPY --chown=node:node web/package.json web/package-lock.json /app/.image-inputs/web/
 

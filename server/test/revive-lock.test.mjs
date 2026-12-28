@@ -51,7 +51,7 @@ const hub = http.createServer((_req, res) => { res.writeHead(200, { 'content-typ
 await new Promise((r) => hub.listen(0, '127.0.0.1', r));
 const port = await freePort();
 const env = {
-  PATH: process.env.PATH, LANG: 'C.UTF-8', HOME: home, DATA_DIR: data, AM_LOCAL: local, PORT: String(port), PUBLIC_DIR: pub,
+  PATH: process.env.PATH, LANG: 'C.UTF-8', HOME: home, DATA_DIR: data, AM_VIBE_SPAWN_GUARD: '0', AM_LOCAL: local, PORT: String(port), PUBLIC_DIR: pub,
   AM_BASHRC: '/nonexistent', AM_INPUT_REQUIRED_DIR: path.join(root, 'input-required'),
   SPACE_ID: 'fixture/space', SPACE_HOST: 'fixture-space.hf.space', HF_TOKEN: 'hf_fixture_not_a_real_token',
   HF_ENDPOINT: `http://127.0.0.1:${hub.address().port}`, AM_VISIBILITY_CHECK_MS: '150', AM_VISIBILITY_GRACE_MS: '2500',

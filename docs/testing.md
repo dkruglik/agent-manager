@@ -54,6 +54,18 @@ the signed-in Claude Code to read its model picker (see
 unless the variable is `1`, which only the Docker entrypoint sets, and only
 for the server, not its sessions.
 
+Every suite also runs with `AM_VIBE_SPAWN_GUARD=0` (only the exact value `0`
+switches it off), so a test server never adds the spawn-guard tables to your
+Vibe `hooks.toml`. Two more rules cover a suite run directly: a server whose
+data folder is in the system temp folder does not add them, and neither does
+a server started inside an Agent Manager pane. A test checks this for every file in
+`server/test`, `server/` and `web/test` that starts `src/index.js`: each makes
+its data folder with `mkdtemp`, or sets the switch to `0` in the server's
+environment. One suite (`spawn-guard-http`) lets its server install, into a
+Vibe home it made in the temp folder. A dev server started by
+hand outside a pane, with a real data folder, does add them, to `$VIBE_HOME`
+or `~/.vibe`.
+
 ## Run one suite
 
 ```bash
@@ -62,6 +74,11 @@ cd web && node test/lazyPanels.test.mjs
 node --test --test-reporter=tap test/pin.test.mjs   # the same, TAP output
 npm test -- pin                              # through the runner
 ```
+
+The runner sets `BIND_HOST=127.0.0.1` for every suite. A direct run takes
+`BIND_HOST` from your shell: if it is set to another address there, start the
+suite with `BIND_HOST=127.0.0.1 node test/<name>.test.mjs`, so that a test
+server listens on the loopback interface only.
 
 A suite that serves the production build (`lazyPanels`, `framing.browser`, the
 UI suites) builds the web app itself when run directly. Set `AM_TEST_DIST` to

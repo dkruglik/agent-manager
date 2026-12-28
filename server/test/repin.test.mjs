@@ -4,6 +4,7 @@
 // abandoned conversation, so `--resume` restored the pre-/clear thread after a
 // restart. Run with: node test/repin.test.mjs
 import fs from 'node:fs';
+import { parse as parseToml } from 'smol-toml';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -245,6 +246,29 @@ const repoRoot = path.dirname(scripts);
 const requirements = fs.readFileSync(path.join(repoRoot, 'codex-requirements.toml'), 'utf8');
 check('Codex hook is managed (no user trust prompt)', requirements.includes('managed_dir = "/etc/codex/hooks"'), true);
 check('managed policy runs the root-owned hook', requirements.includes('command = "/etc/codex/hooks/am-codex-repin-hook.sh"'), true);
+// REQ-13: Codex's own cap on open subagent threads, in /etc/codex/managed_config.toml, which no user,
+// project or command-line config overrides (Codex's requirements file has no agents key). Both keys:
+// multi-agent version 2 reads its own (it counts the root thread, so 4) before the agents key.
+const managedPath = path.join(repoRoot, 'codex-managed-config.toml');
+// A table's keys with each value as a TOML integer, or a note: Codex reads these keys as integers, and
+// a float such as 3.0 would parse to the same JS number, so integers are read as BigInt here.
+const intsOf = (table) => (table && typeof table === 'object'
+  ? Object.fromEntries(Object.entries(table).map(([k, v]) => [k, typeof v === 'bigint' ? Number(v) : `not an integer: ${v}`]))
+  : `not a table: ${JSON.stringify(table)}`);
+const capsOf = (text) => {
+  let t;
+  try { t = parseToml(text, { integersAsBigInt: true }); } catch (e) { return { error: e.message }; }
+  const { agents, features, ...rest } = t;
+  const { multi_agent_v2: v2, ...otherFeatures } = features || {};
+  return { agents: intsOf(agents), v2: intsOf(v2), other: [...Object.keys(rest), ...Object.keys(otherFeatures)] };
+};
+const managedCaps = capsOf(fs.readFileSync(managedPath, 'utf8'));
+check('managed config: version 1 caps subagent threads at 3', JSON.stringify(managedCaps.agents), JSON.stringify({ max_concurrent_threads_per_session: 3 }));
+check('managed config: version 2 caps threads at 4, the root and 3 subagents', JSON.stringify(managedCaps.v2), JSON.stringify({ max_concurrent_threads_per_session: 4 }));
+check('managed config: sets nothing else', JSON.stringify(managedCaps.other ?? managedCaps.error), '[]');
+check('the cap check refuses a float', capsOf('[agents]\nmax_concurrent_threads_per_session = 3.0\n').agents.max_concurrent_threads_per_session, 'not an integer: 3');
+const dockerfile = fs.readFileSync(path.join(repoRoot, 'Dockerfile'), 'utf8');
+check('the image installs it where Codex reads managed config', /^COPY codex-managed-config\.toml \/etc\/codex\/managed_config\.toml$/m.test(dockerfile), true);
 const hookPayload = JSON.stringify({ session_id: E, transcript_path: '/tmp/t.jsonl', cwd: WORKDIR, source: 'clear' });
 let hook = spawnSync('sh', [path.join(scripts, 'am-repin-hook.sh')], {
   input: hookPayload,
@@ -379,10 +403,80 @@ s = JSON.parse(fs.readFileSync(settings, 'utf8'));
 check('no duplicate entry', s.hooks.SessionStart.length, 1);
 check('no duplicate attention entry', s.hooks.Notification.length, 1);
 
+console.log('\nspawn-guard hook entries (it-6)');
+{
+  const SG = '/app/scripts/am-spawn-guard-hook.sh';
+  const own = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: '/mine/pre.sh' }] }], Stop: [{ hooks: [{ type: 'command', command: '/mine/stop.sh' }] }] } };
+  fs.writeFileSync(settings, JSON.stringify(own));
+  const args = ['/app/scripts/am-repin-hook.sh', '/app/scripts/am-input-required-hook.sh', '/app/scripts/am-claude-approval-hook.sh', SG];
+  check('installing twice: first returns true', runner.installClaudeRepinHook(...args), true);
+  check('installing twice: second returns true', runner.installClaudeRepinHook(...args), true);
+  const h = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
+  const count = (event, script) => (h[event] || []).filter((m) => (m.hooks || []).some((x) => x.command.includes(script))).length;
+  for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart', 'SubagentStop', 'Stop']) {
+    check(`one spawn-guard entry on ${event}`, count(event, 'am-spawn-guard-hook.sh'), 1);
+  }
+  check('own PreToolUse entry kept', h.PreToolUse.some((m) => m.hooks.some((x) => x.command === '/mine/pre.sh')), true);
+  check('own Stop entry kept', h.Stop.some((m) => m.hooks.some((x) => x.command === '/mine/stop.sh')), true);
+  check('PreToolUse spawn-guard matcher is Agent', h.PreToolUse.find((m) => m.hooks.some((x) => x.command.includes('am-spawn-guard-hook.sh')))?.matcher, 'Agent');
+  check('Stop entry for the older input hook is still single', count('Stop', 'am-input-required-hook.sh'), 1);
+
+  // The older AM hooks are already installed (a server from before this change).
+  fs.rmSync(settings);
+  runner.installClaudeRepinHook(...args);
+  const older = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  for (const event of Object.keys(older.hooks)) {
+    older.hooks[event] = older.hooks[event].filter((m) => !m.hooks.some((x) => x.command.includes('am-spawn-guard-hook.sh')));
+    if (!older.hooks[event].length) delete older.hooks[event];
+  }
+  fs.writeFileSync(settings, JSON.stringify(older));
+  const before = older.hooks;
+  check('older install has no spawn-guard entry', JSON.stringify(before).includes('am-spawn-guard-hook.sh'), false);
+  check('older hooks present: install still succeeds', runner.installClaudeRepinHook(...args), true);
+  const after = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
+  check('new entries added next to the older ones', (after.SubagentStop || []).length, 1);
+  check('older entries kept', after.SessionStart.length, before.SessionStart.length);
+  check('older PreToolUse approval entry kept', after.PreToolUse.some((m) => m.matcher === 'AskUserQuestion'), true);
+  check('the PreToolUse array holds both', after.PreToolUse.length, 2);
+}
+
+console.log('\na config directory that does not exist yet gets a settings file with the hook entries');
+{
+  const fresh = path.join(TMP, 'fresh', 'nested', 'claude');
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = fresh;
+  try {
+    check('install on a missing directory returns true', runner.installClaudeRepinHook('/x/am-repin-hook.sh', '/x/am-input-required-hook.sh', '/x/am-claude-approval-hook.sh', '/x/am-spawn-guard-hook.sh'), true);
+    const h = JSON.parse(fs.readFileSync(path.join(fresh, 'settings.json'), 'utf8')).hooks;
+    check('the settings file holds the repin entry', h.SessionStart.length, 1);
+    check('the settings file holds the spawn-guard entries', h.SubagentStop.length, 1);
+    check('a config directory the install creates is private (0700)', (fs.statSync(fresh).mode & 0o777).toString(8), '700');
+  } finally { process.env.CLAUDE_CONFIG_DIR = saved; }
+}
+
 console.log('\ninstaller refuses to clobber a corrupt settings file');
 fs.writeFileSync(settings, '{ not json');
 check('corrupt file left alone', runner.installClaudeRepinHook('/x.sh'), false);
 check('corrupt content untouched', fs.readFileSync(settings, 'utf8'), '{ not json');
+check('a settings.json that does not parse is left unchanged by the full install', runner.installClaudeRepinHook('/x.sh', '/x.sh', '/x.sh', '/x.sh'), false);
+check('a settings.json that does not parse is left unchanged: content', fs.readFileSync(settings, 'utf8'), '{ not json');
+
+console.log('\nevery "hooks not installed" result is logged with its reason and names the spawn-guard hook');
+{
+  const lines = [];
+  const warn = console.warn;
+  console.warn = (...a) => { lines.push(a.join(' ')); };
+  try {
+    check('corrupt file: install returns false', runner.installClaudeRepinHook('/x.sh', '/x.sh', '/x.sh', '/x.sh'), false);
+    check('corrupt file: logged with the file and the spawn-guard hook', lines.some((l) => l.includes('settings.json') && l.includes('spawn-guard')), true);
+    const saved = process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    lines.length = 0;
+    check('CLAUDE_CONFIG_DIR unset: install returns false', runner.installClaudeRepinHook(), false);
+    check('CLAUDE_CONFIG_DIR unset: logged', lines.some((l) => l.includes('CLAUDE_CONFIG_DIR') && l.includes('spawn-guard')), true);
+    process.env.CLAUDE_CONFIG_DIR = saved;
+  } finally { console.warn = warn; }
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 fs.rmSync(TMP, { recursive: true, force: true });

@@ -53,6 +53,8 @@ export async function startFixtureServer({ port, publicDir, tag = 'am-fixture-',
     cwd: path.join(ROOT, 'server'),
     env: {
       ...base,
+      // A test server never listens on a wildcard address, whatever the parent environment sets.
+      BIND_HOST: '127.0.0.1', AM_BIND_HOST: '127.0.0.1',
       PORT: String(port), DATA_DIR: dataDir, PUBLIC_DIR: publicDir,
       CLAUDE_CONFIG_DIR: cfgDir, PATH: `${binDir}:${base.PATH || ''}`,
       // Its own "local disk": inside a running Space the inherited one holds the

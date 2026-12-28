@@ -45,6 +45,7 @@ const MAIN = {
   '.dockerignore': '**/node_modules\n',
   'entrypoint.sh': '#!/bin/sh\n',
   'codex-requirements.toml': '# req\n',
+  'codex-managed-config.toml': '# managed\n',
   'scripts/cli-allowlist.sh': '# allowlist\n',
   'am-install-clis': '# none\n',
 };
@@ -91,6 +92,7 @@ gh.pr(9, (w) => write(path.join(w, 'web/leak.js'), `
   process.stderr.write('LEAK-ATTEMPT\\n' + out + '\\n');
   process.exit(1);
 `));
+gh.pr(11, (w) => write(path.join(w, 'codex-managed-config.toml'), '[agents]\nmax_concurrent_threads_per_session = 6\n'));
 gh.pr(10, (w) => write(path.join(w, 'web/marker.txt'), 'closed pr\n'));
 
 // The GitHub API as the fixture origin answers it right now. `closed` lists
@@ -241,6 +243,40 @@ test('the repository is a constant: production passes no remote, and only file:/
   }
 });
 
+// The Dockerfile's COPY instructions as { sources, dest, from } (from: true for a copy out of another
+// build stage). Drops comment lines first, as Docker does, then joins continued lines and reads the JSON
+// form. Refuses an ADD with any local source, so it cannot slip past the checks below.
+function dockerCopies(docker) {
+  const copies = [];
+  const lines = docker.replace(/\r\n/g, '\n').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  for (const raw of lines.replace(/\\\n/g, ' ').split('\n')) {
+    const line = raw.trim();
+    const m = line.match(/^(COPY|ADD)\s+(.*)$/i);
+    if (!m) continue;
+    const flags = m[2].match(/--\S+/g) || [];
+    const rest = m[2].replace(/--\S+/g, '').trim();
+    const parts = rest.startsWith('[') ? JSON.parse(rest) : rest.split(/\s+/);
+    const sources = parts.slice(0, -1);
+    if (/^ADD$/i.test(m[1])) {
+      // An ADD of a URL fetches nothing from the repository; a local source would need covering.
+      const local = sources.filter((src) => !/^https?:\/\//i.test(src));
+      assert.deepEqual(local, [], `Dockerfile ADD of a local file is not covered by these checks: ${line}`);
+      continue;
+    }
+    copies.push({ sources, dest: parts.at(-1), from: flags.some((f) => f.startsWith('--from=')) });
+  }
+  return copies;
+}
+
+test('the COPY reader joins continued lines, skips comments, reads the JSON form and refuses a local ADD', () => {
+  const read = (text) => dockerCopies(text).map((c) => `${c.from ? 'from:' : ''}${c.sources.join('+')}>${c.dest}`);
+  assert.deepEqual(read('# note \\\nCOPY a /x\r\ncopy --chown=1 b \\\n  c /y/\nCOPY ["d e", "/z"]\nCOPY --from=web /w /v\n'),
+    ['a>/x', 'b+c>/y/', 'd e>/z', 'from:/w>/v']);
+  assert.deepEqual(read('ADD https://example.test/f /t\n'), []);
+  assert.throws(() => dockerCopies('ADD https://example.test/f local.tar /t\n'), /ADD of a local file/);
+  assert.throws(() => dockerCopies('ADD local.tar /t\n'), /ADD of a local file/);
+});
+
 test('every Dockerfile COPY source is either swapped in place or a full-rebuild input', () => {
   const docker = read(path.join(REPO_ROOT, 'Dockerfile'));
   const covered = (src) => {
@@ -252,15 +288,22 @@ test('every Dockerfile COPY source is either swapped in place or a full-rebuild 
     if (src === 'web/package.json' || src === 'web/package-lock.json') return true; // pin check + npm ci
     return false;
   };
-  const sources = [];
-  for (const line of docker.split('\n')) {
-    const m = line.match(/^COPY\s+(.*)$/);
-    if (!m || /--from=/.test(m[1])) continue;
-    const parts = m[1].split(/\s+/).filter((p) => !p.startsWith('--'));
-    sources.push(...parts.slice(0, -1));
-  }
+  const sources = dockerCopies(docker).filter((c) => !c.from).flatMap((c) => c.sources);
   assert.ok(sources.length > 5, 'parsed the COPY lines');
   for (const src of sources) assert.ok(covered(src), `Dockerfile COPY ${src} is neither swapped nor in REBUILD_FILES`);
+});
+
+// The image keeps a copy of each full-rebuild input in /app/.image-inputs; a file missing there makes
+// every switch read as "differs from the running image".
+test('the image copies every full-rebuild input into /app/.image-inputs, and nothing else', () => {
+  const docker = read(path.join(REPO_ROOT, 'Dockerfile'));
+  const copied = [];
+  for (const { sources, dest, from } of dockerCopies(docker)) {
+    if (from || !dest.startsWith('/app/.image-inputs/')) continue;
+    const sub = dest.slice('/app/.image-inputs/'.length);
+    for (const src of sources) copied.push(sub ? `${sub.replace(/\/$/, '')}/${path.basename(src)}` : src);
+  }
+  assert.deepEqual(copied.sort(), [...REBUILD_FILES, 'web/package.json', 'web/package-lock.json'].sort());
 });
 
 // ------------------------------------------------------------ switching
@@ -345,7 +388,7 @@ test('a merge conflict stops the switch, names the files, and leaves the running
 });
 
 test('selections whose image build inputs differ from the running image are refused with the files', async () => {
-  for (const [pr, file] of [[4, 'Dockerfile'], [8, 'entrypoint.sh'], [7, 'web/package.json (playwright pin)']]) {
+  for (const [pr, file] of [[4, 'Dockerfile'], [8, 'entrypoint.sh'], [11, 'codex-managed-config.toml'], [7, 'web/package.json (playwright pin)']]) {
     const i = instance();
     i.dp.switchTo({ prs: [{ number: 2 }, { number: pr }] });
     const s = await settle(i);
@@ -361,6 +404,16 @@ test('selections whose image build inputs differ from the running image are refu
   const s = await settle(stale);
   assert.equal(s.job.state, 'refused');
   assert.deepEqual(s.job.rebuild, [{ file: 'Dockerfile', why: 'differs from the running image' }]);
+  assert.equal(s.restartPending, false);
+  assert.equal(stale.restarts.length, 0);
+  // the same for the managed Codex config: an image built with another cap
+  const otherCap = instance({ imageInputs: { ...MAIN, 'codex-managed-config.toml': '# other cap\n' } });
+  otherCap.dp.switchTo({ prs: [{ number: 2 }] });
+  const c = await settle(otherCap);
+  assert.equal(c.job.state, 'refused');
+  assert.deepEqual(c.job.rebuild, [{ file: 'codex-managed-config.toml', why: 'differs from the running image' }]);
+  assert.equal(c.restartPending, false);
+  assert.equal(otherCap.restarts.length, 0);
 
   // An image built from #4's own Dockerfile runs #4 in place: what counts is
   // the running image, not main.

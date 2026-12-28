@@ -150,7 +150,10 @@ fs.writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: [userHook] } })
 assert.equal(runner.installClaudeRepinHook('/x/am-repin-hook.sh', '/x/am-input-required-hook.sh', '/x/am-claude-approval-hook.sh'), true);
 const s = JSON.parse(fs.readFileSync(settings, 'utf8'));
 assert.deepEqual(s.hooks.PermissionRequest, [{ hooks: [{ type: 'command', command: '/x/am-claude-approval-hook.sh', timeout: 150 }] }]);
-assert.deepEqual(s.hooks.PreToolUse, [userHook, { matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: '/x/am-claude-approval-hook.sh', timeout: 150 }] }]);
+// The spawn-guard entry (it-6) is appended after the approval entry; the user's entry stays first.
+const guardEntry = s.hooks.PreToolUse.find((m) => m.matcher === 'Agent');
+assert.ok(guardEntry, 'spawn-guard PreToolUse entry added');
+assert.deepEqual(s.hooks.PreToolUse, [userHook, { matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: '/x/am-claude-approval-hook.sh', timeout: 150 }] }, guardEntry]);
 const before = fs.readFileSync(settings);
 assert.equal(runner.installClaudeRepinHook('/x/am-repin-hook.sh', '/x/am-input-required-hook.sh', '/x/am-claude-approval-hook.sh'), true);
 assert.ok(before.equals(fs.readFileSync(settings)), 'second install leaves the file byte-identical');
@@ -164,7 +167,7 @@ fs.writeFileSync(settings, JSON.stringify({ hooks: { PermissionRequest: [mine, a
 assert.equal(runner.installClaudeRepinHook('/x/am-repin-hook.sh', '/x/am-input-required-hook.sh', '/x/am-claude-approval-hook.sh'), true);
 const kept = JSON.parse(fs.readFileSync(settings, 'utf8'));
 assert.deepEqual(kept.hooks.PermissionRequest, [mine, approval()], 'own hook kept, approval hook not duplicated');
-assert.deepEqual(kept.hooks.PreToolUse, [approval({ matcher: 'AskUserQuestion' })], 'the missing question hook was added');
+assert.deepEqual(kept.hooks.PreToolUse.filter((m) => m.matcher !== 'Agent'), [approval({ matcher: 'AskUserQuestion' })], 'the missing question hook was added');
 assert.equal(kept.hooks.SessionStart.length, 1);
 
 fs.writeFileSync(settings, JSON.stringify({ hooks: { PermissionRequest: [mine] } }));

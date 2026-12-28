@@ -52,7 +52,7 @@ export const SWAPPED = ['server', 'scripts', 'public', 'session.bashrc'];
 // built with, needs a full rebuild. test/dev-preview.test.mjs checks that every
 // COPY in the Dockerfile is covered by SWAPPED or by this list.
 export const REBUILD_FILES = [
-  'Dockerfile', '.dockerignore', 'entrypoint.sh', 'codex-requirements.toml',
+  'Dockerfile', '.dockerignore', 'entrypoint.sh', 'codex-requirements.toml', 'codex-managed-config.toml',
   'scripts/am-codex-repin-hook.sh',
   // Which agent CLIs the image contains. A dev-preview swap cannot install or
   // remove binaries, so a change here needs a full rebuild.

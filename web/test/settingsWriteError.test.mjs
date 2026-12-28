@@ -27,6 +27,12 @@ try {
   await assert.rejects(api.saveSecrets({}, null), (error) => error instanceof Error
     && error.message === 'The request could not be completed. Please try again.');
 
+  // Review R11-S7: only an invalid value (HTTP 400) is marked as not worth sending again.
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: 'maxLiveSubagents must be an integer from 1 to 64', code: 'invalid-input' }), { status: 400, headers: { 'content-type': 'application/json' } });
+  await assert.rejects(api.saveConfig({}, null), (error) => error instanceof api.SettingsRejected && /maxLiveSubagents/.test(error.message));
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: 'try again' }), { status: 503, headers: { 'content-type': 'application/json' } });
+  await assert.rejects(api.saveConfig({}, null), (error) => error instanceof Error && !(error instanceof api.SettingsRejected));
+
   console.log('settings write errors: structured relative path is shown; generic fallback remains');
 } finally {
   globalThis.fetch = original;

@@ -18,6 +18,7 @@ import { chromium } from 'playwright';
 import { chromiumLaunchOptions } from '../../scripts/test-chromium.mjs';
 import { startFixtureServer, buildWeb } from './helpers/fixture-server.mjs';
 import { MARK, FRAME } from './helpers/markers.mjs';
+import { REQUEST_HEADERS } from '../../server/src/request-admission.js';
 
 const PANEL_CHUNK = /\/assets\/(FilesPane|TracePane|SettingsView|ApiLog|CronSettings|UsagePanel|SkillsEditor)-[^/]+\.js/;
 const chunkOf = (name) => new RegExp(`/assets/${name}-[^/]+\\.js`);
@@ -283,6 +284,13 @@ try {
     assert.equal(requests(/SettingsView|TracePane|ApiLog|CronSettings|UsagePanel|SkillsEditor/).length, 0);
     await ctx.close();
   });
+  await check('a cold Overview visit does not fetch the pane header figures chunk (PaneResources)', async () => {
+    const { ctx, page, requests } = await open();
+    await page.locator(CARD).first().waitFor({ timeout: 15_000 });
+    await sleep(1000);
+    assert.deepEqual(requests(chunkOf('PaneResources')), []);
+    await ctx.close();
+  });
   await check('a restored Reader session needs no panel chunk at all, and its composer is usable', async () => {
     const { ctx, page, requests } = await open({ restore: `s:${server.ids.cadence}` });
     await page.locator('.pane-reader .cx-prompt').first().waitFor({ timeout: 15_000 });
@@ -445,6 +453,37 @@ try {
     await row(page, 'files').click();
     await page.locator('.files-body.tree .tree-row').first().waitFor({ timeout: 10_000 });
     assert.equal(requests(chunkOf('FilesPane')).length, 1);
+    await ctx.close();
+  });
+  console.log('the pane header figures');
+  await check('a running pane fetches the PaneResources chunk and shows a memory figure; a chunk request aborted once is asked for again and the figures still render', async () => {
+    const made = await fetch(`${server.origin}/api/sessions`, {
+      method: 'POST', headers: { ...REQUEST_HEADERS, 'x-am-origin': 'operator', 'content-type': 'application/json' },
+      body: JSON.stringify({ cli: 'shell', path: '.', name: 'lazy-resources' }),
+    }).then((r) => r.json());
+    assert.ok(made.id, 'a shell pane to open');
+    const FIGURE = '.ph-res-text';
+    const first = await open({ restore: `s:${made.id}` });
+    await first.page.locator(FIGURE).first().waitFor({ timeout: 30_000 });
+    assert.equal(first.requests(chunkOf('PaneResources')).length, 1, 'the chunk is fetched for a running pane');
+    assert.match(await first.page.locator(FIGURE).first().innerText(), /\d+ (MiB|GiB) now/);
+    await first.ctx.close();
+    // A fresh page: its first chunk request is aborted, the retry is allowed through.
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await ctx.newPage();
+    const urls = [];
+    let aborted = false;
+    await page.route(chunkOf('PaneResources'), (r) => {
+      urls.push(r.request().url());
+      if (!aborted) { aborted = true; return r.abort('failed'); }
+      return r.continue();
+    });
+    await page.addInitScript((ref) => { localStorage.setItem('am-active-ref', ref); }, `s:${made.id}`);
+    await page.goto(server.origin + '/');
+    await page.locator(FIGURE).first().waitFor({ timeout: 30_000 });
+    assert.ok(urls.length >= 2, `the chunk was asked for again: ${urls.join(' ')}`);
+    assert.match(urls[1], /am-retry=2/, `the second request carries the retry marker: ${urls[1]}`);
+    assert.match(await page.locator(FIGURE).first().innerText(), /\d+ (MiB|GiB) now/);
     await ctx.close();
   });
 } finally {
