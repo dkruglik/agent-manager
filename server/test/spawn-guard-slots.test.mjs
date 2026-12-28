@@ -14,7 +14,6 @@ function rig() {
   r.guard = createSpawnGuard({
     settings: () => ({ ...RESOURCE_GUARD_DEFAULTS }),
     clock: () => r.now,
-    isOverTotal: () => false,
     readSidecar: async (_s, key) => r.sidecars[key] ?? null,
     readLastWrote: async () => null,
     log: (line) => r.logs.push(line),
@@ -111,7 +110,7 @@ test('the transcript location is resolved once per reconcile, not once per key (
   let located = 0;
   const ports = createSubagentPorts({ locate: async () => { located += 1; return { path: '/nonexistent/x.jsonl' }; } });
   const guard = createSpawnGuard({
-    settings: () => ({ ...RESOURCE_GUARD_DEFAULTS }), clock: () => 1_000_000, isOverTotal: () => false,
+    settings: () => ({ ...RESOURCE_GUARD_DEFAULTS }), clock: () => 1_000_000,
     readSidecar: ports.readSidecar, readLastWrote: ports.readLastWrote, subagentDir: ports.subagentDir, log: () => {},
   });
   await guard.reconcile(claude, { aliveKeys: Array.from({ length: 40 }, (_, i) => `k${i}`) });

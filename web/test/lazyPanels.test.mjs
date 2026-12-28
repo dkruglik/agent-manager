@@ -38,9 +38,10 @@ const browser = await chromium.launch(chromiumLaunchOptions());
 
 // A fresh browser profile with the remembered selection already in place, and
 // every script request on the wire recorded — the assertions read that log.
-async function open({ restore = 'overview', focused = null, mobile = false, stage = false, storage = true, offline = false } = {}) {
+async function open({ restore = 'overview', focused = null, mobile = false, stage = false, storage = true, offline = false, before = null } = {}) {
   const ctx = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 }, offline });
   const page = await ctx.newPage();
+  if (before) await before(page);
   const scripts = [];
   page.on('request', (r) => { if (r.resourceType() === 'script') scripts.push(r.url()); });
   await page.addInitScript(({ restore, focused, storage, stage }) => {
@@ -456,21 +457,24 @@ try {
     await ctx.close();
   });
   console.log('the pane header figures');
-  await check('a running pane fetches the PaneResources chunk and shows a memory figure; a chunk request aborted once is asked for again and the figures still render', async () => {
+  await check('a running pane fetches the PaneResources chunk and shows its subagents; a chunk request aborted once is asked for again and the figures still render', async () => {
     const made = await fetch(`${server.origin}/api/sessions`, {
       method: 'POST', headers: { ...REQUEST_HEADERS, 'x-am-origin': 'operator', 'content-type': 'application/json' },
       body: JSON.stringify({ cli: 'shell', path: '.', name: 'lazy-resources' }),
     }).then((r) => r.json());
     assert.ok(made.id, 'a shell pane to open');
     const FIGURE = '.ph-res-text';
-    const first = await open({ restore: `s:${made.id}` });
+    // A shell pane counts nothing and shows no figures: the answer is a counted pane's.
+    const counted = (page) => page.route(`**/api/agents/${made.id}`, (r) => r.fulfill({ json: { resources: { subagents: { alive: 1, total: 2, limit: 3, unguardedAllows: 0 } } } }));
+    const first = await open({ restore: `s:${made.id}`, before: counted });
     await first.page.locator(FIGURE).first().waitFor({ timeout: 30_000 });
     assert.equal(first.requests(chunkOf('PaneResources')).length, 1, 'the chunk is fetched for a running pane');
-    assert.match(await first.page.locator(FIGURE).first().innerText(), /\d+ (MiB|GiB) now/);
+    assert.match(await first.page.locator(FIGURE).first().innerText(), /1 of 3 subagents alive/);
     await first.ctx.close();
     // A fresh page: its first chunk request is aborted, the retry is allowed through.
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await ctx.newPage();
+    await counted(page);
     const urls = [];
     let aborted = false;
     await page.route(chunkOf('PaneResources'), (r) => {
@@ -483,7 +487,7 @@ try {
     await page.locator(FIGURE).first().waitFor({ timeout: 30_000 });
     assert.ok(urls.length >= 2, `the chunk was asked for again: ${urls.join(' ')}`);
     assert.match(urls[1], /am-retry=2/, `the second request carries the retry marker: ${urls[1]}`);
-    assert.match(await page.locator(FIGURE).first().innerText(), /\d+ (MiB|GiB) now/);
+    assert.match(await page.locator(FIGURE).first().innerText(), /1 of 3 subagents alive/);
     await ctx.close();
   });
 } finally {

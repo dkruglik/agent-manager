@@ -177,7 +177,7 @@ test('"Use theirs" on the secrets page does not end the placeholder state of the
 // Review R11-S4: after a lost answer the page asks what is stored. A guard edit that is not in the
 // stored value must not be reported as saved.
 test('a lost answer counts as landed only when the stored value holds what was sent, the guard and the agent permissions included', () => {
-  const stored = { jobs: { askAboveUsd: 5 }, agentPermissions: { a: true }, resourceGuard: { enabled: true, maxLiveSubagents: 4, memorySoftBytes: 1 } };
+  const stored = { jobs: { askAboveUsd: 5 }, agentPermissions: { a: true }, resourceGuard: { enabled: true, maxLiveSubagents: 4, staleSlotSecs: 1800 } };
   const sent = { jobs: { askAboveUsd: 5 }, agentPermissions: { a: true }, resourceGuard: { enabled: true, maxLiveSubagents: 4 } };
   const ok = { resourceGuardProblem: null, resourceGuardEnforcing: true };
   assert.equal(S.configLanded(sent, { ...stored, ...ok }, true), true, 'keys the server adds to the guard do not count');

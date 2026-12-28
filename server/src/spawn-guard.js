@@ -6,7 +6,7 @@
 // after its port reads, so two requests cannot interleave between the count
 // check and the write.
 //
-// Ports: settings(session) effective values; clock(); isOverTotal();
+// Ports: settings(session) effective values; clock();
 // readSidecar(session, agentId) -> { toolUseId, parentAgentId } | null;
 // readLastWrote(session, agentId) -> ms | null; log(line). Both reads take the folder from the optional
 // subagentDir(session) -> path | null as a third argument, so a round resolves it once.
@@ -14,7 +14,6 @@ import { KEY_STATE, MAX_LIVE, UNKNOWN_PARENT, applyReconcile, applySweep, reconc
 
 export const PENDING_SLOT_MS = 60_000;
 export const SWEEP_PERIOD_MS = 60_000;
-export const TOTAL_DENY_TEXT = 'Host memory is over its limit; wait, then retry.';
 export const denyText = (alive) => `${alive} subagents are alive; wait for one to finish, then retry.`;
 
 const fresh = () => ({
@@ -25,7 +24,7 @@ const fresh = () => ({
 });
 const isKey = (v) => typeof v === 'string' && v.length > 0;
 
-export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, readLastWrote, subagentDir, log = (line) => console.warn(line) }) {
+export function createSpawnGuard({ settings, clock, readSidecar, readLastWrote, subagentDir, log = (line) => console.warn(line) }) {
   const states = new Map();
   const stateOf = (session) => {
     let st = states.get(session.id);
@@ -73,7 +72,6 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     if (st.pending.has(key)) return answer('allow', { counted: true });
     const record = () => st.pending.set(key, { acquiredAt: clock() });
     const enabled = settings(session).enabled;
-    if (enabled && isOverTotal()) return answer('deny', { reason: TOTAL_DENY_TEXT, counted: false });
     if (enabled && alive >= limit) return answer('deny', { reason: denyText(alive), counted: false });
     if (!enabled && alive >= MAX_LIVE) return answer('allow', { counted: false }); // off: allowed, but no new key past the cap
     record();
@@ -152,8 +150,8 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
   }
 
   // At most once a minute per session; only a Claude slot has a transcript to read.
-  // `abandoned()` is true once the caller stopped waiting: the list read here is old then, and nothing is applied.
-  async function sweep(session, abandoned = () => false) {
+  // When the pane ended or a later sweep began while this one read, its list is old and nothing is applied.
+  async function sweep(session) {
     const st = states.get(session.id);
     if (!st) return;
     const now = clock();
@@ -166,7 +164,7 @@ export function createSpawnGuard({ settings, clock, isOverTotal, readSidecar, re
     const wrote = new Map();
     const dir = transcripts && keys.length ? await dirOf(session) : undefined;
     if (transcripts) await Promise.all(keys.map(async (key) => wrote.set(key, await lastWroteOf(session, key, dir))));
-    if (abandoned()) { log(`[spawn-guard] abandoned sweep of ${session.id} applied nothing`); return; }
+    if (states.get(session.id) !== st || st.lastSweepAt !== now) { log(`[spawn-guard] outdated sweep of ${session.id} applied nothing`); return; }
     applySweep(st, keys, wrote, clock(), staleMs, transcripts);
   }
 

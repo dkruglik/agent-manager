@@ -57,6 +57,18 @@ client in `web/`. The sections the skill asks for are kept; "Data model" and
 repository has no product roadmap file and no GitLab project, so the roadmap
 link and the work items (skill sections 6 and 7) are skipped.
 
+## Memory limits removed (2026-12-28)
+
+The operator decided on 2026-12-28 to remove every memory limit: they refused
+subagents and stopped processes while memory was free. Only the subagent limit
+remains. The reasons are in `docs/adr/0001-resource-guard.md`. Everything
+below about memory is history; manual runs 2 to 4 no longer apply.
+
+Manual run 1, on the deployed build of the same day: a Claude and a Vibe pane
+each started 6 subagents, had at most 3 alive, got the refusal text 3 times,
+finished all 6 and went back to 0. The Vibe delegation did not complete in AM;
+that is fixed in the branch `hotfix/vibe-delegation-and-hook-path`.
+
 ## Build status (2026-12-27)
 
 Branch `feature/subagent-memory-guard`. This section is the truth about what

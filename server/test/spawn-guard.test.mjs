@@ -11,12 +11,11 @@ const other = { id: 'b', cli: 'claude' };
 const vibe = { id: 'v', cli: 'vibe' };
 
 function rig({ settings = {}, perSession = {} } = {}) {
-  const r = { now: 1_000_000, over: false, sidecars: {}, wrote: {}, wroteReads: 0, logs: [] };
+  const r = { now: 1_000_000, sidecars: {}, wrote: {}, wroteReads: 0, logs: [] };
   r.tick = (secs) => { r.now += secs * SEC; };
   r.guard = createSpawnGuard({
     settings: (s) => ({ ...RESOURCE_GUARD_DEFAULTS, ...settings, ...(s ? perSession[s.id] : {}) }),
     clock: () => r.now,
-    isOverTotal: () => r.over,
     readSidecar: async (_s, key) => { await Promise.resolve(); return r.sidecars[key] ?? null; },
     readLastWrote: async (_s, key) => { r.wroteReads++; return r.wrote[key] ?? null; },
     log: (line) => r.logs.push(line),
@@ -326,19 +325,6 @@ test('an unguarded event raises unguardedAllows once; one whose key is already p
   assert.equal(r.guard.read(claude).unguardedAllows, 1);
 });
 
-test('over the total limit an acquire is denied with the total-limit text', () => {
-  const r = rig(); r.over = true;
-  const a = r.acq('p1');
-  assert.deepEqual([a.decision, a.reason, a.counted], ['deny', 'Host memory is over its limit; wait, then retry.', false]);
-  assert.equal(r.alive(), 0);
-});
-
-test('with the guard disabled and the total over its limit an acquire is allowed', () => {
-  const r = rig({ settings: { enabled: false } }); r.over = true;
-  assert.equal(r.acq('p1').decision, 'allow');
-  assert.equal(r.alive(), 1);
-});
-
 test('with the guard off, no pending key is added once pending plus live reaches 256, and the answer is still allow', () => {
   const r = rig({ settings: { enabled: false } });
   for (let i = 0; i < 300; i++) assert.equal(r.acq(`t${i}`).decision, 'allow');
@@ -371,21 +357,27 @@ test('a session reads as not reported until a hook call of the current launch ar
   assert.equal(r.guard.read(claude).reported, false, 'a new launch starts unreported');
 });
 
-test('a sweep that is abandoned while it reads applies nothing and says so', async () => {
+// Two sweeps of one session can only overlap when the first one's reads hang for a minute: its list is old then.
+test('a sweep that is still reading when the next one starts, or when the pane ends, applies nothing', async () => {
   const r = rig({ settings: { staleSlotSecs: 900 } });
-  r.wrote['agent-1'] = r.now - 5 * SEC; // its transcript was last written before the slot was seen: stale once 900 s have passed
-  await r.guard.handle(claude, 'run', { event: 'start', runId: 'run', key: 'agent-1' });
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const slow = createSpawnGuard({
+    settings: () => ({ ...RESOURCE_GUARD_DEFAULTS, staleSlotSecs: 900 }), clock: () => r.now, readSidecar: async () => null,
+    readLastWrote: async (_s, key) => { r.wroteReads++; if (r.wroteReads === 1) await gate; return r.wrote[key] ?? null; }, log: (l) => r.logs.push(l),
+  });
+  r.wrote['agent-1'] = r.now - 5 * SEC;
+  await slow.start(claude, { key: 'agent-1' });
   r.tick(901);
-  let abandoned = false;
-  const reads = r.wroteReads;
-  const sweep = r.guard.sweep(claude, () => { if (r.wroteReads > reads) abandoned = true; return abandoned; });
-  await sweep; // the flag turns true once the transcript time was read: only a check after the reads sees it
-  assert.equal(abandoned, true, 'the sweep read before it was abandoned');
-  assert.deepEqual(r.live(), ['agent-1'], 'the slot is kept');
-  assert.match(r.logs.join('\n'), /abandoned sweep of .* applied nothing/);
+  const first = slow.sweep(claude);
   r.tick(61);
-  await r.guard.sweep(claude, () => false);
-  assert.deepEqual(r.live(), []);
+  r.wrote['agent-1'] = r.now; // written meanwhile: the second sweep renews the slot
+  await slow.sweep(claude);
+  release();
+  r.wrote['agent-1'] = 0;
+  await first;
+  assert.equal(slow.read(claude).alive, 1, 'the late result of the first sweep is not applied');
+  assert.match(r.logs.join('\n'), /outdated sweep of a applied nothing/);
 });
 
 // A Vibe hook is silent until its first call of the launch. After that call the pane is counted until

@@ -5,10 +5,6 @@ import { draftOf, parseDraft, resyncState, type ResourceGuardDraft, type TextFie
 type Field = { key: TextField; label: string; help: string };
 const FIELDS: Field[] = [
   { key: 'maxLiveSubagents', label: 'Live subagents per session', help: 'A spawn over this count is refused. 1 to 32.' },
-  { key: 'memorySoftBytes', label: 'Soft memory limit (GiB)', help: 'A pane over it is marked and you are notified. At least 0.25.' },
-  { key: 'memoryHardBytes', label: 'Hard memory limit (GiB)', help: 'A pane over it has its heaviest process cut back, then the pane stopped. Above the soft limit.' },
-  { key: 'memoryTotalBytes', label: 'Total memory limit (GiB)', help: 'Across all panes: new spawns are refused, and the heaviest agent pane over its soft limit is cut back, then stopped. At least the hard limit.' },
-  { key: 'sampleIntervalSecs', label: 'Sample every (seconds)', help: '2 to 30.' },
   { key: 'staleSlotSecs', label: 'Forget a silent subagent after (seconds)', help: '900 to 86400.' },
 ];
 
@@ -37,23 +33,22 @@ export default function ResourceGuardSettings({ value, onChange: save, flag, pro
     <>
       <h3>Resource guard{flag}</h3>
       <div className="s-help">
-        Caps the live subagents of a session and the memory of each pane. Over a limit AM refuses the spawn or stops the
-        heaviest process. Memory limits stop only Claude, Codex, Cursor and Vibe; other agent CLIs and shell panes are
-        sampled and marked, never stopped. Only Claude's and Vibe's subagents are counted and denied. Changes apply to running
-        panes at the next sample. A Claude or Vibe pane shows "subagents not counted" when the spawn hook is not installed (see
+        Caps the live subagents of a session. Over the limit AM refuses the spawn. Only Claude's and Vibe's subagents are
+        counted and denied. Changes apply to running
+        panes at the next spawn. A Claude or Vibe pane shows "subagents not counted" when the spawn hook is not installed (see
         the server log; fix the cause and restart Agent Manager) or when jq or curl is missing on the server's PATH
         (install it and relaunch the pane). A login profile that changes PATH inside the pane is not seen.
       </div>
       {problem && (
         <div className="s-help cfg-bad-note" role="status">
           {problem}{' '}
-          {enforcing ? 'The guard keeps its last good settings until this is fixed.' : 'The guard is not enforcing. The values below can be placeholders, not the stored ones; this page saves them only after you change one. While the stored resourceGuard is invalid, ticking "Guard enabled" stores them and applies them to running panes at the next sample; while the file cannot be read, every save is refused. See "Settings problem" in the README.'}
+          {enforcing ? 'The guard keeps its last good settings until this is fixed.' : 'The guard is not enforcing. The values below can be placeholders, not the stored ones; this page saves them only after you change one. While the stored resourceGuard is invalid, ticking "Guard enabled" stores them and applies them to running panes at the next spawn; while the file cannot be read, every save is refused. See "Settings problem" in the README.'}
         </div>
       )}
       <div className="setting-row">
         <div>
           <label className="s-label" htmlFor="rg-enabled">Guard enabled</label>
-          <div className="s-help">Off: nothing is signalled, stopped or denied; counts, memory and notifications continue. A pane stop already under way is completed.</div>
+          <div className="s-help">Off: no spawn is denied; counting continues.</div>
         </div>
         <span className="cfg-ctl">
           <input id="rg-enabled" type="checkbox" checked={draft.enabled} onChange={(e) => {

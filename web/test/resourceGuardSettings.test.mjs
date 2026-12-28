@@ -20,14 +20,13 @@ const api = await load('src/api.ts', 'api.mjs');
 fs.rmSync(tmp, { recursive: true, force: true });
 
 const stored = {
-  enabled: true, maxLiveSubagents: 3, memorySoftBytes: 1610612736, memoryHardBytes: 2684354560,
-  memoryTotalBytes: 4831838208, sampleIntervalSecs: 5, staleSlotSecs: 1800,
+  enabled: true, maxLiveSubagents: 3, staleSlotSecs: 1800,
 };
 
 test('the Settings group saves valid values and shows the server\'s error for invalid ones', async () => {
-  const draft = { ...draftOf(stored), maxLiveSubagents: '5', memorySoftBytes: '2', memoryHardBytes: '3', memoryTotalBytes: '6' };
+  const draft = { ...draftOf(stored), maxLiveSubagents: '5', staleSlotSecs: '3600' };
   const ok = parseDraft(draft, stored);
-  assert.deepEqual(ok.value, { ...stored, maxLiveSubagents: 5, memorySoftBytes: 2147483648, memoryHardBytes: 3221225472, memoryTotalBytes: 6442450944 });
+  assert.deepEqual(ok.value, { ...stored, maxLiveSubagents: 5, staleSlotSecs: 3600 });
 
   // A value that is not a number is refused in the browser, nothing is sent.
   assert.match(parseDraft({ ...draft, maxLiveSubagents: 'abc' }, stored, 'maxLiveSubagents').error, /whole number/);
@@ -35,13 +34,13 @@ test('the Settings group saves valid values and shows the server\'s error for in
   let sent = null;
   globalThis.fetch = async (url, init) => {
     sent = { url: String(url), body: JSON.parse(init.body) };
-    return { ok: false, status: 400, json: async () => ({ code: 'invalid-input', error: 'memoryHardBytes must be an integer greater than memorySoftBytes' }) };
+    return { ok: false, status: 400, json: async () => ({ code: 'invalid-input', error: 'maxLiveSubagents must be an integer between 1 and 32' }) };
   };
-  const bad = parseDraft({ ...draft, memorySoftBytes: '3', memoryHardBytes: '2' }, stored);
+  const bad = parseDraft({ ...draft, maxLiveSubagents: '99' }, stored);
   assert.equal(bad.error, undefined);
   await assert.rejects(api.saveConfig({ resourceGuard: bad.value }, 'rev-1'),
-    /memoryHardBytes must be an integer greater than memorySoftBytes/);
-  assert.equal(sent.body.resourceGuard.memoryHardBytes, 2147483648);
+    /maxLiveSubagents must be an integer between 1 and 32/);
+  assert.equal(sent.body.resourceGuard.maxLiveSubagents, 99);
 });
 
 test('the draft round-trips the stored values', () => {
@@ -49,26 +48,26 @@ test('the draft round-trips the stored values', () => {
 });
 
 test('after adopting a changed value, editing one field changes only that field', () => {
-  const adopted = { ...stored, memoryHardBytes: 4 * 1073741824, enabled: false };
+  const adopted = { ...stored, staleSlotSecs: 7200, enabled: false };
   const staleDraft = draftOf(stored);
   const r = parseDraft({ ...staleDraft, maxLiveSubagents: '5' }, adopted, 'maxLiveSubagents');
   assert.deepEqual(r.value, { ...adopted, maxLiveSubagents: 5 });
 });
 
 test('an invalid field is reported by its field name with a plain label', () => {
-  const r = parseDraft({ ...draftOf(stored), memorySoftBytes: 'x' }, stored, 'memorySoftBytes');
-  assert.equal(r.field, 'memorySoftBytes');
-  assert.doesNotMatch(r.error, /memorySoftBytes/);
+  const r = parseDraft({ ...draftOf(stored), staleSlotSecs: 'x' }, stored, 'staleSlotSecs');
+  assert.equal(r.field, 'staleSlotSecs');
+  assert.doesNotMatch(r.error, /staleSlotSecs/);
 });
 
 test('the form\'s own save keeps the other drafts; a change from outside replaces them', () => {
-  const typing = { ...draftOf(stored), memorySoftBytes: 'abc', maxLiveSubagents: '4' };
+  const typing = { ...draftOf(stored), staleSlotSecs: 'abc', maxLiveSubagents: '4' };
   const own = parseDraft(typing, stored, 'maxLiveSubagents').value;
   // The stored value now equals what the form committed: nothing is rebuilt.
   assert.equal(resyncDraft(typing, own, own), typing);
-  assert.equal(resyncDraft(typing, own, own).memorySoftBytes, 'abc');
+  assert.equal(resyncDraft(typing, own, own).staleSlotSecs, 'abc');
   // A reload or "take theirs" gives a value the form did not commit: the draft is rebuilt.
-  const theirs = { ...stored, memoryHardBytes: 4 * 1073741824 };
+  const theirs = { ...stored, staleSlotSecs: 7200 };
   assert.deepEqual(resyncDraft(typing, theirs, own), draftOf(theirs));
   // Before the form has committed anything, a new value is outside.
   assert.deepEqual(resyncDraft(typing, theirs, null), draftOf(theirs));
