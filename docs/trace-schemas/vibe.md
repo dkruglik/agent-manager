@@ -46,3 +46,17 @@ turn ended; anything else = the turn failed.
   `finish_reason:'stop'` (answer accumulated across parts) and
   `'harness-<reason>'` failures. `scanVibe` re-reads a 4 MB tail of the newest
   journal with fresh evidence each tick; rotation is followed by file name.
+  When the journal has no outcome, `vibeCheckpointTurn` reads the checkpoint below.
+
+## Checkpoint (Vibe 3.2.9, observed 2026-12-28)
+
+Vibe starts a new journal every few records, keeps the last two, and leaves an
+empty one at the end of a turn, so a turn's prompt and end can be pruned before
+a 5 s scan sees them. The checkpoint keeps both:
+
+| file | used fields |
+|---|---|
+| `CURRENT` | `generation` |
+| `generations/<generation>/projection-state.json` | `snapshot.latestTurn = {id, inputEntryId, status}`; status `in_progress`, `completed`, `failed` or `interrupted` |
+| `generations/<generation>/manifest.json` | `projection_state.chunks`: names of `chunks/<sha256>.json`, one of which holds the user entry with id `inputEntryId` |
+| `generations/<generation>/checkpoint.json` | `turn = {turn_id, outcome:{type, output:[{type:'text', text}]}}`, the final answer |

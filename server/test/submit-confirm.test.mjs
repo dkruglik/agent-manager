@@ -263,7 +263,12 @@ try {
   // Each on a pane of its own: a case that fails leaves its prompt unsent,
   // and the next send would then be refused for that instead.
   const sendText = async (text) => { const r = await post(`/api/sessions/${pane.id}/input`, { text }); return { status: r.status, body: await r.json().catch(() => ({})) }; };
-  const fresh = async (name, cols) => { pane.ws.close(); pane = await openPane(name, cols); };
+  // The pane before it is stopped: left running, some 25 of them held over 1 GB by the end.
+  const fresh = async (name, cols) => {
+    pane.ws.close();
+    assert.equal((await post(`/api/sessions/${pane.id}/stop`)).ok, true, 'the previous pane is stopped');
+    pane = await openPane(name, cols);
+  };
   const WORDS = 'please look at pacing, the type treatment and whether the ending lands. ';
   const MID = `[message from carbon-video-lead:] Lead here. First full cut is ready.\n${WORDS.repeat(9)}\nAnswer in under 150 words.\nThanks!`;
   console.log('\n# a multi-line prompt under 1000 chars, shown as text over eleven rows');
@@ -407,8 +412,7 @@ try {
   }
 
   console.log('\n# a narrow pane, where the placeholder wraps over two rows');
-  pane.ws.close();
-  pane = await openPane('fake-codex-narrow', 20);
+  await fresh('fake-codex-narrow', 20);
   setMode({ swallow: 1 });
   const narrow = await send();
   check('the wrapped placeholder is still seen: the swallowed Enter is retried and the prompt submitted', () => {
@@ -418,8 +422,7 @@ try {
   });
 
   console.log('\n# an Enter that opens a dialog over the composer instead of submitting');
-  pane.ws.close();
-  pane = await openPane('fake-codex-dialog');
+  await fresh('fake-codex-dialog');
   setMode({ dialog: true });
   const modal = await send();
   check('is not a submit: the send fails, and no second Enter goes into the dialog', () => {
@@ -634,7 +637,7 @@ try {
     assert.equal(afterLater, null);
   });
   setMode({});
-  pane = await openPane('fake-codex-2');
+  await fresh('fake-codex-2');
 
   console.log('\n# a TUI that swallows every Enter AM sends');
   setMode({ swallow: 5 });

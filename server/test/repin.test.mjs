@@ -440,6 +440,29 @@ console.log('\nspawn-guard hook entries (it-6)');
   check('the PreToolUse array holds both', after.PreToolUse.length, 2);
 }
 
+console.log('\na hook entry that points at another checkout is corrected; other hooks are not touched');
+{
+  const names = ['am-repin-hook.sh', 'am-input-required-hook.sh', 'am-claude-approval-hook.sh', 'am-spawn-guard-hook.sh'];
+  const args = names.map((n) => `'/app/scripts/${n}'`);
+  fs.rmSync(settings, { force: true });
+  runner.installClaudeRepinHook(...args);
+  const good = fs.readFileSync(settings, 'utf8');
+  const stale = JSON.parse(good.replaceAll('/app/scripts/am-spawn-guard-hook.sh', '/data/workspaces/some repo/scripts/am-spawn-guard-hook.sh'));
+  const mine = ['/mine/pre.sh', "/mine/wrap.sh '/data/workspaces/x/scripts/am-spawn-guard-hook.sh'", '/mine/am-spawn-guard-hook.sh'];
+  stale.hooks.PreToolUse.push({ matcher: 'Bash', hooks: mine.map((command) => ({ type: 'command', command })) });
+  stale.hooks.Stop.push(null, { hooks: null }, { hooks: [null] });
+  fs.writeFileSync(settings, JSON.stringify(stale));
+  check('stale path: install returns true', runner.installClaudeRepinHook(...args), true);
+  const text = fs.readFileSync(settings, 'utf8'), h = JSON.parse(text).hooks;
+  check('stale path: no entry points at the other checkout', text.includes('some repo'), false);
+  check('stale path: corrected in place, not added again', (text.match(/'\/app\/scripts\/am-spawn-guard-hook\.sh'/g) || []).length, 6);
+  check('stale path: matcher and timeout kept', JSON.stringify(h.PreToolUse.find((m) => m.matcher === 'Agent')), JSON.stringify(JSON.parse(good).hooks.PreToolUse.find((m) => m.matcher === 'Agent')));
+  check("the user's own commands are not touched", JSON.stringify(h.PreToolUse.find((m) => m.matcher === 'Bash').hooks.map((x) => x.command)), JSON.stringify(mine));
+  const before = fs.statSync(settings).ino;
+  runner.installClaudeRepinHook(...args);
+  check('correct paths: nothing is written', fs.statSync(settings).ino, before);
+}
+
 console.log('\na config directory that does not exist yet gets a settings file with the hook entries');
 {
   const fresh = path.join(TMP, 'fresh', 'nested', 'claude');

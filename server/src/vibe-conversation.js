@@ -64,6 +64,45 @@ export function vibeNewestJournal(id, env = process.env) {
   return newest;
 }
 
+const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(...parts), 'utf8'));
+
+/**
+ * The session's latest turn as its newest checkpoint records it:
+ * {generation, turnId, status, prompt, output}, or null. Vibe starts a new
+ * journal every few records and keeps only the last two, so a turn's prompt and
+ * its end can both be gone from the journals; CURRENT names the generation that
+ * still has them. `known` is the generation the caller has already used: when it
+ * is still current, only CURRENT is read and the result is null. A checkpoint
+ * that is missing, or replaced while it is read, is null: the next scan retries.
+ */
+export function vibeCheckpointTurn(id, { known = null, env = process.env } = {}) {
+  if (typeof id !== 'string' || !UUID_RE.test(id)) return null;
+  const dir = vibeSessionDir(id, env);
+  try {
+    const { generation } = readJson(dir, 'CURRENT');
+    if (typeof generation !== 'string' || !/^\d+$/.test(generation) || generation === known) return null;
+    const gen = path.join(dir, 'generations', generation);
+    const turn = readJson(gen, 'projection-state.json').snapshot?.latestTurn;
+    if (!turn?.id) return null;
+    let entry = null;
+    for (const chunk of readJson(gen, 'manifest.json').projection_state?.chunks || []) {
+      if (!/^[0-9a-f]{64}$/.test(chunk)) continue;
+      const entries = readJson(dir, 'chunks', `${chunk}.json`);
+      entry = Array.isArray(entries) ? entries.find((e) => e?.id === turn.inputEntryId && e.role === 'user') : null;
+      if (entry) break;
+    }
+    const last = readJson(gen, 'checkpoint.json').turn;
+    return {
+      generation, turnId: turn.id, status: turn.status,
+      prompt: entry ? vibePartText(entry).trim() : null,
+      output: last?.turn_id === turn.id ? vibePartText({ content: last.outcome?.output }) : '',
+    };
+  } catch (e) {
+    if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) vibeFsError(e, dir, id);
+    return null;
+  }
+}
+
 // Cached resolution of a session's transcript path, mirroring
 // cursorTranscriptPath: a transient stat failure keeps the cached path, a
 // lasting one (EACCES, EPERM, ELOOP, ...) drops it and rescans.

@@ -29,7 +29,8 @@ fs.writeFileSync(path.join(dataDir, 'am-config.json'),
 // Do not let a local test child inherit actual configured credential values.
 // The request policy validates PORT at startup (#130), so an ephemeral 0 is refused.
 const port = await new Promise((resolve) => { const probe = net.createServer(); probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
-const env = { ...process.env, DATA_DIR: dataDir, HOME: homeDir, PORT: String(port), AM_BASHRC: '/nonexistent' };
+// Its own Claude folder: the server installs its hooks there at startup.
+const env = { ...process.env, DATA_DIR: dataDir, HOME: homeDir, CLAUDE_CONFIG_DIR: path.join(homeDir, '.claude'), PORT: String(port), AM_BASHRC: '/nonexistent' };
 for (const key of Object.keys(env)) {
   if (/(TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL)/i.test(key)) delete env[key];
 }
