@@ -1621,7 +1621,8 @@ const CLEAR_EVENTS = ['PostToolBatch', 'Stop', 'SessionEnd', 'ElicitationResult'
 // for AskUserQuestion (timeout 150 s; it does nothing without an opted-in
 // binding, so the terminal dialog stays). Merge,
 // never replace: the file also holds permissions/model/theme. Idempotent — a
-// second boot finds the entries and writes nothing. A file that exists but does
+// second boot finds the entries and writes nothing, unless an entry names
+// another checkout's copy of an AM script, which is corrected in place. A file that exists but does
 // not parse is left alone (clobbering the user's settings to install a hook
 // would be a terrible trade), and every failure is non-fatal: without these
 // hooks a repin is found by the transcript scan alone, no input-required
@@ -1698,13 +1699,24 @@ function installClaudeHooks(
   const appendHook = (event, entry) => {
     cfg.hooks[event] = [...(Array.isArray(cfg.hooks[event]) ? cfg.hooks[event] : []), entry];
   };
+  // An entry that names another checkout's copy of an AM script (a test server or an older
+  // install wrote it) is pointed at this server's copy. Only a command that is nothing but
+  // that path is AM's own; a wrapper around it, or a script kept elsewhere, is the user's.
+  let corrected = 0;
+  const ours = [[REPIN_HOOK, hookCmd], [INPUT_HOOK, inputRequiredCmd], [APPROVAL_HOOK, approvalCmd], [SPAWN_GUARD_HOOK, spawnGuardCmd]]
+    .map(([script, command]) => [new RegExp(`^(?:'/[^']*/scripts/${script}'|/[^\\s']*/scripts/${script})$`), command]);
+  for (const h of Object.values(cfg.hooks || {}).flatMap((ms) => (Array.isArray(ms) ? ms : [])).flatMap((m) => (Array.isArray(m?.hooks) ? m.hooks : []))) {
+    const own = typeof h?.command === 'string' && ours.find(([re]) => re.test(h.command));
+    if (own && h.command !== own[1]) { h.command = own[1]; corrected += 1; }
+  }
+  if (corrected) console.warn(`[claude] ${corrected} hook entries pointed at another Agent Manager checkout; corrected`);
   const present = hasHook('SessionStart', REPIN_HOOK);
   const inputPresent = hasHook('Notification', INPUT_HOOK);
   const missingClear = CLEAR_EVENTS.filter((event) => !hasHook(event, INPUT_HOOK));
   const permissionPresent = hasHook('PermissionRequest', APPROVAL_HOOK);
   const questionPresent = hasHook('PreToolUse', APPROVAL_HOOK);
   const missingGuard = SPAWN_GUARD_EVENTS.filter(([event]) => !hasHook(event, SPAWN_GUARD_HOOK));
-  if (present && inputPresent && !missingClear.length && permissionPresent && questionPresent && !missingGuard.length) return true;
+  if (present && inputPresent && !missingClear.length && permissionPresent && questionPresent && !missingGuard.length && !corrected) return true;
   // No matcher: fire for every source. `startup` replaces the "--session-id
   // not honoured" heuristic with a fact, `resume` is a proven no-op (same id),
   // and `clear` is the case this exists for. Filtering happens server-side.
