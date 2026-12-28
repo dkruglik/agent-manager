@@ -1,6 +1,7 @@
 # ADR 0001: Resource guard
 
-Status: accepted. Decisions taken on 2026-12-22, 2026-12-23, 2026-12-24 and 2026-12-27 (the Codex cap's image change).
+Status: accepted. Decisions taken on 2026-12-22, 2026-12-23, 2026-12-24 and 2026-12-27 (the Codex cap's image change). **Decisions 1 and 4, the memory limits, were
+reversed on 2026-12-28**: see the end.
 
 ## Context
 
@@ -42,7 +43,7 @@ create a cgroup per pane.
 - A CLI that changes its process name can lose its protection.
 - A restart loses the count; panes end at the same time.
 - If the settings file cannot be read at start, or its stored guard is not valid,
-  the guard only measures until valid settings are read or saved. In that
+  the guard only counts until valid settings are read or saved. In that
   state `GET /api/config` shows the defaults with the guard off; a save that
   sends them back unchanged, or leaves `resourceGuard` out, keeps the stored
   value, and a changed limit that still carries the placeholder's
@@ -61,3 +62,22 @@ create a cgroup per pane.
   or command-line config overrides (Codex's requirements file has no such key).
   Fixed at image build. The image installs the latest Codex, so the cap must be
   checked live after each rebuild (release guide). Cursor has memory limits only, by design.
+
+## Reversal of the memory limits (2026-12-28)
+
+The memory limits are removed; the subagent limit stays.
+
+- The sum of `VmRSS` counts shared pages once per process. In the container it
+  read 3.8 GiB where 2.0 GiB were in use, so AM refused subagents and stopped
+  processes while memory was free.
+- A fixed budget per pane kept one busy pane from using what idle panes left.
+- No process had been ended by the container's own memory limit.
+
+Panes share the container's memory again, as before the guard. The cost: if it
+runs out, the system chooses what to end, and that can be Agent Manager. A
+later guard should compare the container's real use with its real limit
+instead of adding up panes.
+
+The slots of subagents that ended without a report are now freed by a timer of
+their own (`server/src/slot-sweeper.js`); it ran inside the memory sampling.
+Stored memory keys are ignored and dropped by the next settings save.

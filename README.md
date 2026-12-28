@@ -140,11 +140,10 @@ Restart sessions after a reboot** ([details](docs/session-revive.md)).
 Without a bucket, local files and logins are temporary. For details on what is
 saved, see [state checkpoints](docs/agent-state-checkpoints.md).
 
-## Limit subagents and memory per session
+## Limit subagents per session
 
-The resource guard keeps one agent pane from using up the host. It does two
-things: it limits how many subagents a session runs at once, and it limits the
-memory a pane uses. It is on by default.
+The resource guard limits how many subagents a session runs at once. It is on
+by default. It does not limit memory: panes share what the container has.
 
 ### Settings
 
@@ -155,10 +154,6 @@ Set them under **Settings → General → Resource guard**, or as `resourceGuard
 | --- | --- | --- |
 | `enabled` | `true` | `true` or `false` |
 | `maxLiveSubagents` | `3` | integer, 1 to 32 |
-| `memorySoftBytes` | `1610612736` (1.5 GiB) | integer, at least `268435456` |
-| `memoryHardBytes` | `2684354560` (2.5 GiB) | integer, greater than `memorySoftBytes` |
-| `memoryTotalBytes` | `4831838208` (4.5 GiB) | integer, at least `memoryHardBytes` |
-| `sampleIntervalSecs` | `5` | integer, 2 to 30 |
 | `staleSlotSecs` | `1800` | integer, 900 to 86400 |
 
 `PUT /api/config` answers HTTP 400 for an invalid value, for a `resourceGuard`
@@ -167,76 +162,33 @@ keeps the stored value; when the stored value is not valid and Agent Manager
 holds good settings from before, it stores those last good values. A partial
 `resourceGuard` body is completed from the stored values and then checked. When
 the stored values are not valid, it is completed from the last good values, or
-from the defaults with the guard on. With `enabled: false` AM sends no
-signal, stops no pane and denies no spawn. It still measures, counts and
-notifies, and the API fields stay. A pane stop already under way is completed.
-A change saved through Settings or `PUT /api/config` applies to running panes
-at the next sample. A hand edit of `am-config.json` applies when Agent Manager
+from the defaults with the guard on. The keys of the removed memory limits
+(`memorySoftBytes`, `memoryHardBytes`, `memoryTotalBytes`,
+`sampleIntervalSecs`) are ignored, and the next save drops them from the file.
+With `enabled: false` AM denies no spawn; it still counts, and the API fields
+stay. A change saved through Settings or `PUT /api/config` applies to running
+panes at the next spawn. A hand edit of `am-config.json` applies when Agent Manager
 next reads the file: at start, when Settings is opened, when another setting
-is saved, or, while the guard only measures, by the retry every 30 seconds.
+is saved, or, while the guard only counts, by the retry every 30 seconds.
 
 **Settings problem.** If the settings file cannot be read, or its stored
 `resourceGuard` is not valid, `GET /api/config` and the `PUT /api/config`
 answer return the text in `resourceGuardProblem` (otherwise `null`) and
 `resourceGuardEnforcing`. At start the guard has no good settings and only
-measures: no cut-back, no stop and no spawn limit (Codex's own cap, an image
+counts: no spawn limit (Codex's own cap, an image
 setting, still applies). On a running instance that
 had good settings, it keeps enforcing them. The Settings group shows the
 problem with "The guard is not enforcing." or, when it
 enforces, "The guard keeps its last good settings until this is fixed." The
 state ends when valid settings are read or saved. While the guard only
-measures, Agent Manager retries the read every 30 seconds. When it keeps its
+counts, Agent Manager retries the read every 30 seconds. When it keeps its
 last good settings there is no timed retry: the file is read again when
-Settings is opened or a setting is saved. While the guard only measures, a
+Settings is opened or a setting is saved. While the guard only counts, a
 save that leaves `resourceGuard` out, or sends back unchanged the values
 `GET /api/config` returned, keeps the stored value: it does not store a guard
 that is switched off. How to repair an invalid stored value is under
 "Known limits" below. If the file cannot be read, fix the file: every save is
 refused until it can be read.
-
-### Memory limits
-
-AM samples each pane every `sampleIntervalSecs`. Memory is the sum of `VmRSS`
-over the pane's process tree. Shared pages count once per process, so the
-number is a guard value, not exact accounting.
-
-- **Soft limit.** The pane is marked and you get one notification.
-- **Hard limit.** Stage 1: AM sends `SIGTERM` to the heaviest process of the
-  pane that is not the agent CLI, with its children, and `SIGKILL` after 5
-  seconds. If the pane is still over the limit afterwards, stage 2 stops the
-  pane. AM tries the stop twice, then gives up on that pane; a stop that is
-  refused outright (a Codex pane on the shared server) ends in a give-up at
-  once. A failed stop try gives one "could not stop" notification per pane
-  launch; later failed tries in that launch are only logged, and so is a
-  failed try after a give-up. When AM gives up on a pane, that is a
-  notification of its own with the same title, "Memory guard could not stop
-  <pane>"; its text says until when the pane is left alone. A "stopped", a
-  failed-try and a give-up notification are each sent unless the same kind
-  was the last one for that launch (a give-up with another exit condition
-  counts as a new kind), so the last one tells what happened last; every
-  sent stop is logged. A launch gets at most 8 of them. The 8th says that
-  the pane may still be running over its limit and that the rest is only in
-  the server log. A pane given up at its own hard
-  limit is guarded again once it is below that limit and is not the pane
-  chosen for the
-  total limit; if it is that pane at that moment, it stays given up until it
-  is below its own soft limit. A pane given up through the total limit is
-  guarded again once it is below its own soft limit. While given up, the pane is not chosen for
-  the total limit.
-- **Failed samples.** A pane whose memory sample failed 3 times in a row leaves
-  the total until it samples again, and is never the target for the total
-  limit while its figures are stale.
-- **Total limit.** When all panes together reach `memoryTotalBytes`, AM denies
-  new subagents and notifies you, at most once in 10 minutes. It also acts on
-  one agent pane: the heaviest one that is at or above its own soft limit. That
-  pane goes through both stages, so it can be stopped while under its own hard
-  limit. An agent pane under its soft limit is never stopped for the total.
-
-Memory limits are enforced only for Claude, Codex, Cursor and Vibe, the CLIs
-with process names. Antigravity, opencode, pi, Hermes, OpenClaw, fx and shell
-panes are sampled, marked, notified and counted in the total. AM never
-signals or stops anything in them. Remote agents have no local process and
-are not guarded.
 
 ### Subagent limit
 
@@ -250,12 +202,6 @@ included. When the limit is reached, the next spawn is denied with:
 Claude's and Vibe's subagents are counted and denied. Codex limits its own
 subagents (see below) and reports only a started total. Cursor and the other
 CLIs report the subagent values as not counted.
-
-While the total memory limit is reached, a spawn is denied with:
-
-```
-Host memory is over its limit; wait, then retry.
-```
 
 The hook fails open. If AM does not answer within 3 seconds, or answers with
 an error, the spawn is allowed. The hook then tries to report it, and
@@ -271,17 +217,13 @@ recorded.
 
 ### Per-agent override
 
-One agent can have its own `maxLiveSubagents`, `memorySoftBytes` and
-`memoryHardBytes`. Keys you leave out use the instance values. The merged
-result must pass the same rules, or the route answers HTTP 400 and stores
-nothing. A `null` body clears the override. If you later change the instance
-values so that an override's memory keys no longer fit, AM ignores those keys
-and logs it.
+One agent can have its own `maxLiveSubagents`. An invalid value answers HTTP
+400 and stores nothing. A `null` body clears the override.
 
 ```bash
 curl -X PUT "http://127.0.0.1:$AM_PORT/api/agents/$ID/resource-guard?from=$ID" \
   -H 'X-AM-Request: 1' -H 'Content-Type: application/json' \
-  -d '{"maxLiveSubagents": 5, "memorySoftBytes": 2147483648}'
+  -d '{"maxLiveSubagents": 5}'
 ```
 
 ### API fields
@@ -290,17 +232,11 @@ curl -X PUT "http://127.0.0.1:$AM_PORT/api/agents/$ID/resource-guard?from=$ID" \
 
 ```json
 {
-  "subagents": { "alive": 2, "total": 5, "limit": 3, "unguardedAllows": 0 },
-  "memory": { "rssBytes": 0, "peakBytes": 0, "softBytes": 0, "hardBytes": 0,
-              "state": "ok", "sampledAt": "2026-01-01T00:00:00.000Z",
-              "stale": false }
+  "subagents": { "alive": 2, "total": 5, "limit": 3, "unguardedAllows": 0 }
 }
 ```
 
-`state` is `ok`, `over-soft` or `over-hard`. `memory` is `null` when the pane
-is not running or was never sampled. After a first sample that failed it is an
-object with `rssBytes`, `peakBytes`, `state` and `sampledAt` set to `null` and
-`stale: true`. `alive` is `null` for CLIs
+`alive` is `null` for CLIs
 whose subagents AM does not count, and for a Claude or Vibe pane whose hook
 is not active: `reason` is `hook-not-installed` (the install failed at start, or the server
 did not install; `detail` then holds the server's reason when it has one),
@@ -308,37 +244,23 @@ did not install; `detail` then holds the server's reason when it has one),
 Vibe, `hook-silent` (the hook has not called AM in this launch). The header
 then reads "subagents not counted: the spawn hook is not installed",
 "… jq or curl is missing" or "… the spawn hook has not reported yet"; its
-tooltip adds the server's reason for a hook that is not installed. `GET /api/agents` also returns
-a top-level `resourceGuard` with `totalRssBytes`, `totalBytes`, `state` (`ok` or
-`over-total`) and `stale`. `stale` is `true` as soon as any pane's last
-sample failed, or when panes run and none has a sample. The web shows no
-total, so it shows no mark for it. The Settings group shows the editable
-settings. The pane header shows that pane's values. The total across panes is
-in `GET /api/agents` only.
-`memory.stale` is always present. It is `true` when the last memory sample of
-the pane failed, so the figures are old; the header then shows "not updated".
+tooltip adds the server's reason for a hook that is not installed.
+The pane header shows these figures, and "not updated" when the last read
+failed; a CLI with no figures and no `reason` shows nothing.
 The Codex started total can be up to 60 seconds old.
 
 ### What each CLI gets
 
-| CLI | Memory limits | Subagent limit |
-| --- | --- | --- |
-| Claude | yes | counted and limited, through a hook |
-| Vibe | yes | counted and limited, through a hook |
-| Codex | yes | limited by Codex itself to 3 open subagent threads (image setting); the started total is shown |
-| Cursor | yes | no, by design |
-| Antigravity, opencode, pi, Hermes, OpenClaw, fx | sampled, marked, notified; never stopped | no |
-| Shell | sampled, marked, notified; never stopped | no |
+| CLI | Subagent limit |
+| --- | --- |
+| Claude, Vibe | counted and limited, through a hook |
+| Codex | limited by Codex itself to 3 open subagent threads (image setting); the started total is shown |
+| Cursor and every other CLI | no |
 
 ### Known limits
 
-- After a sample AM checks the pane's stale subagent slots (for Claude
-  against the subagents' transcript times). If that check takes longer than
-  one sample interval, the pane's limits are not enforced while it runs: you
-  get one "Memory guard is not enforcing <pane>" notification per pane
-  launch, and the log repeats the state every minute. AM stops waiting for
-  the check after 5 minutes and enforces the limits again; a check that
-  hangs every time repeats this cycle.
+- Nothing in Agent Manager limits memory. When the container reaches its own
+  memory limit, the system may end any process in it, Agent Manager included.
 - The hook is installed once, when Agent Manager starts. If it could not be
   installed (see the server log), Claude panes (and likewise Vibe panes,
   for the Vibe hook) show "subagents not counted:
@@ -349,11 +271,7 @@ The Codex started total can be up to 60 seconds old.
   "subagents not counted: jq or curl is missing". Install the tool and relaunch
   the pane. The check runs at each pane launch, with a 60 second cache. It uses
   the server's `PATH`; a login profile that changes `PATH` inside the pane is
-  not seen. Memory is guarded either way.
-- There is no per-pane cgroup. AM samples `/proc` and sends signals itself, so
-  a process can grow past a limit between two samples.
-- AM protects the agent CLI and its ancestors by process name. A CLI that
-  changes its process name may lose that protection.
+  not seen.
 - If the stored `resourceGuard` is not valid when Agent Manager starts, the
   Settings page shows the default values with the guard switched off, not the
   stored ones. Each field is saved when you leave it. A save of another
@@ -361,18 +279,14 @@ The Codex started total can be up to 60 seconds old.
   the guard still off is refused with HTTP 400, because storing it would
   switch the guard off unasked. To end the state, tick "Guard enabled" first,
   then set your limits. The tick stores the defaults, switched on, and they
-  apply to running panes at the next sample: if your limits are higher than
-  the defaults, correct `resourceGuard` in `am-config.json` by hand instead,
-  so that no pane is stopped in between. The file is read again within 30
+  apply to running panes at the next spawn: if your limit is higher than
+  the default, correct `resourceGuard` in `am-config.json` by hand instead. The file is read again within 30
   seconds. Then reload the Settings page to see the corrected values. A page
   opened before the correction still shows the defaults with the guard off;
   it leaves the guard out of its saves, "Keep mine" included, until you
   change a guard field on it. To store the guard switched off, send
   `{ "resourceGuard": { "enabled": false } }` to `PUT /api/config`, or tick
   "Guard enabled", wait for "saved", then untick it.
-- On a host that hides `/proc` entries from the server's user, the memory of a
-  hidden process and everything it starts (for example `sudo`) is not
-  counted, and nothing marks the pane.
 - The Codex cap is Codex's own setting, in `/etc/codex/managed_config.toml`,
   which the image installs from `codex-managed-config.toml`:
   `agents.max_concurrent_threads_per_session = 3`, and for Codex's

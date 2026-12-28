@@ -1,5 +1,8 @@
 # Release guide: subagent and memory guard per session
 
+> The memory limits described here were removed on 2026-12-28: see
+> [Memory limits removed](remove-memory-limits.md). The subagent limit stays.
+
 Branch: `feature/subagent-memory-guard` · MR: not opened yet · Plan: `docs/plans/subagent_memory_guard.plan.md` it-2 to it-10 (it-7 not yet run in a live Vibe pane; the it-8 Codex cap needs an image rebuild) · Date: 2026-12-23, Codex cap 2026-12-27
 
 Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopback, for example `http://localhost:7860`), `<AM_PORT>` is its port (exported as `AM_PORT`), `<AM_ID>` is the id of a Claude agent pane (exported as `AM_ID`), `<SHELL_ID>` is the id of a shell pane. Ids come from `GET /api/agents`.
