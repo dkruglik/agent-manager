@@ -4,41 +4,26 @@
 export const RESOURCE_GUARD_DEFAULTS = Object.freeze({
   enabled: true,
   maxLiveSubagents: 3,
-  memorySoftBytes: 1610612736, // 1.5 GiB
-  memoryHardBytes: 2684354560, // 2.5 GiB
-  memoryTotalBytes: 4831838208, // 4.5 GiB
-  sampleIntervalSecs: 5,
   staleSlotSecs: 1800,
 });
-export const OVERRIDE_KEYS = Object.freeze(['maxLiveSubagents', 'memorySoftBytes', 'memoryHardBytes']);
-const MIN_SOFT = 268435456;
-const RANGES = { maxLiveSubagents: [1, 32], sampleIntervalSecs: [2, 30], staleSlotSecs: [900, 86400] };
+export const OVERRIDE_KEYS = Object.freeze(['maxLiveSubagents']);
+const RANGES = { maxLiveSubagents: [1, 32], staleSlotSecs: [900, 86400] };
+// Keys of the memory limits, which were removed. Settings files, overrides and pages of
+// the version before still carry them: they are dropped, whatever they hold.
+const RETIRED_KEYS = ['memorySoftBytes', 'memoryHardBytes', 'memoryTotalBytes', 'sampleIntervalSecs'];
 
 const isInt = (v) => typeof v === 'number' && Number.isSafeInteger(v);
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
-// The first broken rule of a complete settings object, as text, or null.
-function checkComplete(v) {
-  if (typeof v.enabled !== 'boolean') return 'enabled must be true or false';
-  for (const [key, [lo, hi]] of Object.entries(RANGES)) {
-    if (!isInt(v[key]) || v[key] < lo || v[key] > hi) return `${key} must be an integer between ${lo} and ${hi}`;
-  }
-  if (!isInt(v.memorySoftBytes) || v.memorySoftBytes < MIN_SOFT) return `memorySoftBytes must be an integer of at least ${MIN_SOFT}`;
-  if (!isInt(v.memoryHardBytes) || v.memoryHardBytes <= v.memorySoftBytes) return 'memoryHardBytes must be an integer greater than memorySoftBytes';
-  if (!isInt(v.memoryTotalBytes) || v.memoryTotalBytes < v.memoryHardBytes) return 'memoryTotalBytes must be an integer, at least memoryHardBytes';
-  return null;
-}
+/** A sent or stored guard without the retired keys; anything that is not an object is returned as it is. */
+export const dropRetiredKeys = (raw) => (isObject(raw)
+  ? Object.fromEntries(Object.entries(raw).filter(([k]) => !RETIRED_KEYS.includes(k))) : raw);
 
-// The first broken rule of the keys a partial object names, each on its own
-// (type and range); the rules between fields need the whole object.
+// The first broken rule of the keys an object names, as text, or null.
 function checkKeys(v) {
   if ('enabled' in v && typeof v.enabled !== 'boolean') return 'enabled must be true or false';
   for (const [key, [lo, hi]] of Object.entries(RANGES)) {
     if (key in v && (!isInt(v[key]) || v[key] < lo || v[key] > hi)) return `${key} must be an integer between ${lo} and ${hi}`;
-  }
-  if ('memorySoftBytes' in v && (!isInt(v.memorySoftBytes) || v.memorySoftBytes < MIN_SOFT)) return `memorySoftBytes must be an integer of at least ${MIN_SOFT}`;
-  for (const key of ['memoryHardBytes', 'memoryTotalBytes']) {
-    if (key in v && !isInt(v[key])) return `${key} must be an integer`;
   }
   return null;
 }
@@ -49,27 +34,18 @@ const complete = (raw) => {
   return out;
 };
 
-/**
- * The shape of a request value, before it is merged with the stored one: an
- * object of known own keys, each of the right type and range. The rules
- * between keys are not checked here (see checkResourceGuard on the merge).
- */
-export function checkResourceGuardShape(raw) {
+/** Strict check of a sent value: an object of known own keys, each of the right type and range. Missing keys are fine. */
+export function checkResourceGuard(raw) {
   if (raw === undefined) return null;
   if (!isObject(raw)) return 'resourceGuard must be an object';
-  const unknown = Object.keys(raw).find((k) => !Object.hasOwn(RESOURCE_GUARD_DEFAULTS, k));
-  if (unknown) return `${unknown} is not a resourceGuard setting`;
-  return checkKeys(raw);
-}
-
-/** Strict check of a whole value: the shape, then the rules between keys; missing keys take the defaults. */
-export function checkResourceGuard(raw) {
-  return checkResourceGuardShape(raw) || (raw === undefined ? null : checkComplete(complete(raw)));
+  const sent = dropRetiredKeys(raw);
+  const unknown = Object.keys(sent).find((k) => !Object.hasOwn(RESOURCE_GUARD_DEFAULTS, k));
+  return unknown ? `${unknown} is not a resourceGuard setting` : checkKeys(sent);
 }
 
 // Stored data is read leniently: unknown keys are ignored, so a hand edit with a
 // typo does not throw the other settings away.
-const storedProblem = (raw) => (isObject(raw) ? checkComplete(complete(raw)) : 'resourceGuard must be an object');
+const storedProblem = (raw) => (isObject(raw) ? checkKeys(complete(raw)) : 'resourceGuard must be an object');
 
 /** The first broken rule of a stored `resourceGuard` (lenient: unknown keys are ignored), or null; an unset value is fine. */
 export const checkStoredResourceGuard = (raw) => (raw === undefined || raw === null ? null : storedProblem(raw));
@@ -84,20 +60,20 @@ export function normalizeResourceGuard(raw) {
  * Remembers the last good settings so a damaged file never resets the guard.
  * Each problem is logged once, until the problem text changes. Until a read
  * has been good (a file that is absent counts: it holds no settings), the
- * guard only measures: `current()` is the defaults with `enabled: false`, a
+ * guard only counts: `current()` is the defaults with `enabled: false`, a
  * placeholder for the runner that nothing which writes settings may use as a
  * base (`hasGood()` tells). `GET /api/config` returns this placeholder; a save
  * that sends it back unchanged beside an invalid stored value keeps the stored
  * value. `problem()` is null or the text of the last bad read, whether the file could not be read or holds an invalid `resourceGuard`.
- * A problem does not mean the guard only measures: after a good value the
+ * A problem does not mean the guard only counts: after a good value the
  * keeper keeps it, and `enforcing()` (a good value in force and enabled) stays
  * true beside the problem; read both to tell the cases apart. `retry()`
  * reads again through the injected `read` (readSettingsFile's shape:
  * `{ unreadable }` or `{ value }`) until one is good.
  */
 export function createResourceGuardKeeper({ log = console.error, read = null } = {}) {
-  const measureOnly = () => ({ ...RESOURCE_GUARD_DEFAULTS, enabled: false });
-  let lastGood = measureOnly();
+  const countOnly = () => ({ ...RESOURCE_GUARD_DEFAULTS, enabled: false });
+  let lastGood = countOnly();
   let everGood = false;
   let lastProblem = null; // the log key, once per text
   let problemText = null; // what GET /api/config shows
@@ -105,7 +81,7 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
     problemText = text;
     if (key !== lastProblem) {
       lastProblem = key;
-      log(`[resource-guard] ${key}; ${everGood ? 'keeping the last good settings' : 'using the defaults with the guard off (measure only) until the stored settings are valid and readable'}`);
+      log(`[resource-guard] ${key}; ${everGood ? 'keeping the last good settings' : 'using the defaults with the guard off (count only) until the stored settings are valid and readable'}`);
     }
     return { ...lastGood };
   };
@@ -142,30 +118,19 @@ export function createResourceGuardKeeper({ log = console.error, read = null } =
   };
 }
 
-/** First broken rule of an override body against the instance values, or null. */
-export function checkOverride(override, instance) {
+/** First broken rule of an override body, or null. */
+export function checkOverride(override) {
   if (!isObject(override)) return 'resourceGuard override must be an object or null';
-  const unknown = Object.keys(override).find((k) => !OVERRIDE_KEYS.includes(k));
-  if (unknown) return `${unknown} cannot be overridden`;
-  return checkComplete({ ...instance, ...override });
+  const sent = dropRetiredKeys(override);
+  const unknown = Object.keys(sent).find((k) => !OVERRIDE_KEYS.includes(k));
+  return unknown ? `${unknown} cannot be overridden` : checkKeys(sent);
 }
 
-/**
- * The values one session runs with. An override whose memory keys no longer
- * fit the instance values (the instance changed) loses those keys; its
- * subagent count is kept. `onIgnored(what)` is called when that happens, with
- * 'memory' (the memory keys were dropped) or 'all' (the whole override).
- */
+/** The values one session runs with. A stored override that is not valid is ignored, and `onIgnored()` is called. */
 export function effectiveResourceGuard(instance, override, { onIgnored } = {}) {
   if (!isObject(override)) return { ...instance };
-  const merged = { ...instance };
-  for (const key of OVERRIDE_KEYS) if (override[key] !== undefined) merged[key] = override[key];
-  if (!checkComplete(merged)) return merged;
-  const kept = { ...instance };
-  if (override.maxLiveSubagents !== undefined) kept.maxLiveSubagents = override.maxLiveSubagents;
-  const dropAll = !!checkComplete(kept);
-  onIgnored?.(dropAll ? 'all' : 'memory');
-  return dropAll ? { ...instance } : kept;
+  if (checkOverride(override)) { onIgnored?.(); return { ...instance }; }
+  return { ...instance, ...dropRetiredKeys(override) };
 }
 
 /**

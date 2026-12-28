@@ -126,7 +126,7 @@ has no optional form.
 ## Spawn-guard hook
 
 `scripts/am-spawn-guard-hook.sh` is the Claude hook of the
-[resource guard](../README.md#limit-subagents-and-memory-per-session). On
+[resource guard](../README.md#limit-subagents-per-session). On
 `PreToolUse` for `Agent` it asks AM for a slot over
 `POST /api/agents/:id/spawn-guard` and prints Claude's deny JSON when the
 session is at its limit. `PostToolUse`, `PostToolUseFailure`, `SubagentStart`,

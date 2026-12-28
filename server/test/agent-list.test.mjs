@@ -17,7 +17,8 @@ process.env.DATA_DIR = path.join(TMP, 'data');
 fs.mkdirSync(process.env.DATA_DIR, { recursive: true });
 const groups = await import('../src/groups.js');
 groups.init();
-const { agentResources, resourceGuardTotal, createCodexTotalCache } = await import('../src/agent-resources.js');
+const { agentResources, createCodexTotalCache } = await import('../src/agent-resources.js');
+const { isAgentCli } = await import('../src/config.js');
 
 let pass = 0, fail = 0;
 const check = (name, got, want) => {
@@ -87,58 +88,35 @@ check('exact group still wins', groups.resolveSpawnGroup('hunter', 'x').groupId,
 check('ambiguous group is an error', groups.resolveSpawnGroup('HUNTER', 'x').error.includes('ambiguous'), true);
 
 console.log('\nresources on the agent DTO (REQ-14)');
-const SOFT = 1610612736, HARD = 2684354560;
-const settings = { maxLiveSubagents: 3, memorySoftBytes: SOFT, memoryHardBytes: HARD, memoryTotalBytes: 4831838208 };
-const GIB = 1024 ** 3;
-const sample = { rssBytes: 2 * GIB, peakBytes: 3 * GIB, state: 'over-soft', sampledAt: Date.UTC(2026, 11, 23, 10, 0, 0), failed: false };
 const ports = (over = {}) => ({
-  readMemory: () => sample,
+  isRunning: () => true,
   readSpawn: () => ({ alive: 2, total: 5, limit: 3, unguardedAllows: 0, pending: [], live: [], reported: true, silent: false }),
-  settingsOf: () => settings,
   codexTotal: async () => null,
   ...over,
 });
-console.log('  scenario: a Claude agent reports subagents alive, total, limit and unguarded allows, and memory now and at peak');
+console.log('  scenario: a Claude agent reports subagents alive, total, limit and unguarded allows');
 const claude = await agentResources({ id: 'c', cli: 'claude' }, ports());
 check('claude subagents', JSON.stringify(claude.subagents), JSON.stringify({ alive: 2, total: 5, limit: 3, unguardedAllows: 0 }));
-check('claude memory', JSON.stringify(claude.memory),
-  JSON.stringify({ rssBytes: 2 * GIB, peakBytes: 3 * GIB, softBytes: SOFT, hardBytes: HARD, state: 'over-soft', sampledAt: '2026-12-23T10:00:00.000Z', stale: false }));
-check('peak is at least rss', claude.memory.peakBytes >= claude.memory.rssBytes, true);
+check('no memory field', 'memory' in claude, false);
 console.log('  scenario: a Claude pane launched without the spawn-guard hook reports no subagent values; one with no running pane keeps the counter');
 const unguarded = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => false }));
 check('hook missing: subagents all null, with the reason', JSON.stringify(unguarded.subagents), JSON.stringify({ alive: null, total: null, limit: null, unguardedAllows: null, reason: 'hook-not-installed' }));
 check('hook missing: its own marker', unguarded.subagents.reason, 'hook-not-installed');
 check('hook installed: no reason field', 'reason' in claude.subagents, false);
-check('hook missing: memory still reported', unguarded.memory !== null, true);
 const toolsMissing = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => 'hook-tools-missing' }));
 check('tools missing: its own reason', toolsMissing.subagents.reason, 'hook-tools-missing');
 const hookOk = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => true }));
 check('hook installed and tools found: the counter values', hookOk.subagents.alive, 2);
 const notRunning = await agentResources({ id: 'c', cli: 'claude' }, ports({ spawnInstalled: () => null }));
 check('no running pane: the counter values', notRunning.subagents.alive, 2);
-console.log('  scenario: a Cursor pane reports alive and total as null and still reports memory');
+console.log('  scenario: a Cursor pane reports alive and total as null');
 const cursor = await agentResources({ id: 'u', cli: 'cursor' }, ports());
 check('cursor alive null', cursor.subagents.alive, null);
 check('cursor total null', cursor.subagents.total, null);
-check('cursor still reports memory', cursor.memory.rssBytes, 2 * GIB);
 console.log('  scenario: a Codex pane reports alive as null and total from its subagent roster');
 const codex = await agentResources({ id: 'x', cli: 'codex' }, ports({ codexTotal: async () => 3 }));
 check('codex alive null', codex.subagents.alive, null);
 check('codex total from roster', codex.subagents.total, 3);
-console.log('  scenario: a session with no local PTY reports memory as null, and so does a pane not sampled yet');
-const remote = await agentResources({ id: 'r', cli: 'remote' }, ports({ readMemory: () => null }));
-check('no local PTY: memory null', remote.memory, null);
-const fresh = await agentResources({ id: 'f', cli: 'claude' }, ports({ readMemory: () => ({ ...sample, sampledAt: null }) }));
-check('not sampled yet: memory null', fresh.memory, null);
-console.log('  scenario: a failed sample is marked stale; a raised limit changes the state shown');
-const failedSample = await agentResources({ id: 'c', cli: 'claude' }, ports({ readMemory: () => ({ ...sample, failed: true }) }));
-check('failed sample: stale true', failedSample.memory.stale, true);
-check('good sample: stale false', claude.memory.stale, false);
-const firstFailed = await agentResources({ id: 'c', cli: 'claude' }, ports({ readMemory: () => ({ ...sample, sampledAt: null, failed: true }) }));
-check('first sample failed: null figures, stale true', JSON.stringify([firstFailed.memory.rssBytes, firstFailed.memory.peakBytes, firstFailed.memory.stale]), '[null,null,true]');
-check('first sample failed: state and sampledAt null', JSON.stringify([firstFailed.memory.state, firstFailed.memory.sampledAt]), '[null,null]');
-const raised = await agentResources({ id: 'c', cli: 'claude' }, ports({ settingsOf: () => ({ ...settings, memorySoftBytes: 3 * GIB, memoryHardBytes: 4 * GIB }) }));
-check('state follows the limits of this request', raised.memory.state, 'ok');
 console.log('  scenario: a Vibe pane counts subagents through its hook, and says so when the hook is missing');
 const vibe = await agentResources({ id: 'v', cli: 'vibe' }, ports());
 check('vibe subagents are counted like claude\'s', JSON.stringify(vibe.subagents), JSON.stringify(claude.subagents));
@@ -171,7 +149,7 @@ check('roster error logged once per session', reads, 102);
 console.log('  scenario: the Codex total is only asked for a running host, and a failed read is tried again after the ttl');
 const asked = [];
 const runCodex = await agentResources({ id: 'x', cli: 'codex' }, ports({ codexTotal: async (_s, running) => { asked.push(running); return 1; } }));
-const noHost = await agentResources({ id: 'x', cli: 'codex' }, ports({ readMemory: () => null, codexTotal: async (_s, running) => { asked.push(running); return null; } }));
+const noHost = await agentResources({ id: 'x', cli: 'codex' }, ports({ isRunning: () => false, codexTotal: async (_s, running) => { asked.push(running); return null; } }));
 check('running argument: host present, then absent', asked.join(','), 'true,false');
 let flaky = 0;
 const retrying = createCodexTotalCache({ roster: async () => { if (++flaky === 1) throw new Error('boom'); return { agents: [{}] }; }, now: () => clock, log: () => {} });
@@ -202,15 +180,9 @@ await pr3({ id: 'gone', cli: 'codex' }, true);
 pr3.prune(new Set(['other']));
 check('a pruned session reads again', await pr3({ id: 'gone', cli: 'codex' }, true), 2);
 check('a pruned session read the roster a second time', prReads, 2);
-console.log('  scenario: the list reports the total across panes and its state');
-const fresh1 = { sampledAt: 1, failed: false };
-const list = resourceGuardTotal({ rssBytes: 4000, state: 'over-total' }, settings, [fresh1]);
-check('list total', JSON.stringify(list), JSON.stringify({ totalRssBytes: 4000, totalBytes: 4831838208, state: 'over-total', stale: false }));
-check('no panes: not stale', resourceGuardTotal({ rssBytes: 0, state: 'ok' }, settings, []).stale, false);
-check('every pane failed: stale', resourceGuardTotal({ rssBytes: 1, state: 'ok' }, settings, [{ sampledAt: 1, failed: true }]).stale, true);
-check('one failed beside a fresh pane: stale', resourceGuardTotal({ rssBytes: 1, state: 'ok' }, settings, [{ sampledAt: 1, failed: true }, fresh1]).stale, true);
-check('no fresh sample yet: stale', resourceGuardTotal({ rssBytes: 0, state: 'ok' }, settings, [{ sampledAt: null, failed: false }]).stale, true);
-check('one fresh pane: not stale', resourceGuardTotal({ rssBytes: 1, state: 'ok' }, settings, [fresh1]).stale, false);
+console.log('\nisAgentCli: the CLIs that hold a conversation');
+for (const c of ['shell', 'files', 'trace']) check(`${c} is not`, isAgentCli(c), false);
+for (const c of ['claude', 'codex', 'vibe', 'cursor', 'fx', 'opencode', 'remote']) check(`${c} is`, isAgentCli(c), true);
 
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);

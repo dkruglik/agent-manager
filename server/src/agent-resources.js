@@ -1,17 +1,11 @@
-import { isAgentCli } from './config.js';
-import { PANE_STATE } from './pane-memory.js';
-
-// The `resources` field of an agent (GET /api/agents, GET /api/agents/:id) and
-// the list's `resourceGuard` total. Pure: the guard, the sampler and the Codex
-// roster come in as ports, so index.js only wires them.
+// The `resources` field of an agent (GET /api/agents, GET /api/agents/:id).
+// Pure: the guard and the Codex roster come in as ports, so index.js only wires them.
 //
 // Null rules: `alive` is a number for Claude and Vibe, null for
 // every other CLI, and null with a `reason` when the pane's hook is not active (not installed,
 // jq or curl missing, or a Vibe hook that has not called yet). `total` is the guard's count for Claude and Vibe, the roster
 // length for Codex, null otherwise. `limit` and `unguardedAllows` exist where
-// AM counts live subagents (alive is a number). `memory` is null with no local
-// PTY host or before the first sample; when that first sample failed it is an
-// object with null figures and `stale: true`.
+// AM counts live subagents (alive is a number).
 // Claude and Vibe have a spawn hook; a pane of another CLI must not read as "0 of 3",
 // which would look guarded. The same goes for a Claude or Vibe pane launched without the hook
 // installed (`spawnInstalled(id)` is false or a reason string): its counter would
@@ -21,9 +15,8 @@ import { PANE_STATE } from './pane-memory.js';
 // this launch has arrived).
 // `spawnInstalled` is null when no pane runs.
 //
-// Three shapes share the name `resourceGuard` elsewhere: the instance settings
-// (am-config.json), a session's override (3 keys of them), and the list total
-// built by resourceGuardTotal below.
+// Two shapes share the name `resourceGuard` elsewhere: the instance settings
+// (am-config.json) and a session's override (maxLiveSubagents only).
 const CODEX_TOTAL_TTL_MS = 60_000;
 
 /**
@@ -58,8 +51,7 @@ export function createCodexTotalCache({ roster, now = Date.now, ttlMs = CODEX_TO
 }
 
 // `detail` goes to the pane's tooltip as is: it may hold a file path and a file system error text.
-export async function agentResources(session, { readMemory, readSpawn, settingsOf, codexTotal, spawnInstalled = () => null, spawnDetail = () => null }) {
-  const cfg = settingsOf(session);
+export async function agentResources(session, { isRunning, readSpawn, codexTotal, spawnInstalled = () => null, spawnDetail = () => null }) {
   let subagents = { alive: null, total: null, limit: null, unguardedAllows: null };
   // spawnInstalled gives true, null, or the reason (false reads as 'hook-not-installed').
   const counted = session.cli === 'claude' || session.cli === 'vibe';
@@ -70,7 +62,6 @@ export async function agentResources(session, { readMemory, readSpawn, settingsO
   // calls only on a spawn, so a Claude pane is never silent.
   const spawn = counted && !hookMissing ? readSpawn(session) : null;
   const silent = session.cli === 'vibe' && status === true && !!spawn && spawn.silent === true;
-  const m = isAgentCli(session.cli) || session.cli === 'shell' ? readMemory(session.id) : null;
   if (silent) {
     subagents.reason = 'hook-silent';
   } else if (hookMissing) {
@@ -82,38 +73,7 @@ export async function agentResources(session, { readMemory, readSpawn, settingsO
     const s = spawn;
     subagents = { alive: s.alive, total: s.total, limit: s.limit, unguardedAllows: s.unguardedAllows };
   } else if (session.cli === 'codex') {
-    subagents.total = await codexTotal(session, m != null);
+    subagents.total = await codexTotal(session, isRunning(session.id));
   }
-  const firstFailed = !!m && m.sampledAt == null && m.failed === true;
-  const memory = !m || (m.sampledAt == null && !firstFailed) ? null : {
-    rssBytes: firstFailed ? null : m.rssBytes,
-    peakBytes: firstFailed ? null : m.peakBytes,
-    softBytes: cfg.memorySoftBytes,
-    hardBytes: cfg.memoryHardBytes,
-    // From the limits of this request, so a changed limit shows at once.
-    state: firstFailed ? null : m.rssBytes >= cfg.memoryHardBytes ? PANE_STATE.OVER_HARD : m.rssBytes >= cfg.memorySoftBytes ? PANE_STATE.OVER_SOFT : PANE_STATE.OK,
-    sampledAt: firstFailed ? null : new Date(m.sampledAt).toISOString(),
-    // The last sample failed, so these figures are old.
-    stale: m.failed === true,
-  };
-  return { subagents, memory };
+  return { subagents };
 }
-
-/**
- * The list total (`resourceGuard` of GET /api/agents).
- * @typedef {{ totalRssBytes: number, totalBytes: number, state: string, stale: boolean }} ResourceGuardTotal
- * `stale` is true when the sum cannot be trusted: a pane with a sampler entry
- * has a failed last sample (it may have left the sum), or there are such panes
- * and none has a fresh sample yet. A running pane the sampler has no entry for
- * is not in `panes`, so it does not count here.
- * @param {{ rssBytes: number, state: string }} total
- * @param {{ memoryTotalBytes: number }} instance
- * @param {{ sampledAt: number|null, failed: boolean }[]} panes one reading per pane that has a sampler entry
- * @returns {ResourceGuardTotal}
- */
-export const resourceGuardTotal = (total, instance, panes) => ({
-  totalRssBytes: total.rssBytes,
-  totalBytes: instance.memoryTotalBytes,
-  state: total.state,
-  stale: panes.some((p) => p.failed) || (panes.length > 0 && !panes.some((p) => p.sampledAt != null)),
-});

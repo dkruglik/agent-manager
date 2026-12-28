@@ -340,7 +340,7 @@ export const CLIS = [
   { id: 'remote',   label: 'Remote agent', bin: null,      color: '#5ec2e0', run: null,             cont: null },
   // confirmSubmit: delivered prompts have been left unsubmitted in the
   // composer; sends read it back to confirm the submit (runner.js).
-  { id: 'claude',   label: 'Claude Code', bin: 'claude',   color: '#d97757', resizeMode: 'repaint', processNames: ['claude'],
+  { id: 'claude',   label: 'Claude Code', bin: 'claude',   color: '#d97757', resizeMode: 'repaint',
     run: (f) => withFlags('claude', f),
     cont: (f) => withFlags('claude --continue', f),
     resume: (id, f) => withFlags(`claude --resume ${id}`, f),
@@ -354,7 +354,7 @@ export const CLIS = [
     secrets: ['ANTHROPIC_API_KEY'], setup: setupHint('ANTHROPIC_API_KEY') },
   // The flags go after a subcommand (`resume -m … <id>`): `codex resume`
   // takes its own -m / -c.
-  { id: 'codex',    label: 'Codex',       bin: 'codex',    color: '#5eb6a6', resizeMode: 'repaint', processNames: ['codex*'],
+  { id: 'codex',    label: 'Codex',       bin: 'codex',    color: '#5eb6a6', resizeMode: 'repaint',
     run: (f) => codexCommand(f),
     cont: (f) => codexCommand(withFlags('resume --last', f)),
     resume: (id, f) => codexCommand(`${withFlags('resume', f)} ${id}`),
@@ -395,7 +395,7 @@ export const CLIS = [
   // promptDetector: the placeholder composer row, read from the screen because
   // Cursor hides the terminal cursor (runner.js emptyCursorComposer; captured
   // in test/fixtures/cursor-screens.json). No confirmSubmit: see docs/cursor-agent.md.
-  { id: 'cursor', label: 'Cursor CLI', bin: 'cursor-agent', color: '#8c8c8c', resizeMode: 'repaint', promptDetector: true, processNames: ['cursor-agent'],
+  { id: 'cursor', label: 'Cursor CLI', bin: 'cursor-agent', color: '#8c8c8c', resizeMode: 'repaint', promptDetector: true,
     run: (f) => withFlags('cursor-agent --trust', f),
     resume: (id, f) => withFlags(`cursor-agent --trust --resume ${id}`, f),
     launch: { model: true, flags: ({ model }) => join(model && `--model ${shq(model)}`) },
@@ -417,7 +417,7 @@ export const CLIS = [
   // exists yet, so automatic input is not sent to a booting pane
   // (docs/vibe-agent.md). Model and thinking level are launch flags; the model
   // list comes from Vibe's own catalog cache (model-catalog.js).
-  { id: 'vibe',     label: 'Vibe CLI',    bin: 'vibe',     color: '#f7b955', resizeMode: 'repaint', processNames: ['vibe-rs', 'vibe-app-server', 'vibe-background'],
+  { id: 'vibe',     label: 'Vibe CLI',    bin: 'vibe',     color: '#f7b955', resizeMode: 'repaint',
     run: (f) => withFlags('vibe --trust', f),
     resume: (id, f) => withFlags(`vibe --trust --resume ${shq(id)}`, f),
     // Only the unpinned fallback: runner.commandFor's vibe branch builds the

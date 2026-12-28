@@ -24,8 +24,8 @@ import {
   ensureDirs, cliCatalog, cliById, slugify, workspacePath, cleanRelPath, refreshVersions, PASSIVE_CLIS, isAgentCli, isRemote, launchChoice, chatCredentialValues,
 } from './config.js';
 import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
-import { agentResources, resourceGuardTotal, createCodexTotalCache } from './agent-resources.js';
-import { createResourceGuardKeeper, checkResourceGuard, checkResourceGuardShape, normalizeResourceGuard, checkStoredResourceGuard, RESOURCE_GUARD_DEFAULTS, checkOverride, effectiveResourceGuard, guardSwitchSource } from './resource-guard-config.js';
+import { agentResources, createCodexTotalCache } from './agent-resources.js';
+import { createResourceGuardKeeper, checkResourceGuard, dropRetiredKeys, normalizeResourceGuard, checkStoredResourceGuard, RESOURCE_GUARD_DEFAULTS, checkOverride, effectiveResourceGuard, guardSwitchSource } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
 import { startModelCatalog, launchOptions, refreshModelLists, checkLaunchChoice } from './model-catalog.js';
 import { createSkillsService, skillTargetDirs, retiredSkillTargetDirs } from './skills.js';
@@ -49,7 +49,7 @@ import {
   waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
-  refreshVibePin, adoptVibeSession, setResourceGuardSource, paneMemoryRead, paneMemoryTotal,
+  refreshVibePin, adoptVibeSession, setResourceGuardSource,
 } from './runner.js';
 import { vibeTranscriptPath, vibeTranscriptWithMarker } from './vibe-conversation.js';
 
@@ -1365,12 +1365,11 @@ async function agentEvidence(session, bulk) {
 // 30 s retry while no read was good): these GET paths do no file read. A hand
 // edit applies at the next of those moments.
 const codexTotal = createCodexTotalCache({ roster: subagentRoster });
-const resourcePorts = (instance = resourceGuardKeeper.current()) => ({
-  readMemory: paneMemoryRead,
+const resourcePorts = () => ({
+  isRunning,
   readSpawn: (s) => spawnGuard.read(s),
   spawnInstalled: spawnGuardInstalled,
   spawnDetail: spawnGuardDetail,
-  settingsOf: (s) => effectiveResourceGuard(instance, s.resourceGuard),
   codexTotal,
 });
 
@@ -1382,8 +1381,7 @@ api.get('/api/agents', async (req, res) => {
   const digests = await traceDigests({fresh:true});
   const selfId = String(req.query.from || req.query.self || '').trim() || null;
   const mates = folderMates();
-  const instanceGuard = resourceGuardKeeper.current();
-  const ports = resourcePorts(instanceGuard);
+  const ports = resourcePorts();
   const agents = [];
   const sessions = store.list();
   codexTotal.prune(new Set(sessions.map((s) => s.id)));
@@ -1403,7 +1401,6 @@ api.get('/api/agents', async (req, res) => {
   }
   res.json({
     agents: filterAgentRows(agents, options),
-    resourceGuard: resourceGuardTotal(paneMemoryTotal(), instanceGuard, sessions.map((s) => paneMemoryRead(s.id)).filter(Boolean)),
     activityErrors: agents.filter(row=>row.activityError).map(row=>({id:row.id,code:row.activityError})),
     // Which CLIs a spawn can ask for. `ready` = a credential was found.
     // Remote agents are absent from the spawn list on purpose: creating one
@@ -2367,7 +2364,7 @@ const guardOfFile = (stored) => (stored.unreadable
   : resourceGuardKeeper.normalize(stored.value?.resourceGuard));
 // What a sent resourceGuard is while there is no good value and the stored one is invalid (asked
 // only then). In that state
-// GET /api/config shows the measure-only placeholder (the defaults, guard off), and a form built
+// GET /api/config shows the count-only placeholder (the defaults, guard off), and a form built
 // on it cannot tell "off" from "never chosen". 'echo': the placeholder came back unchanged (the
 // Settings page saves the whole config), so nothing was sent. 'ambiguous': `enabled: false` came
 // with other keys, as an edited limit on that form does; storing it would switch the guard off
@@ -2384,7 +2381,7 @@ const placeholderAnswer = (sent) => {
 };
 // The base a save completes a partial resourceGuard from: the stored value; when
 // that is invalid, the last good one, or, while there never was one, the
-// defaults (never the measure-only placeholder).
+// defaults (never the count-only placeholder).
 const guardBaseOfStored = (stored) => {
   if (!checkStoredResourceGuard(stored?.resourceGuard)) return normalizeResourceGuard(stored?.resourceGuard);
   return resourceGuardKeeper.hasGood() ? resourceGuardKeeper.current() : { ...RESOURCE_GUARD_DEFAULTS };
@@ -2395,7 +2392,7 @@ function loadAmConfig() {
 }
 guardOfFile(readSettingsFile(AM_CONFIG_FILE));
 // Until one read is good (the file is unreadable, or its resourceGuard is
-// invalid) the guard only measures: read the file again every 30 s until one
+// invalid) the guard only counts: read the file again every 30 s until one
 // read is good.
 if (!resourceGuardKeeper.retry()) {
   const retryGuardRead = setInterval(() => { if (resourceGuardKeeper.retry()) clearInterval(retryGuardRead); }, 30_000);
@@ -2430,7 +2427,7 @@ function normalizeAmConfig(saved, guard = resourceGuardKeeper.current()) {
     // Rules for every agent of a CLI, per CLI (agent-permissions.js). Claude
     // reads them on each launch; Cursor has them written to its own file.
     agentPermissions: normalizeAgentPermissions(saved.agentPermissions),
-    // Subagent and memory limits (resource-guard-config.js), already resolved by
+    // Subagent limit (resource-guard-config.js), already resolved by
     // the caller (guardOfFile), so a damaged file never reaches the keeper here.
     resourceGuard: guard,
   };
@@ -2486,9 +2483,9 @@ api.put('/api/config', async (req, res) => {
   const permissionProblem = checkAgentPermissions(b.agentPermissions);
   if (permissionProblem) return res.status(400).json({ code: 'invalid-input', error: permissionProblem });
   // null is refused like any non-object: omit the key to keep the stored value.
-  // Only the shape here: the rules between fields run on the merged object in the commit.
-  const guardProblem = checkResourceGuardShape(b.resourceGuard);
+  const guardProblem = checkResourceGuard(b.resourceGuard);
   if (guardProblem) return res.status(400).json({ code: 'invalid-input', error: guardProblem });
+  const sentGuard = dropRetiredKeys(b.resourceGuard);
   const cfg = {
     artifacts: {
       enabled: !!(b.artifacts?.enabled ?? true),
@@ -2514,23 +2511,20 @@ api.put('/api/config', async (req, res) => {
   try {
     // A partial resourceGuard is completed from the STORED one, and an omitted
     // one keeps it: a client must not reset what it did not send. The stored
-    // value is read inside the revision-guarded commit, then the whole is checked.
+    // value is read inside the revision-guarded commit.
     commit = commitSettings(AM_CONFIG_FILE, cfg, baseOf(req), (stored) => {
       storedGuardInvalid = !!checkStoredResourceGuard(stored?.resourceGuard);
       // No good value yet and none sent: the stored (invalid) one stays as it is,
       // so the operator still sees the problem; nothing is derived from the placeholder.
       if (checkStoredResourceGuard(stored?.resourceGuard) && !resourceGuardKeeper.hasGood()) {
-        const sent = b.resourceGuard === undefined ? 'echo' : placeholderAnswer(b.resourceGuard);
+        const sent = sentGuard === undefined ? 'echo' : placeholderAnswer(sentGuard);
         if (sent === 'ambiguous') return { refused: { status: 400, body: { code: 'invalid-input', error: GUARD_PLACEHOLDER_REFUSAL } } };
         if (sent === 'echo') {
           cfg.resourceGuard = stored.resourceGuard;
           return cfg;
         }
       }
-      const merged = { ...guardBaseOfStored(stored), ...b.resourceGuard };
-      const problem = checkResourceGuard(merged);
-      if (problem) return { refused: { status: 400, body: { code: 'invalid-input', error: problem } } };
-      cfg.resourceGuard = normalizeResourceGuard(merged);
+      cfg.resourceGuard = normalizeResourceGuard({ ...guardBaseOfStored(stored), ...sentGuard });
       return cfg;
     });
     if (!commit.refused) {
@@ -4095,14 +4089,13 @@ api.put('/api/sessions/:id', (req, res) => {
   res.json(store.update(existing.id, { name: name.trim() }));
 });
 
-// Per-agent override of the resource guard: { maxLiveSubagents?, memorySoftBytes?,
-// memoryHardBytes? }, or null to clear. Refused when the merged result breaks a rule.
+// Per-agent override of the resource guard: { maxLiveSubagents }, or null to clear.
 api.put('/api/agents/:id/resource-guard', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
-  const body = req.body === undefined ? null : req.body;
+  const body = req.body === undefined ? null : dropRetiredKeys(req.body);
   const instance = resourceGuardKeeper.current();
-  const problem = body === null ? null : checkOverride(body, instance);
+  const problem = body === null ? null : checkOverride(body);
   if (problem) return res.status(400).json({ code: 'invalid-input', error: problem });
   store.update(s.id, { resourceGuard: body === null ? undefined : body });
   res.json({ resourceGuard: body, effective: effectiveResourceGuard(instance, body) });
