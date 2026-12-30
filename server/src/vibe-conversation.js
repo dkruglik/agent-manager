@@ -52,7 +52,10 @@ function vibeJournalFilesIn(root, id) {
  *  later name, and the lexical last is only the fallback when no stat
  *  succeeded. */
 export function vibeNewestJournal(id, env = process.env) {
-  const files = vibeJournalFiles(id, env);
+  return newestOf(vibeJournalFiles(id, env));
+}
+
+function newestOf(files) {
   if (!files.length) return null;
   let newest = files[files.length - 1];
   let newestMtime = -1;
@@ -118,6 +121,8 @@ const vibeFsError = (e, p, id) => {
 };
 const vibeLogged = new Set();
 
+const hasRecords = (f) => { try { return fs.statSync(f).size > 0; } catch { return false; } };
+
 export async function vibeTranscriptPath(id, env = process.env) {
   if (typeof id !== 'string' || !UUID_RE.test(id)) return null;
   const isFile = async (p) => {
@@ -125,17 +130,17 @@ export async function vibeTranscriptPath(id, env = process.env) {
       return VIBE_TRANSIENT.has(vibeFsError(e, p, id)) ? null : false;
     }
   };
-  const known = vibePaths.get(id);
-  if (known) {
-    const k = await isFile(known);
-    if (k !== false) return known;
-    vibePaths.delete(id);
-  }
-  const file = vibeNewestJournal(id, env);
+  // The newest journal wins over the known one: Vibe starts a new one during a turn. The
+  // empty one it leaves at the end of a turn shows nothing, so one with records goes first.
+  const files = vibeJournalFiles(id, env);
+  const file = newestOf(files.filter(hasRecords)) || newestOf(files);
   if (file && (await isFile(file)) !== false) {
     vibePaths.set(id, file);
     return file;
   }
+  const known = vibePaths.get(id);
+  if (known && (await isFile(known)) !== false) return known;
+  vibePaths.delete(id);
   return null;
 }
 
@@ -216,10 +221,15 @@ export async function vibeTranscriptWithMarker({
 
 // ---------- journal record shapes (shared by the reader and delegations) ----------
 
+/** A core_input record's input: Vibe 3.2.9 wraps it in `command`, 3.1.5 did not. */
+function vibeInput(record) {
+  if (record?.type !== 'core_input') return null;
+  return record.payload?.input?.command ?? record.payload?.input ?? null;
+}
+
 /** A journal core_input record's user text, or null when it is not one. */
 export function vibeUserText(record) {
-  if (!record || record.type !== 'core_input') return null;
-  const input = record.payload?.input;
+  const input = vibeInput(record);
   if (!input || input.type !== 'user_message') return null;
   const items = Array.isArray(input.content) ? input.content : [];
   const text = items.filter((c) => c?.type === 'text').map((c) => c.text || '').join('\n').trim();
@@ -228,25 +238,42 @@ export function vibeUserText(record) {
 
 /** The client message id a core_input record carries (for chunk timestamps). */
 export function vibeUserMessageId(record) {
-  if (!record || record.type !== 'core_input') return null;
-  const items = Array.isArray(record.payload?.input?.content) ? record.payload.input.content : [];
+  const input = vibeInput(record);
+  const items = Array.isArray(input?.content) ? input.content : [];
   return items.map((c) => c?._meta?.vibe_client_message_id).find((v) => typeof v === 'string') || null;
 }
 
-/** A journal action_result record's model result ({finish_reason, parts}), or null. */
+/** A journal action_result record's model result ({finish_reason, parts}), or null (a hook or a tool result). */
 export function vibeActionResult(record) {
   if (!record || record.type !== 'action_result') return null;
-  return record.payload?.result?.result || null;
+  const res = record.payload?.result?.result;
+  return res?.finish_reason || Array.isArray(res?.parts) ? res : null;
 }
 
-/** One result part's text content. */
+/** The approval a record opens ({id, at}) or answers ({id, answered:true}), or null. */
+export function vibeApproval(record) {
+  const p = record?.payload;
+  if (typeof p?.callback_id !== 'string') return null;
+  if (record.type === 'callback_resolved') return { id: p.callback_id, answered: true };
+  if (record.type !== 'callback_registered' || p.kind !== 'approval') return null;
+  return { id: p.callback_id, at: Number(p.routing?.createdAt) || 0 };
+}
+
+/** One result part's text content; reasoning is not an answer. 3.2.9 puts `text` on the part itself. */
 export function vibePartText(part) {
+  if (part?.type === 'reasoning') return '';
+  if (part?.type === 'text') return part.text || '';
   const items = Array.isArray(part?.content) ? part.content : [];
   return items.filter((c) => c?.type === 'text').map((c) => c.text || '').join('\n');
 }
 
 /** One result part's tool call ({name, input}), or null. */
 export function vibePartTool(part) {
+  if (part?.type === 'tool_call') {
+    let input = part.arguments_json ?? null;
+    try { input = JSON.parse(input); } catch { /* shown as Vibe wrote it */ }
+    return { name: part.name || 'tool', input };
+  }
   const items = Array.isArray(part?.content) ? part.content : [];
   const c = items.find((x) => x?.type === 'tool_call' || x?.type === 'tool_use');
   return c ? { name: c.name || 'tool', input: c.input ?? c.arguments ?? null } : null;

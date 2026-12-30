@@ -280,3 +280,66 @@ test('a checkpoint that is missing, half written or names a path outside the ses
   scanEvidence(s.job);
   assert.equal(s.job.evidence.outcome, 'completed');
 });
+
+// ---------- Vibe 3.2.9 journal shapes (recorded from live sessions, 2026-12-30) ----------
+const LIVE = fs.readFileSync(new URL('./fixtures/vibe-journal-3.2.9.jsonl', import.meta.url), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const LIVE_PROMPT = 'check the diff\n\n[AM delegation 123e4567-e89b-12d3-a456-426614174000]';
+const asked = (id, createdAt) => ({ type: 'callback_registered', payload: { callback_id: id, kind: 'approval', routing: { callbackId: id, createdAt } } });
+const answered = (id) => ({ type: 'callback_resolved', payload: { callback_id: id, state: 'resolved', result: { output: { type: 'approval', decision: { type: 'approve' } } } } });
+
+test('a 3.2.9 turn is matched in the journal and answers without its reasoning', () => {
+  const s = vibeSession(LIVE_PROMPT);
+  s.journal(1, LIVE.slice(0, 5));
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.matched, true);
+  assert.equal(s.job.evidence.outcome, undefined);
+  s.journal(1, LIVE);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.outcome, 'completed');
+  assert.equal(s.job.evidence.answer, 'Reading the diff. No findings.');
+});
+
+test('an open approval is recorded with its time, and cleared once every one is answered', () => {
+  const s = vibeSession(LIVE_PROMPT), records = [...LIVE.slice(0, 4), asked('a1', 2000), asked('a2', 1000)];
+  s.journal(1, records);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.blockedSince, 1000);
+  s.journal(1, [...records, answered('a2')]);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.blockedSince, 2000);
+  s.journal(1, [...records, answered('a2'), answered('a1')]);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.blockedSince, undefined);
+  assert.equal(s.job.evidence.outcome, undefined);
+});
+
+test('an open approval survives a new journal until it is answered there', () => {
+  const s = vibeSession(LIVE_PROMPT);
+  s.journal(1, [...LIVE.slice(0, 4), asked('a1', 1000)]);
+  scanEvidence(s.job);
+  s.journal(2, [LIVE[4]]);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.blockedSince, 1000);
+  s.journal(2, [LIVE[4], answered('a1')]);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.blockedSince, undefined);
+});
+
+test('a later model step clears an approval whose answer was never read', () => {
+  const s = vibeSession(LIVE_PROMPT);
+  s.journal(1, [...LIVE.slice(0, 4), asked('a1', 1000)]);
+  scanEvidence(s.job);
+  s.journal(2, [LIVE[4], LIVE[3]]);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.blockedSince, undefined);
+});
+
+test('an approval already open when the checkpoint gives the match is still seen', () => {
+  const s = vibeSession(LIVE_PROMPT);
+  s.journal(9, [LIVE[3], asked('a1', 1000)]);
+  s.checkpoint(8, { status: 'in_progress' });
+  scanEvidence(s.job);
+  scanEvidence(s.job);
+  assert.equal(s.job.evidence.matched, true);
+  assert.equal(s.job.evidence.blockedSince, 1000);
+});

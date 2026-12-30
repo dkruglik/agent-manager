@@ -137,6 +137,32 @@ const actOut2 = [];
 await traces.__normalizeVibeForTest(actFile, actOut2);
 check('a trailing receipt after a stop is waiting', actOut2.activity, 'waiting');
 
+console.log('\nvibe 3.2.9 record shapes');
+
+const LIVE = fs.readFileSync(new URL('./fixtures/vibe-journal-3.2.9.jsonl', import.meta.url), 'utf8');
+const live = traces.__parseVibeForTest(LIVE);
+check('the prompt is counted once', live.stats.prompts, 1);
+check('the tool call is counted by name', JSON.stringify(live.stats.tools), JSON.stringify({ bash: 1 }));
+check('a hook record after the stop leaves the turn ended', live.digest.running, false);
+const midTurn = traces.__parseVibeForTest(LIVE.split('\n').slice(0, 5).join('\n') + '\n');
+check('a tool result after an in-flight step is still running', midTurn.digest.running, true);
+
+const ID29 = '3f2b8c1e-5a4d-4e6f-9b7a-1c2d3e4f5a6c';
+const live1 = put(ID29, LIVE);
+check('the journal with the turn is located', await vibeTranscriptPath(ID29), live1);
+const live2 = path.join(path.dirname(live1), '0000000000000002.jsonl');
+fs.writeFileSync(live2, '');
+check('the empty journal left at the end of a turn is skipped', await vibeTranscriptPath(ID29), live1);
+const t29 = await traces.readTrace({ id: 'am-v29', cli: 'vibe', sessionUuid: ID29 });
+const blocks29 = t29.turns.flatMap((m) => m.blocks);
+check('the panel shows the prompt', t29.turns[0].role, 'user');
+check('the panel shows the command', blocks29.find((b) => b.type === 'tool_use')?.text, 'git diff');
+check('the panel shows no reasoning as an answer', blocks29.some((b) => /thoughts/.test(b.text || '')), false);
+check('the panel reads as waiting', t29.activity, 'waiting');
+fs.writeFileSync(live2, LIVE);
+fs.utimesSync(live2, new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+check('a newer journal with records replaces the older one', await vibeTranscriptPath(ID29), live2);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 
 process.exit(fail ? 1 : 0);

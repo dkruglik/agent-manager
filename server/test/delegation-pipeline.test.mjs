@@ -139,5 +139,23 @@ test("a denied spawn in a Vibe child's journal leaves the delegation completed, 
   await h.d.tick();
   const view = h.d.get(id, 'parent');
   assert.equal(view.outcome, 'completed', view.outcomeReason);
-  assert.equal(view.result, 'vibe done');
+  assert.equal(view.result, 'Spawning a helper.vibe done');
+});
+
+test('a Vibe permission request blocks the delegation only after a minute without an answer', async t => {
+  const h = harness(t, 'vibe');
+  let now = 1000;
+  h.d.now = () => now;
+  const asked = {type: 'callback_registered', payload: {callback_id: 'a1', kind: 'approval', routing: {callbackId: 'a1', createdAt: 1000}}};
+  const {id} = await h.d.create('parent', 'target', {requestId: randomUUID(), text: 'review the diff'});
+  fs.appendFileSync(h.file, line(asked));
+  await h.d.tick();
+  now = 60_999;
+  await h.d.tick();
+  assert.equal(h.d.get(id, 'parent').outcome, null);
+  now = 61_000;
+  await h.d.tick();
+  const view = h.d.get(id, 'parent');
+  assert.equal(view.outcome, 'blocked');
+  assert.equal(view.outcomeReason, 'input-required');
 });
