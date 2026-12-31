@@ -259,6 +259,53 @@ export function vibeApproval(record) {
   return { id: p.callback_id, at: Number(p.routing?.createdAt) || 0 };
 }
 
+const APPROVAL_POLL_MS = 1000;
+
+/**
+ * A pane's open permission request as its journal records it, for the
+ * input-required tracker: () => {kind, source, token} or null. Reads only what
+ * was added since the last call, at most once a second. A request made before
+ * `since` (this launch) belongs to a run that has ended and is not on screen.
+ */
+export function vibeApprovalPoll(sessionId, { since = 0, env = process.env, now = Date.now } = {}) {
+  let id = null, open = new Map(), offsets = new Map(), readAt = -Infinity;
+  const read = (file) => {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const { size } = fs.fstatSync(fd);
+      const from = offsets.get(file) || 0;
+      if (size <= from) return;
+      const buf = Buffer.alloc(size - from);
+      const end = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, from)).lastIndexOf(10);
+      if (end < 0) return;
+      offsets.set(file, from + end + 1);
+      for (const line of buf.subarray(0, end).toString('utf8').split('\n')) {
+        if (!line.includes('"callback_') && !line.includes('"finish_reason"')) continue;
+        let record;
+        try { record = JSON.parse(line); } catch { continue; }
+        const approval = vibeApproval(record);
+        if (approval?.answered) open.delete(approval.id);
+        else if (approval && approval.at >= since) open.set(approval.id, approval.at);
+        else if (vibeActionResult(record)) open.clear(); // the model goes on only when every request is settled
+      }
+    } finally { fs.closeSync(fd); }
+  };
+  return () => {
+    const current = sessionId();
+    if (current !== id) { id = current; open = new Map(); offsets = new Map(); readAt = -Infinity; }
+    const time = now();
+    if (id && time - readAt >= APPROVAL_POLL_MS) {
+      readAt = time;
+      // Vibe keeps two journals; the older one can still hold an unread answer.
+      for (const file of vibeJournalFiles(id, env).slice(-2)) {
+        try { read(file); } catch (e) { if (e.code !== 'ENOENT') vibeFsError(e, file, id); }
+      }
+    }
+    const [token] = open.keys();
+    return token === undefined ? null : { kind: 'permission', source: 'vibe-journal', token };
+  };
+}
+
 /** One result part's text content; reasoning is not an answer. 3.2.9 puts `text` on the part itself. */
 export function vibePartText(part) {
   if (part?.type === 'reasoning') return '';

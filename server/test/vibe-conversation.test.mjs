@@ -11,7 +11,7 @@ import os from 'node:os';
 
 import path from 'node:path';
 
-import { vibeSessionForPid, vibeRepin, vibeTranscriptWithMarker, vibeUserText, vibeActionResult, vibePartTool, vibeNewestJournal } from '../src/vibe-conversation.js';
+import { vibeSessionForPid, vibeRepin, vibeTranscriptWithMarker, vibeUserText, vibeActionResult, vibePartTool, vibeNewestJournal, vibeApprovalPoll } from '../src/vibe-conversation.js';
 
 const A = 'f4c51f89-1111-4222-8333-444455556666';
 
@@ -142,4 +142,72 @@ test('journal record shapes', () => {
   assert.equal(vibeActionResult(res).finish_reason, 'tool_call');
   assert.deepEqual(vibePartTool(vibeActionResult(res).parts[0]), { name: 'bash', input: { command: 'ls' } });
   assert.equal(vibeActionResult(user), null);
+});
+
+// ---------- the pane's open permission request ----------
+const rec = (r) => JSON.stringify(r) + '\n';
+const asked = (id, createdAt) => rec({ type: 'callback_registered', payload: { callback_id: id, kind: 'approval', routing: { createdAt } } });
+const answered = (id) => rec({ type: 'callback_resolved', payload: { callback_id: id, state: 'resolved' } });
+const modelStep = rec({ type: 'action_result', payload: { result: { result: { finish_reason: 'tool_call', parts: [] } } } });
+function approvalFixture(since = 0) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-approval-'));
+  const dir = path.join(home, '.vibe', 'logs', 'session', 'unified', A, 'journal');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = (n) => path.join(dir, `${String(n).padStart(16, '0')}.jsonl`);
+  let time = 0;
+  const poll = vibeApprovalPoll(() => A, { since, env: { HOME: home }, now: () => (time += 5000) });
+  return { file, poll, add: (n, text) => fs.appendFileSync(file(n), text), token: () => poll()?.token ?? null };
+}
+
+test('an open approval is reported until it is answered, each with its own token', () => {
+  const f = approvalFixture();
+  assert.equal(f.poll(), null);
+  f.add(1, asked('a1', 1000));
+  assert.deepEqual(f.poll(), { kind: 'permission', source: 'vibe-journal', token: 'a1' });
+  f.add(1, asked('a2', 2000));
+  assert.equal(f.token(), 'a1');
+  f.add(1, answered('a1'));
+  assert.equal(f.token(), 'a2');
+  f.add(1, answered('a2'));
+  assert.equal(f.token(), null);
+});
+
+test('a half-written record is read once it is complete', () => {
+  const f = approvalFixture(), text = asked('a1', 1000);
+  f.add(1, text.slice(0, 40));
+  assert.equal(f.token(), null);
+  f.add(1, text.slice(40));
+  assert.equal(f.token(), 'a1');
+});
+
+test('an approval stays open across a new journal, and its answer there or a later model step ends it', () => {
+  for (const end of [answered('a1'), modelStep]) {
+    const f = approvalFixture();
+    f.add(1, asked('a1', 1000));
+    assert.equal(f.token(), 'a1');
+    f.add(2, '');
+    fs.rmSync(f.file(1));
+    assert.equal(f.token(), 'a1');
+    f.add(2, end);
+    assert.equal(f.token(), null);
+  }
+});
+
+test('a request left open by an earlier run of the pane is not reported', () => {
+  const f = approvalFixture(5000);
+  f.add(1, asked('old', 4000));
+  assert.equal(f.token(), null);
+  f.add(1, asked('new', 6000));
+  assert.equal(f.token(), 'new');
+});
+
+test('a pane that moves to another session drops the request of the old one', () => {
+  const f = approvalFixture();
+  f.add(1, asked('a1', 1000));
+  let id = A, time = 0;
+  const home = path.resolve(f.file(1), '../../../../../../..');
+  const poll = vibeApprovalPoll(() => id, { env: { HOME: home }, now: () => (time += 5000) });
+  assert.equal(poll()?.token, 'a1');
+  id = B;
+  assert.equal(poll(), null);
 });

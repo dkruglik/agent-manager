@@ -11,7 +11,7 @@ import fsp from 'node:fs/promises';
 import { remoteState, setPaused } from './remote.js';
 import { fxSessionForPid } from './fx-process.js';
 import { cursorChatForPid, cursorRepin } from './cursor-conversation.js';
-import { vibeSessionForPid, vibeRepin, vibeSessionDir, vibeHome } from './vibe-conversation.js';
+import { vibeSessionForPid, vibeRepin, vibeSessionDir, vibeHome, vibeApprovalPoll } from './vibe-conversation.js';
 import { procIdentity } from './proc-util.js';
 import { cliById, cliVersion, isRemote, launchFlags, INTERNAL_HOST, PORT, STATE_DIR, WORKSPACES_DIR } from './config.js';
 import { update, list } from './sessions.js';
@@ -2082,6 +2082,9 @@ function nativeInputPoll(session, host) {
   if (session.cli === 'cursor') {
     return cursorNativePoll(() => host.vt.getVisibleText(),
       (message) => console.error(`[runner] cursor screen read failed for ${session.id}: ${message}`));
+  }
+  if (session.cli === 'vibe') {
+    return vibeApprovalPoll(() => list().find((s) => s.id === session.id)?.sessionUuid, { since: host.startedAt });
   }
   return null;
 }

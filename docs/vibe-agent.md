@@ -106,8 +106,9 @@ target a Vibe pane, like the Cursor child; Vibe is never a parent.
 
 ## Not done yet
 
-- **Screen-based input-required.** No captured Vibe screens exist yet, so the
-  entry has no `promptDetector`/`confirmSubmit` and no native screen poll;
+- **Screen-based input.** A permission request is read from the journal
+  (`vibeApprovalPoll`), so the pane shows that it needs input. No captured Vibe screens exist yet, so the
+  entry has no `promptDetector`/`confirmSubmit`;
   automatic input to a booting pane is skipped (the sender says so) instead of
   guessed. Capture `server/test/fixtures/vibe-screens.json` from a real pane to
   add it, like `cursor-screens.json`.

@@ -153,7 +153,8 @@ export class Delegations {
             if(!j.evidence.outcome && j.evidence.matched && j.evidence.caughtUp) {
               const state=await this.state(j.targetId);
               if(terminal.has(j.state))continue;
-              if(state==='input-required' || state==='needs-input' || j.evidence.blocked || approvalOverdue(j.evidence,this.now())){j.evidence.outcome='blocked';j.evidence.reason='input-required';}
+              // Vibe's pane shows a request at once; its delegation waits for an answer first (approvalOverdue).
+              if((state==='input-required' && j.cli!=='vibe') || state==='needs-input' || j.evidence.blocked || approvalOverdue(j.evidence,this.now())){j.evidence.outcome='blocked';j.evidence.reason='input-required';}
               else if(state==='stopped'){j.evidence.outcome='failed';j.evidence.reason='process-stopped-without-result';}
             }
             // A restored dispatch-in-flight is observed, never replayed to a PTY.

@@ -149,6 +149,7 @@ test('a Vibe permission request blocks the delegation only after a minute withou
   const asked = {type: 'callback_registered', payload: {callback_id: 'a1', kind: 'approval', routing: {callbackId: 'a1', createdAt: 1000}}};
   const {id} = await h.d.create('parent', 'target', {requestId: randomUUID(), text: 'review the diff'});
   fs.appendFileSync(h.file, line(asked));
+  h.state.target = 'input-required'; // the pane shows the request at once
   await h.d.tick();
   now = 60_999;
   await h.d.tick();
