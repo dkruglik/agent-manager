@@ -164,6 +164,7 @@ export async function scanEvidence(job) {
   if(job.cli==='vibe')return scanVibe(job);
   const c=job.cursor;
   await withTrace(c.file,async(handle,s)=>{
+    if(c.chat && c.dev===undefined){c.dev=s.dev;c.ino=s.ino;c.offset=0;} // pinned by id before the file existed (F7)
     if(s.dev!==c.dev || s.ino!==c.ino || s.size<c.offset)throw fail('delegation-trace-changed','Native trace changed.');
     const bytes=Math.min(s.size-c.offset,4*1024*1024),buf=Buffer.alloc(bytes);
     await handle.read(buf,0,bytes,c.offset);const end=buf.lastIndexOf(10);

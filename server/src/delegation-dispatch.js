@@ -98,6 +98,11 @@ const SCANNABLE=new Set(['watching','dispatching','dispatch-uncertain']);
  */
 export async function targetGone(d,j) {
   if(j.targetGone)return true;
+  if(!j.evidence.outcome && SCANNABLE.has(j.state) && j.cursor?.chat && !j.cursor.file){ // pinned by id: the file may be there by now
+    try {j.cursor.file=await d.bounded(()=>d.locate(j.cli,j.cursor.chat)) || null;}
+    catch(e) {logOnce('delegation-locate:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
+    if(TERMINAL_STATES.has(j.state))return false;
+  }
   if(!j.evidence.outcome && SCANNABLE.has(j.state) && (j.cursor?.file || j.vibe?.session)){
     const waited=d.scanPending.has(j.id); // a hung read is awaited in one more pass, then decided without
     if(!await d.scanBounded(j) && !waited)return false;
@@ -157,17 +162,42 @@ export async function detach(d,run) {
   await Promise.race([p,new Promise(r=>setImmediate(r))]);
 }
 
+/** A Claude pin made by `sessionUuid` before its transcript exists: a pane that may still show a login or update dialog. */
+export const latePin=p=>p.cli==='claude' && !!p.cursor?.chat && !p.cursor.file;
+// A spawned job and a late-pinned one (`promptGated`) are typed only into a pane that positively shows an empty
+// prompt (F7), never one that is merely quiet.
+const promptMissing=(d,j)=>!!(j.spawned || j.promptGated) && d.promptReady?.(j.targetId)!==true;
+
+// A stopped gated target is started and typed into on a later pass. Each start counts as a dispatch attempt with
+// its backoff, so a pane that exits at once is not started on every tick.
+async function startGated(d,j) {
+  if((j.dispatchAttempt||0)>=MAX_DISPATCH_ATTEMPTS)return resolveUnconfirmed(d,j);
+  d.assertWritable();
+  j.dispatchAttempt=(j.dispatchAttempt||0)+1;j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);d.save(j);
+  try {await d.ensureRunning(j.targetId);}
+  catch(e) {logOnce('delegation-start:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id,targetId:j.targetId});}
+}
+
 /** The tick's re-dispatch of a `dispatch-pending` job. Never types after expiry or when the target is not resting. */
 export async function redispatch(d,j) {
   if(d.now()>=j.expiresAt || d.now()<(j.dispatchRetryAt||0) || d.attemptingElsewhere(j.targetId))return;
-  if(!['waiting','idle','stopped','unloaded'].includes(await d.state(j.targetId)))return;
+  const state=await d.state(j.targetId);
+  if(!['waiting','idle','stopped','unloaded'].includes(state))return;
   if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || d.creating.has(j.targetId) || d.attemptingElsewhere(j.targetId) || !d.valid(j))return;
+  if(promptMissing(d,j)){ // without both ports nothing can show the prompt: the job waits for its expiry
+    if((state==='stopped' || state==='unloaded') && d.promptReady && d.ensureRunning)await startGated(d,j);
+    return;
+  }
   d.assertWritable();
   const payload=j.dispatchPayload;
   if(typeof payload!=='string')return;
   d.creating.set(j.targetId,{id:j.id,parentId:j.parentId,targetId:j.targetId});
   await detach(d,(async()=>{
-    try {if(await repin(d,j,payload))await attemptDispatch(d,j,payload);}
+    try {
+      if(!await repin(d,j,payload))return;
+      if(promptMissing(d,j))d.save(j); // the re-pin turned out late: remembered for the next pass and a restart
+      else await attemptDispatch(d,j,payload);
+    }
     catch(e) {
       logOnce('delegation-redispatch:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});
       // Back off instead of re-running prepare on every tick; best effort, the next tick retries it anyway.
@@ -207,9 +237,10 @@ async function repin(d,j,payload) {
   if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false;
   if(r?.busy){j.dispatchRetryAt=d.now()+backoffMs(1);d.save(j);return false;} // still working: no attempt is counted
   j.expectedHash=hash(r.expectedText.trim());j.cursor=r.cursor;
+  if(r.cli)j.cli=r.cli;
+  if(latePin({cli:j.cli,cursor:j.cursor}))j.promptGated=true;else delete j.promptGated;
   if(r.vibe)j.vibe=r.vibe;else delete j.vibe;
   if(r.senderName!==undefined)j.senderName=r.senderName;
-  if(r.cli)j.cli=r.cli;
   if(r.tier==='state')j.tier='state';else delete j.tier;
   d.assertWritable();
   return true;

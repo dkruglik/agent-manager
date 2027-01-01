@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
-import { makePrepare, makeNotify, dispatchText } from '../src/delegation-ports.js';
+import { makePrepare, makeNotify, makeLocate, dispatchText } from '../src/delegation-ports.js';
 
 const sessions = {
   vibe: { id: 'vibe', cli: 'vibe', name: 'v', sessionUuid: 'vs' }, cursor: { id: 'cursor', cli: 'cursor', name: 'u', sessionUuid: 'cs' },
@@ -159,4 +159,25 @@ test('notify: a shared Codex parent is handed the stored sender, in the shape ag
   await f.notify(f.job('shared', JSON.stringify(identity)), () => {});
   assert.equal(JSON.stringify(f.sent[0][3].source), JSON.stringify(identity));
   assert.equal(f.sent[0][2], 'child');
+});
+
+// ---- the Claude late pin and locate (F7) ------------------------------------------------
+test('prepare: a Claude target with a sessionUuid and no transcript is pinned by that id', async () => {
+  const { prepare } = prepareFixture({ store: { get: (id) => id === 'claude' ? { ...sessions.claude, sessionUuid: 'u-1' } : sessions[id] }, traceLocation: async () => null });
+  const p = await prepare('vibe', 'claude', 'do');
+  assert.deepEqual([p.cursor, p.vibe], [{ file: null, chat: 'u-1', offset: 0 }, undefined]);
+});
+
+test('prepare: a Claude target with a transcript is pinned as before, without a chat', async () => {
+  const { prepare } = prepareFixture({ store: { get: (id) => id === 'claude' ? { ...sessions.claude, sessionUuid: 'u-1' } : sessions[id] }, traceCheckpoint: (file) => ({ file, size: 0 }) });
+  assert.deepEqual((await prepare('vibe', 'claude', 'do')).cursor, { file: '/sqlite.db', size: 0 });
+});
+
+test('locate: Claude is found by its id across project folders, Cursor and Vibe as before', async () => {
+  const asked = [];
+  const locate = makeLocate({ traceLocation: async (s) => { asked.push(s); return s.sessionUuid === 'u-1' ? { path: '/c.jsonl' } : null; },
+    cursorTranscriptPath: async (id) => '/cursor/' + id, vibeTranscriptPath: async (id) => '/vibe/' + id });
+  assert.deepEqual([await locate('claude', 'u-1'), await locate('claude', 'u-2'), await locate('cursor', 'c'), await locate('vibe', 'v')],
+    ['/c.jsonl', null, '/cursor/c', '/vibe/v']);
+  assert.deepEqual(asked[0], { cli: 'claude', sessionUuid: 'u-1' });
 });

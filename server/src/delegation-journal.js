@@ -35,7 +35,7 @@ function readJob(dir,name) {
 }
 
 // Left by a write the process did not finish. A younger one may belong to a write still in flight.
-function removeOldTmp(dir,names) {
+export function removeOldTmp(dir,names) {
   for(const name of names.filter(n=>n.endsWith('.tmp'))) {
     const file=path.join(dir,name);
     try {if(Date.now()-fs.lstatSync(file).mtimeMs>TMP_AGE_MS)fs.unlinkSync(file);}

@@ -3,8 +3,11 @@
 import path from 'node:path';
 import {ApiError} from './api-errors.js';
 import {isRemote} from './config.js';
-import {delegationSupported,needsTrace,targetTier} from './delegation-capabilities.js';
+import {delegationSupported,needsTrace,targetTier,promptable,spawnNotifyCli} from './delegation-capabilities.js';
 import {delegationResultText} from './delegations.js';
+import {reserve,moveReservation,spawnKey} from './delegation-spawn.js';
+import {jobKey,checkInput} from './delegation-text.js';
+import {logOnce,codeOf} from './log-once.js';
 import {notifyOnce} from './delegation-delivery.js';
 
 const BYTES=/[\x00-\x1f\x7f\[\]]/g;
@@ -24,12 +27,28 @@ function storedSource(job) {
   return {id:o.id,sessionUuid:text(o.sessionUuid),name:text(o.name),cli:text(o.cli),threadId:isId(o.threadId) ? o.threadId : null,binding:text(o.binding)};
 }
 
+const unsupported=()=>new ApiError(409,'delegation-unsupported','Follow-up requires a promptable parent pane (not a remote agent) and a promptable target pane or shared Codex.');
+
+/** The parent's half of the capability rule, for `precheck` and `prepare`: it must be able to receive the callback. */
+export function makeCheckParent({store,shared,codexInput}) {
+  return parentId=>{
+    const parent=store.get(parentId);
+    if(!promptable(parent))throw unsupported();
+    if(shared(parent))codexInput.context(parentId);
+  };
+}
+
+/** The `locate` port: the transcript of a pin that has no file yet. A Claude file is looked for by id in every project folder. */
+export function makeLocate({traceLocation,cursorTranscriptPath,vibeTranscriptPath}) {
+  return async(cli,id)=>cli==='claude' ? (await traceLocation({cli,sessionUuid:id}))?.path ?? null : cli==='vibe' ? vibeTranscriptPath(id) : cursorTranscriptPath(id);
+}
+
 export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refreshVibePin,sharedCodexRollout,cursorTranscriptPath,vibeTranscriptPath,traceLocation,traceCheckpoint}) {
+  const checkParent=makeCheckParent({store,shared,codexInput});
   return async(parentId,targetId,payload)=>{
     const parent=store.get(parentId),target=store.get(targetId);
-    if(!delegationSupported(parent,target,shared))
-      throw new ApiError(409,'delegation-unsupported','Follow-up requires a promptable parent pane (not a remote agent) and a promptable target pane or shared Codex.');
-    if(shared(parent))codexInput.context(parentId);
+    if(!delegationSupported(parent,target,shared))throw unsupported();
+    checkParent(parentId);
     const isShared=shared(target);
     // A working target is not a refusal: the job is queued and pinned when it rests (REQ-13, REQ-14).
     if(!IDLE.includes(await state(targetId)))return {busy:true,cli:target.cli,tier:targetTier(target,shared)};
@@ -44,12 +63,14 @@ export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refr
     // Only a transcript-tier target has a native trace to pin; a sqlite-backed trace is never checkpointed.
     const traced=needsTrace(target,shared);
     const file=!traced ? null : isShared ? await sharedCodexRollout(target) : chat ? await cursorTranscriptPath(chat) : vibe ? await vibeTranscriptPath(vibe) : (await traceLocation(store.get(targetId)))?.path;
-    if(traced&&!file&&!chat&&!vibe)throw new ApiError(409,'delegation-trace','A pinned existing native trace is required before delegation.');
+    // A fresh Claude pane (`--session-id`) writes its transcript with the first message: pin it by that id (F7).
+    const late=!isShared&&target.cli==='claude'&&!file ? target.sessionUuid : null;
+    if(traced&&!file&&!chat&&!vibe&&!late)throw new ApiError(409,'delegation-trace','A pinned existing native trace is required before delegation.');
     const name=String(source.name||source.id).replace(BYTES,' ');
     const expectedText=isShared ? `[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${payload}` : `[message from ${parent.name}:] ${payload}`;
     const checkpoint=file ? await traceCheckpoint(file) : {file:null};
     return {cli:target.cli,senderName:isShared ? name : parent.name,tier:targetTier(target,shared),expectedText,
-      cursor:chat ? {...checkpoint,chat} : (!vibe ? checkpoint : undefined),
+      cursor:chat ? {...checkpoint,chat} : late ? {file:null,chat:late,offset:0} : (!vibe ? checkpoint : undefined),
       vibe:vibe ? {...checkpoint,session:vibe,chat:vibe} : undefined};
   };
 }
@@ -76,3 +97,92 @@ export function makeNotify({store,shared,codexInput,deliver,dir}) {
 
 /** The text typed into a non-shared target: the name hashed at prepare time, so a rename cannot break the transcript match. */
 export function dispatchText(job,parentName,payload,sharedTarget) {return sharedTarget?payload:`[message from ${job.senderName??parentName}:] ${payload}`;}
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const READY_TIMEOUT_MS=30000,READY_POLL_MS=250;
+// An ApiError of a later step carries the session id, so the caller can act on the agent that now exists.
+const withId=(e,id)=>e instanceof ApiError ? new ApiError(e.statusCode,e.code,e.message,{...e.data,id}) : e;
+const spawnError=(status,code,message,data)=>new ApiError(status,code,message,data);
+
+/**
+ * Spawn with a callback, F7 steps 2 to 7: reserve the requestId and a session id, create and start the session
+ * without a prompt, wait for its empty prompt, delegate. A repeat acts on what the first attempt left.
+ * Identical calls that overlap share one run and get the same answer.
+ * Answers `{sessionId, session, delegation}`; `session` is null when it is gone.
+ */
+export function makeSpawnDelegation({delegations,checkCreation,newSessionId,createSession,ensureRunning,promptReady,getSession,readyTimeoutMs=READY_TIMEOUT_MS,pollMs=READY_POLL_MS}) {
+  for(const port of ['checkParent','promptReady','ensureRunning'])if(!delegations[port])throw new Error(`Delegations needs the ${port} port for a spawn.`);
+  const running=new Map(); // requestId -> {parentId, key, done}
+  const now=()=>delegations.now();
+  const move=(r,state,error)=>moveReservation(delegations.spawns,r,state,now(),error);
+  const conflict=()=>spawnError(409,'delegation-conflict','This requestId belongs to different work.');
+  const sessionGone=r=>{move(r,'failed','spawn-session-gone');return spawnError(409,'spawn-session-gone','The spawned agent no longer exists.',{id:r.sessionId});};
+  const live=id=>{const s=getSession(id);return s && !s.archivedAt ? s : null;};
+  const answer=(r,delegation)=>({sessionId:r.sessionId,session:getSession(r.sessionId) ?? null,delegation});
+
+  async function waitForPrompt(r) {
+    const until=Date.now()+readyTimeoutMs;
+    for(;;){
+      if(!live(r.sessionId))throw sessionGone(r);
+      if(promptReady(r.sessionId)===true)return;
+      if(Date.now()>=until)throw spawnError(409,'input-not-ready','The new agent did not show an empty prompt in time; nothing was typed. Repeat the request to resume.',{id:r.sessionId});
+      await sleep(pollMs);
+    }
+  }
+
+  // Steps 5 to 7: the session is stored and the reservation says `created`.
+  async function deliver(r,parentId,requestId,text) {
+    if(!live(r.sessionId))throw sessionGone(r);
+    try {await ensureRunning(r.sessionId);}
+    catch(e) {
+      move(r,'failed',codeOf(e));
+      logOnce('delegation-spawn-launch:'+r.id+':'+codeOf(e),e,{scope:'delegations',id:r.id,targetId:r.sessionId});
+      throw spawnError(503,'launch-failed','The agent could not be started.',{id:r.sessionId});
+    }
+    await waitForPrompt(r);
+    let delegation;
+    try {delegation=await delegations.create(parentId,r.sessionId,{requestId,text});}
+    catch(e) {throw withId(e,r.sessionId);}
+    // The job exists: a lost write here is repaired by the next repeat.
+    try {move(r,'delegated');} catch(e) {logOnce('delegation-spawn-save:'+r.id+':'+codeOf(e),e,{scope:'delegations',id:r.id});}
+    return answer(r,delegation);
+  }
+
+  async function run({parentId,requestId,text,options},key) {
+    let r=delegations.spawns.rows.get(requestId);
+    if(r && (r.parentId!==parentId || r.key!==key))throw conflict();
+    if(r){
+      const job=delegations.jobs.get(requestId);
+      if(job?.targetId===r.sessionId && job.parentId===parentId){
+        if(r.state!=='delegated')r=move(r,'delegated');
+        return answer(r,delegations.get(requestId,parentId));
+      }
+      if(r.state==='failed')throw spawnError(409,'spawn-failed','The first attempt failed; a new task needs a new requestId.',{id:r.sessionId,launchCode:r.error});
+      if(r.state==='delegated')return answer(r,{id:requestId,state:'unknown'});
+      if(r.state==='creating' && getSession(r.sessionId))r=move(r,'created');
+      if(r.state==='created')return deliver(r,parentId,requestId,text);
+    }
+    // No session yet: every refusal comes before the reservation and the session.
+    await checkCreation(options);
+    delegations.precheck(parentId,{requestId,text},{ownReservation:r});
+    if(!r){
+      const sessionId=newSessionId(options);
+      r=reserve(delegations.spawns,{id:requestId,parentId,key,textKey:jobKey(parentId,sessionId,text),sessionId},now());
+    }
+    const {prompt,...creation}=options; // the text goes by delegation, never with the launch
+    const session=await createSession({...creation,id:r.sessionId,spawnedBy:parentId});
+    if(!session || session.error)throw spawnError(400,'invalid-launch-option',session?.error || 'The agent could not be created.');
+    return deliver(move(r,'created'),parentId,requestId,text);
+  }
+
+  return async function spawn(request) {
+    const {parentId,requestId,text,options}=request;
+    checkInput(requestId,text); // the id names a file
+    if(!spawnNotifyCli(options?.cli))throw spawnError(400,'completion-unsupported-cli','A callback on spawn is not offered for this CLI.');
+    const key=spawnKey(text,options),current=running.get(requestId);
+    if(current){if(current.parentId!==parentId || current.key!==key)throw conflict();return current.done;}
+    const done=run(request,key).finally(()=>running.delete(requestId));
+    running.set(requestId,{parentId,key,done});
+    return done;
+  };
+}

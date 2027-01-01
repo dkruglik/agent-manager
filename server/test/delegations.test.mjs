@@ -1319,3 +1319,123 @@ test('a repeated create answers for a target-gone job, before and after the tick
  assert.equal(f.d.parentValid(f.d.jobs.get(id)),true);assert.equal(f.d.get(id,'parent').outcome,'uncertain');
  f.identities.parent='p2';await assert.rejects(again,{code:'delegation-stale'});
 });
+
+// ---- a queued spawned job and the Claude late pin (F7) -----------------------------------
+/** A queued job marked spawned; the pane starts stopped and shows no prompt. */
+async function queuedSpawn(t,over={}) {
+ const pane={ready:false,started:0};
+ const f=fixture(t,{classify:(j,e)=>classifyDispatchError('tui',e),promptReady:()=>pane.ready,ensureRunning:()=>{pane.started++;},...over});
+ const real=f.d.prepare;let first=true;f.d.prepare=async(...a)=>{if(first){first=false;return {busy:true,cli:'claude'};}return real(...a);};
+ f.state.target='working';const id=await start(f);
+ Object.assign(f.d.jobs.get(id),{spawned:true});f.d.save(f.d.jobs.get(id));
+ return {f,id,pane,job:f.d.jobs.get(id)};
+}
+const pass=async(f,at)=>{f.time(at);await f.d.tick();await Promise.all(f.d.inflight);};
+
+test('a queued spawned job is typed only once the pane shows an empty prompt, also after a restart',async t=>{
+ const {f,id,pane}=await queuedSpawn(t);f.state.target='waiting';
+ await pass(f,10000);await pass(f,20000);
+ assert.deepEqual([f.counts().dispatches,pane.started,f.d.jobs.get(id).state],[0,0,'dispatch-pending']);
+ const restarted=f.create();await restarted.tick();assert.equal(f.counts().dispatches,0);
+ pane.ready=true;await pass(f,30000);
+ assert.equal(f.counts().dispatches,1);
+});
+test('a prompt that is gone after the re-pin is not typed into',async t=>{
+ const {f,pane}=await queuedSpawn(t);f.state.target='waiting';pane.ready=true;
+ const real=f.d.prepare;f.d.prepare=async(...a)=>{pane.ready=false;return real(...a);};
+ await pass(f,10000);assert.equal(f.counts().dispatches,0);
+});
+test('a stopped spawned target is started, once per backoff step, and typed once it is ready',async t=>{
+ const {f,id,pane,job}=await queuedSpawn(t);f.state.target='stopped';
+ let at=job.dispatchRetryAt;await pass(f,at);
+ assert.deepEqual([pane.started,f.counts().dispatches,f.d.jobs.get(id).dispatchAttempt],[1,0,1]);
+ await pass(f,at+4000);assert.equal(pane.started,1,'not on every tick');
+ at+=backoffMs(1);await pass(f,at);assert.equal(pane.started,2);
+ pane.ready=true;f.state.target='waiting';await pass(f,at+backoffMs(2));
+ assert.deepEqual([pane.started,f.counts().dispatches],[2,1]);
+});
+test('a spawned target that keeps exiting stops being started at the attempt cap',async t=>{
+ const {f,id,pane}=await queuedSpawn(t,{ensureRunning:undefined});let starts=0;
+ f.d.ensureRunning=()=>{starts++;throw Object.assign(Error('x'),{code:'ENOENT'});};f.state.target='stopped';
+ let at=10000;for(let i=0;i<MAX_DISPATCH_ATTEMPTS+3 && f.d.jobs.get(id).state==='dispatch-pending';i++){await pass(f,at);at+=60000;}
+ const j=f.d.jobs.get(id);assert.equal(starts,MAX_DISPATCH_ATTEMPTS);assert.deepEqual([j.state,j.evidence.reason],['dispatch-uncertain','dispatch-not-confirmed']);
+});
+
+/** A Claude job pinned by sessionUuid, with no transcript yet. */
+async function lateClaude(t,over={}) {
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'am-late-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const file=path.join(root,'u1.jsonl'),seen={locate:[],find:0};let payload;
+ const f=fixture(t,{promptReady:()=>true,prepare:async()=>({cli:'claude',expectedText:'x',cursor:{file:null,chat:'u1',offset:0}}),
+  dispatch:async(j,text)=>{payload=text;j.expectedHash=hash(text);},cursorChat:async()=>'u1',findTurn:async()=>{seen.find++;return null;},
+  locate:async(cli,id)=>{seen.locate.push([cli,id]);return fs.existsSync(file)?file:null;},...over});
+ const id=await start(f);
+ const write=(...records)=>fs.appendFileSync(file,records.map(r=>JSON.stringify(r)+'\n').join(''));
+ return {f,id,file,seen,write,payload:()=>payload};
+}
+test('a late-pinned Claude job waits for the file, is not read as moved, takes dev and ino on first sight and matches',async t=>{
+ const {f,id,file,seen,write,payload}=await lateClaude(t);
+ await f.d.tick();await f.d.tick();
+ assert.deepEqual([f.d.jobs.get(id).evidence.outcome,seen.locate[0]],[undefined,['claude','u1']]);
+ write(input(payload()),answer('late hello'));
+ await f.d.tick();await f.d.tick();
+ const j=f.d.jobs.get(id),s=fs.statSync(file);
+ assert.deepEqual([j.evidence.outcome,j.evidence.answer,j.cursor.dev,j.cursor.ino,seen.find],['completed','late hello',s.dev,s.ino,0]);
+});
+test('a late-pinned Claude job whose file never appears ends turn-not-matched at the match deadline',async t=>{
+ const {f,id}=await lateClaude(t);f.time(1000+5*MIN);await f.d.tick();
+ assert.equal(f.d.jobs.get(id).evidence.reason,'turn-not-matched');
+});
+test('a target gone before the late file was looked for still gives its answer',async t=>{
+ const {f,id,write,payload}=await lateClaude(t);
+ write(input(payload()),answer('quick'));f.identities.target='t2';await f.d.tick();
+ const j=f.d.jobs.get(id);assert.deepEqual([j.evidence.outcome,j.evidence.answer,j.targetGone],['completed','quick',true]);
+});
+
+// ---- a late Claude pin waits for an empty prompt (F7): the pane may be showing a dialog ------
+const latePrepare=async()=>({cli:'claude',expectedText:'x',cursor:{file:null,chat:'u1',offset:0}});
+function latePane(t,over={}) {
+ const pane={ready:false,started:0};
+ const f=fixture(t,{prepare:latePrepare,promptReady:()=>pane.ready,ensureRunning:()=>{pane.started++;},classify:(j,e)=>classifyDispatchError('tui',e),...over});
+ return {f,pane};
+}
+const onDisk=(f,id)=>JSON.parse(fs.readFileSync(path.join(f.options.dir,id+'.json'),'utf8'));
+
+test('a late pin types nothing into a running pane that shows no empty prompt, and types once it does, also after a restart',async t=>{
+ const {f,pane}=latePane(t);const id=await start(f);
+ assert.deepEqual([f.counts().dispatches,onDisk(f,id).state,onDisk(f,id).promptGated,onDisk(f,id).spawned],[0,'dispatch-pending',true,undefined]);
+ await pass(f,10000);f.d=f.create();await pass(f,20000);
+ assert.deepEqual([f.counts().dispatches,pane.started],[0,0]);
+ pane.ready=true;await pass(f,30000);assert.equal(f.counts().dispatches,1);
+});
+test('a late pin is typed at once into a ready pane, and a retry of it waits for the prompt again',async t=>{
+ let n=0;const {f,pane}=latePane(t,{dispatch:async()=>{if(n++===0)throw busy();}});pane.ready=true;
+ const id=await start(f);assert.deepEqual([n,onDisk(f,id).promptGated],[1,true]);
+ pane.ready=false;await pass(f,10000);assert.equal(n,1);
+ pane.ready=true;await pass(f,20000);assert.equal(n,2);
+});
+test('a late pin for a stopped pane is queued; the tick starts it and types once its prompt is empty',async t=>{
+ const {f,pane}=latePane(t);f.state.target='stopped';const id=await start(f);
+ assert.deepEqual([f.counts().dispatches,pane.started],[0,0]);
+ let at=f.d.jobs.get(id).dispatchRetryAt;await pass(f,at);
+ assert.deepEqual([pane.started,f.counts().dispatches,f.d.jobs.get(id).dispatchAttempt],[1,0,1]);
+ pane.ready=true;f.state.target='waiting';await pass(f,at+backoffMs(1));
+ assert.deepEqual([pane.started,f.counts().dispatches],[1,1]);
+});
+test('a queued job whose re-pin turns out to be late waits for the prompt',async t=>{
+ const {f,pane}=latePane(t);let first=true;f.d.prepare=async()=>{if(first){first=false;return {busy:true,cli:'claude'};}return latePrepare();};
+ f.state.target='working';const id=await start(f);f.state.target='waiting';
+ await pass(f,10000);await pass(f,20000);
+ assert.deepEqual([f.counts().dispatches,onDisk(f,id).promptGated,onDisk(f,id).state],[0,true,'dispatch-pending']);
+ pane.ready=true;await pass(f,30000);assert.equal(f.counts().dispatches,1);
+});
+test('without the promptReady port a late pin is never typed and ends dispatch-not-confirmed at expiry',async t=>{
+ const {f,pane}=latePane(t,{promptReady:undefined});const id=await start(f);
+ await pass(f,10000);f.state.target='stopped';await pass(f,20000);
+ assert.deepEqual([f.counts().dispatches,pane.started,f.d.jobs.get(id).state],[0,0,'dispatch-pending']);
+ await pass(f,1000+DAY);
+ assert.deepEqual([f.counts().dispatches,f.d.jobs.get(id).evidence.reason],[0,'dispatch-not-confirmed']);
+});
+test('a Claude target with a transcript is typed without asking for the prompt',async t=>{
+ let asked=0;const f=fixture(t,{promptReady:()=>{asked++;return false;}});const id=await start(f);
+ assert.deepEqual([f.counts().dispatches,asked,onDisk(f,id).promptGated],[1,0,undefined]);
+});

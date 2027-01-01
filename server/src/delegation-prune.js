@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {TERMINAL_STATES} from './delegation-dispatch.js';
+import {pruneReservations} from './delegation-spawn.js';
 import {logOnce,codeOf} from './log-once.js';
 export const JOB_RETENTION_MS=2592000000,PRUNE_EVERY_MS=3600000;
 const uuid=s=>typeof s==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
@@ -10,6 +11,7 @@ const unlink=file=>{try{fs.unlinkSync(file);}catch(e){if(e?.code!=='ENOENT')thro
 /** Deletes expired terminal jobs. A failed delete keeps its job for the next pass; one failure never stops the rest. */
 export function pruneJobs(d) {
   const cutoff=d.now()-JOB_RETENTION_MS;
+  pruneReservations(d.spawns,cutoff);
   for(const j of [...d.jobs.values()]) {
     if(!TERMINAL_STATES.has(j.state) || (j.updatedAt??j.createdAt)>cutoff)continue;
     try {

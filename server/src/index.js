@@ -83,7 +83,7 @@ import { AgentOutbox } from './agent-outbox.js';
 import { uuid as outboxUuid } from './agent-outbox-store.js';
 import { Delegations, traceCheckpoint } from './delegations.js';
 import { startupErrorLine } from './delegation-prune.js';
-import { makePrepare, makeNotify, dispatchText } from './delegation-ports.js';
+import { makePrepare, makeNotify, makeCheckParent, makeLocate, dispatchText } from './delegation-ports.js';
 import { findByName, filterAgentsByGroup, normalizeName } from './agent-list.js';
 import { fileLinkRoots, fileLinksRouter } from './file-links.js';
 import { checkAdoption, ADOPT_NOTE } from './claude-adopt.js';
@@ -560,7 +560,11 @@ try {
     state:delegationState,
     // State tier: the pane's quiet clock, launch time and screen verdict, read-only; null for shared Codex and a pane that is gone.
     observe:async id=>{const s=store.get(id);return s && !sessionRuntime.shared(s) ? stateObservation(id) : null;},
-    locate:async (cli,id)=>cli==='vibe' ? vibeTranscriptPath(id) : cursorTranscriptPath(id),
+    locate:makeLocate({traceLocation,cursorTranscriptPath,vibeTranscriptPath}),
+    checkParent:makeCheckParent({store,shared:session=>sessionRuntime.shared(session),codexInput}),
+    // A spawned job and a fresh Claude pane are typed only into an empty prompt; the tick starts a stopped one.
+    promptReady:id=>promptReady(id),
+    ensureRunning:id=>{const s=store.get(id);if(s)ensureRunning(s);},
     // Live: re-read the chat/session the pane holds open rather than wait for the 20 s watcher.
     cursorChat:id=>refreshCursorPin(id) ?? null,
     vibeChat:id=>refreshVibePin(id) ?? null,
@@ -606,7 +610,7 @@ try {
     identity: (id) => JSON.stringify(codexInput.agentSource(id)),
     state: delegationState,
     assertWritable: () => { if (isLocked()) throw lockedError(); },
-    claimedElsewhere: (id) => delegations ? delegations.claims(id) : fs.existsSync(path.join(DATA_DIR, 'delegations', id + '.json')),
+    claimedElsewhere: (id) => delegations ? delegations.claims(id) : ['delegations', 'delegations/spawn'].some((dir) => fs.existsSync(path.join(DATA_DIR, dir, id + '.json'))),
     targetBusy: (id) => !!delegations?.creating.has(id),
     deliver: (row, { signal, onCommitted }) => {
       const target = store.get(row.targetId), parent = store.get(row.parentId);
