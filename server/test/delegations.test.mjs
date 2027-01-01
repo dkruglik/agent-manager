@@ -1158,3 +1158,83 @@ test('progress held back by the 30 s is still written while a read is pending',{
  const held=disk();assert.notEqual(held,'more and more');
  holdScans(f.d,()=>true);f.time(60000);await f.d.tick();assert.equal(disk(),'more and more');
 });
+
+
+// ---- lock release (REQ-1) ------------------------------------------------------------
+/** Job 1 (parent -> target) after `records` were scanned, with its parent still working, beside two bystanders. */
+async function firstJob(t,records=[answer()],overrides={}) {
+ const f=fixture(t,overrides);Object.assign(f.identities,{other:'o1',third:'h1'});Object.assign(f.state,{other:'working',third:'waiting'});
+ const id=await start(f);for(const r of records)f.append(r);await f.d.tick();
+ return {f,id,job:f.d.jobs.get(id)};
+}
+const delegate=(f,parentId,targetId)=>f.d.create(parentId,targetId,{requestId:randomUUID(),text:'more'});
+const busyCode={code:'delegation-busy'};
+
+test('a finished child takes new work while its parent is busy, and both callbacks are delivered',async t=>{
+ for(const [reason,outcome] of [['end_turn','completed'],['max_tokens','failed']]){
+  const {f,id}=await firstJob(t,[answer('first run',reason)]);
+  assert.equal(f.d.get(id,'parent').outcome,outcome);const first=f.d.get(id,'parent');
+  const second=(await delegate(f,'parent','target')).id;
+  assert.equal(f.counts().dispatches,2);assert.equal(f.d.hasActive('parent','target'),true);
+  // The real scan: the second prompt in the same transcript is not another input of job 1.
+  await f.d.tick();
+  assert.equal(f.d.jobs.get(second).evidence.matched,true);assert.equal(f.d.get(second,'parent').outcome,null);
+  assert.deepEqual([f.d.get(id,'parent').outcome,f.d.get(id,'parent').outcomeReason,f.d.get(id,'parent').result],[outcome,first.outcomeReason,'first run']);
+  f.append(answer('second run'));f.state.parent='waiting';await f.d.tick();await settle(f);await f.d.tick();await settle(f);
+  assert.deepEqual([id,second].map(x=>f.d.get(x,'parent').state),['delivered','delivered']);
+  assert.equal(f.d.get(id,'parent').result,'first run');assert.equal(f.d.get(second,'parent').result,'second run');
+  assert.equal(f.counts().notifications,2);
+ }
+});
+test('a finished child takes new work from another parent, but still cannot delegate itself',async t=>{
+ const {f}=await firstJob(t);
+ await assert.rejects(()=>delegate(f,'target','third'),busyCode);
+ await delegate(f,'other','target');
+});
+test('a job without an outcome, blocked or uncertain keeps the lock',async t=>{
+ const {f,job}=await firstJob(t,[]);
+ await assert.rejects(()=>delegate(f,'other','target'),busyCode,'no outcome');
+ for(const [outcome,reason] of [['blocked','input-required'],['uncertain','still-running-at-expiry'],['uncertain','turn-not-matched'],
+   ['uncertain','target-chat-changed'],['uncertain','another-user-input'],['uncertain','dispatch-not-confirmed'],['uncertain','no-final-result']]){
+  Object.assign(job.evidence,{outcome,reason});f.d.save(job);
+  await assert.rejects(()=>delegate(f,'other','target'),busyCode,outcome+' '+reason);
+ }
+});
+/** Job 1 as it-5 will leave it: an outcome that keeps the lock, and a target that is gone. */
+async function goneTarget(t,outcome='blocked') {
+ const made=await firstJob(t,[]);
+ Object.assign(made.job.evidence,{outcome,reason:outcome==='blocked'?'input-required':'target-gone'});made.job.targetGone=true;made.f.d.save(made.job);
+ return made;
+}
+test('a gone target takes new work, whatever the outcome of the old job',async t=>{
+ for(const outcome of ['blocked','uncertain']){
+  const {f,id}=await goneTarget(t,outcome);
+  await delegate(f,'other','target');
+  assert.equal(f.d.hasActive('parent','target'),true,'the old callback is still owed');assert.equal(f.d.get(id,'parent').outcome,outcome);
+ }
+});
+test('a gone target may delegate, but not to the parent that is owed its callback',async t=>{
+ const {f}=await goneTarget(t);
+ await assert.rejects(()=>delegate(f,'target','parent'),busyCode);
+ await delegate(f,'target','third');
+});
+test('an agent owed a callback is not a target, also when its job target is gone',async t=>{
+ const done=await firstJob(t);await assert.rejects(()=>delegate(done.f,'other','parent'),busyCode);
+ const gone=await goneTarget(t);await assert.rejects(()=>delegate(gone.f,'other','parent'),busyCode);
+});
+test('jobs that only wait for their callback still count toward the 100 active jobs',async t=>{
+ const {f,job}=await firstJob(t);
+ for(let i=0;i<99;i++){const id=randomUUID();f.d.jobs.set(id,{...job,id,parentId:'p'+i,targetId:'t'+i});}
+ await assert.rejects(()=>delegate(f,'other','target'),{code:'delegation-limit'});
+});
+test('the dispatch of a second job does not block cancelling the finished first one',async t=>{
+ let release,n=0;const hold=new Promise(r=>release=r);let made;
+ const dispatch=async(j,payload)=>{if(n++)await hold;j.expectedHash=hash(payload);made.f.append(input(payload));};
+ const f=fixture(t,{dispatch});made={f};
+ const id=await start(f);f.append(answer());await f.d.tick();
+ let refused;const second=randomUUID(),creating=f.d.create('parent','target',{requestId:second,text:'more'});creating.catch(e=>{refused=e;});
+ await until(()=>n===2 || refused);assert.ifError(refused);
+ assert.equal(f.d.cancel(id,'parent').state,'cancelled');
+ assert.throws(()=>f.d.cancel(second,'parent'),busyCode,'the job being typed is still not cancellable');
+ release();await creating;assert.equal(f.d.get(second,'parent').state,'watching');
+});
