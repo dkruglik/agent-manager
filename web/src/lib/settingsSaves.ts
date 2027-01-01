@@ -85,7 +85,7 @@ type Stored = (Partial<ConfigValue> & { agentPermissions?: unknown; resourceGuar
 const sortedJson = (v: unknown) => JSON.stringify(v, (_k, x) => (x?.constructor == Object ? Object.fromEntries(Object.entries(x).sort()) : x));
 const configShape = (value: unknown, guardKeys?: string[]) => {
   const c = value as Stored;
-  return sortedJson([c?.artifacts, c?.jobs, c?.archive, c?.revive, c?.agentPermissions, guardKeys?.map((k) => c?.resourceGuard?.[k])]);
+  return sortedJson([c?.artifacts, c?.jobs, c?.archive, c?.revive, c?.agentPermissions, c?.idleStop?.after ?? 'never', guardKeys?.map((k) => c?.resourceGuard?.[k])]);
 };
 /**
  * True when the stored config `read` holds what `sent` asked for. The guard counts only when it was

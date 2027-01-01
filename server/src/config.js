@@ -223,6 +223,11 @@ export const isRemote = (cli) => cli === 'remote';
 // daemon one pane starts that then serves others. None is known yet (proc-launch.js).
 export const sweepExclude = [];
 
+// A CLI's own helper processes, which idle stop (F11) does not take as work: patterns over the whole
+// command line, anchored at its start. Vibe's app server retitles itself to exactly its name and is
+// private to its pane. Claude keeps none under a resting pane.
+export const idleHelpers = { vibe: [/^vibe-app-server(?: |$)/] };
+
 // Codex's TUI emits OSC 9 only after it has installed one of these native
 // interactive views. Pin the notification backend per invocation so Agent
 // Manager can consume that control signal without changing the operator's

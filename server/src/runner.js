@@ -2700,7 +2700,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
-    rootStart: procStat(term.pid)?.start, // tells the root from a later process with its pid
+    rootStart: procStat(term.pid, testPorts.procRoot)?.start, // tells the root from a later process with its pid
     spawnGuardHook: spawnGuardLaunchStatus(session.cli), // true, or the reason the pane is not limited
     spawnGuardDetail: session.cli === 'vibe' && !vibeSpawnGuardInstalled ? vibeSpawnGuardSkip : null,
     pty: term,
@@ -2730,6 +2730,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     inputSeen: !session.everStarted && !!(session.pendingPrompt || session.pendingImagePaths?.length),
     bells: 0,
   };
+  host.lastInputAt = host.startedAt;
   host.inputRequired = createInputRequiredTracker({
     id: session.id, runId, cli: session.cli,
     native: nativeInputPoll(session, host),
@@ -2891,6 +2892,7 @@ export function attach(session, cols, rows, { watch = false } = {}) {
       // held back: a TUI waiting on a device report would stall.
       if (terminalReply) { try { host.pty.write(d); } catch {} return; }
       host.inputRequired.observeInput();
+      host.lastInputAt = paneNow();
       // Checking the line, typing the prompt and pressing Enter is one
       // transaction. A keystroke landing inside it would be submitted by our
       // own Enter — the same merge, just later. Held, not dropped: it is
@@ -3633,6 +3635,7 @@ async function typeAndSubmitSteps(host, id, text, { confirmEcho = false } = {}, 
       `this session's terminal shows ${viewText(view)}, so nothing was typed. Go back to the conversation in the terminal (Esc), then try again.`);
   }
   host.inputRequired.observeInput();
+  host.lastInputAt = paneNow();
   host.inputSeen = true;
   // OpenCode can paint a stable first screen before its input handler works
   // (below). Until one send to THIS launch has been echoed back, every send
@@ -3866,6 +3869,7 @@ export function pasteInput(id, text) {
   const value = String(text || '');
   if (!value) return;
   host.inputRequired.observeInput();
+  host.lastInputAt = paneNow();
   notePaneInput(host, value);
   const payload = value.includes('\n') ? `\x1b[200~${value.replace(PASTE_MARKS, '')}\x1b[201~` : value;
   host.pty.write(payload);
@@ -4209,6 +4213,45 @@ export function setTestPorts(ports) {
 const runSweep = (session, runIds, root) => (testPorts.sweepLaunches
   ? track(session.id, testPorts.sweepLaunches(session, runIds, root))
   : sweepLaunches(session, runIds, root));
+
+// ---------- idle stop (F11, REQ-9) ----------
+
+export const paneNow = () => testPorts.now?.() ?? Date.now();
+export const paneProcRoot = () => testPorts.procRoot;
+
+/** Someone is giving this pane work, possibly before a single key reaches it. */
+export function noteInput(id) {
+  const host = hosts.get(id);
+  if (host) host.lastInputAt = paneNow();
+}
+
+/** What idle stop reads of a pane, all held by this process: null when none runs or its session is being deleted. */
+export function idlePane(session) {
+  const id = session.id;
+  const host = hosts.get(id);
+  if (!host || stopping.has(id) || deleting.has(id)) return null;
+  const changedAt = host.screenChangedAt || host.startedAt;
+  return {
+    state: deriveState(session, { age: Math.round((paneNow() - changedAt) / 1000) }),
+    changedAt,
+    lastInputAt: host.lastInputAt,
+    inputRequired: !!host.inputRequired.get(),
+    viewers: host.subs.size,
+    inputInFlight: inputInFlight(id),
+    rootPid: paneRootPid(id),
+    rootStart: host.rootStart,
+    runId: host.runId,
+  };
+}
+
+/** Would stopping this pane lose nothing of its conversation: does the next launch resume it? */
+export function paneResumes(session) {
+  assertCodexLaunchAllowed(session); // a launch that would be refused brings nothing back
+  if (!resumeDecision(session)?.now()) return false;
+  // Cursor: the chat the pane holds must be the pinned one, or the resume would leave it behind.
+  return session.cli !== 'cursor'
+    || cursorChatForPid(paneRootPid(session.id), { procRoot: testPorts.procRoot })?.id === session.sessionUuid;
+}
 
 // ---------- delete (plan flow F9) ----------
 

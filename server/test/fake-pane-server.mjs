@@ -17,6 +17,17 @@ const hook = (runnerUrl) => `
     ready: '\\x1b[2J\\x1b[H\\u276f ',
     dialog: '\\x1b[2J\\x1b[HDo you trust this folder?\\r\\n\\u276f 1. Yes\\r\\n  2. No\\r\\nEnter to confirm \\u00b7 Esc to cancel\\r\\n',
   };
+  let nextPid = 0, idleTick = null, idleTimer = null; // idle stop: a pid a test chose, and the server's 5-minute timer
+  const realSet = globalThis.setInterval, realClear = globalThis.clearInterval;
+  globalThis.setInterval = (fn, ms, ...rest) => {
+    const timer = realSet(fn, ms, ...rest);
+    if (ms === 300000) { idleTick = fn; idleTimer = timer; }
+    return timer;
+  };
+  globalThis.clearInterval = (timer) => {
+    if (timer && timer === idleTimer) console.log('[test] idle timer cleared');
+    return realClear(timer);
+  };
   const launch = (session) => {
     if (fail) throw new Error('synthetic launch failure');
     let data = null, typed = '';
@@ -24,7 +35,10 @@ const hook = (runnerUrl) => `
     const pane = { writes: [], emit: (text) => data?.(text) };
     panes.set(session.id, pane);
     setImmediate(() => { if (SCREENS[screen]) pane.emit(SCREENS[screen]); });
+    const pid = nextPid || undefined;
+    nextPid = 0;
     return {
+      pid,
       // Typed text shows behind the prompt marker, and Enter clears it, as a CLI's composer does.
       write: (chunk) => {
         const text = String(chunk);
@@ -44,6 +58,11 @@ const hook = (runnerUrl) => `
       // A held sweep keeps a delete of a running pane waiting until it is released.
       runner.setTestPorts({ launch, sweepLaunches: () => held?.promise ?? Promise.resolve() });
     }
+    if (m.procRoot) (await import(${JSON.stringify(runnerUrl)})).setTestPorts({ procRoot: m.procRoot });
+    if (m.offset !== undefined) (await import(${JSON.stringify(runnerUrl)})).setTestPorts({ now: () => Date.now() + m.offset });
+    if (m.nextPid) nextPid = m.nextPid;
+    if (m.sweep) idleTick?.();
+    if (m.shutdown) setImmediate(() => process.emit('SIGTERM'));
     if (m.fail !== undefined) fail = m.fail;
     if (m.env) Object.assign(process.env, m.env);
     if (m.hold === true) { let release; held = { promise: new Promise((r) => { release = r; }) }; held.release = release; }
@@ -58,7 +77,7 @@ const hook = (runnerUrl) => `
       if (SCREENS[screen]) for (const p of panes.values()) p.emit(SCREENS[screen]);
       if (screen === 'busy') ticker = setInterval(() => { for (const p of panes.values()) p.emit('working ' + (n++) + '\\r\\n'); }, 50);
     }
-    process.send({ reply: m.n, writes: m.id ? (panes.get(m.id)?.writes.join('') ?? null) : undefined });
+    process.send({ reply: m.n, idleTimer: !!idleTick, writes: m.id ? (panes.get(m.id)?.writes.join('') ?? null) : undefined });
   });
 `;
 
@@ -106,7 +125,7 @@ export async function startServer({ prepare = () => {}, env: extra = {} } = {}) 
     return { status: res.status, body: await res.json().catch(() => null) };
   };
   const server = {
-    tmp, dataDir, home, tell, api,
+    tmp, dataDir, home, port, tell, api,
     log: () => log,
     typed: async (id) => (await tell({ id })).writes ?? '',
     sessions: () => JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')),

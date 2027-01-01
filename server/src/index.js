@@ -23,7 +23,7 @@ import {
   PORT, BIND_HOST, INTERNAL_HOST, PUBLIC_DIR, DATA_DIR, MESSENGERS, WORKSPACES_DIR, SKILLS_DIR, STATE_DIR,
   ensureDirs, cliCatalog, cliById, slugify, workspacePath, cleanRelPath, refreshVersions, PASSIVE_CLIS, isAgentCli, isRemote, launchChoice, chatCredentialValues,
 } from './config.js';
-import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
+import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE, idleHelpers } from './config.js';
 import { agentResources, createCodexTotalCache } from './agent-resources.js';
 import { createResourceGuardKeeper, checkResourceGuard, dropRetiredKeys, normalizeResourceGuard, checkStoredResourceGuard, RESOURCE_GUARD_DEFAULTS, checkOverride, effectiveResourceGuard, guardSwitchSource } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
@@ -37,6 +37,7 @@ import * as remote from './remote.js';
 import { deliverToSession, readyAfterRevive, bootRevive, commitPendingPrompt } from './delivery-outcome.js';
 import * as store from './sessions.js';
 import { mayArchive } from './agent-retire.js';
+import { createIdleStop, normalizeIdleStop } from './idle-stop.js';
 import * as groups from './groups.js';
 import * as order from './order.js';
 import * as demo from './demo.js';
@@ -48,7 +49,7 @@ import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js'
 import {
   attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, isDeleting, inputInFlight, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, waitForEmptyPrompt, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
-  promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
+  promptReady, hasPromptDetector, idlePane, paneResumes, paneNow, paneProcRoot, noteInput, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession, setResourceGuardSource,
 } from './runner.js';
@@ -265,11 +266,13 @@ await Promise.race([
 // told Agent Manager is stopping instead of hanging until its own timeout.
 let shutdownStarted = false;
 let stopMessengers = async () => {};
+let stopIdleTimer = () => {};
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {
     if (shutdownStarted) return;
     shutdownStarted = true;
     try { await Promise.race([stopMessengers(), new Promise((r) => setTimeout(r, 2000).unref())]); } catch {}
+    stopIdleTimer();
     try { await Promise.all([stopAll(), boards.stop()]); } catch {}
     process.exit(0);
   });
@@ -630,6 +633,27 @@ try {
   outbox.start();
 } catch (e) { outbox = null; console.error(`[outbox] journal unavailable; queued prompts disabled (${e?.code || 'error'})`); }
 
+// Idle stop (F11). The setting is read on every pass and is `never` unless the operator chose a time.
+// A journal that is not there answers null, which keeps every pane.
+stopIdleTimer = createIdleStop({
+  settings: () => loadAmConfig().idleStop,
+  sessions: () => store.list(),
+  ports: {
+    pane: (id) => idlePane(store.get(id)),
+    resumes: paneResumes,
+    groupOf: (id) => groups.groupOf(id),
+    jobs: () => delegations?.jobs.values() ?? null,
+    creating: () => delegations?.creating.values() ?? null,
+    outboxRows: () => outbox?.rows.values() ?? null,
+    // Claude and Vibe run subagents inside their own processes: without the spawn hook nothing counts them, so zero says nothing.
+    liveSubagents: (s) => (['claude', 'vibe'].includes(s.cli) && spawnGuardInstalled(s.id) !== true ? null : spawnGuard.read(s).alive),
+    helpers: (cli) => idleHelpers[cli] || [],
+    now: paneNow,
+    get procRoot() { return paneProcRoot(); },
+  },
+  stop,
+}).start();
+
 const codexCreation=new CodexCreation({store,bindings:codexBindings,input:codexInput,isRunning,
  nextName:()=>nextName('codex'),place:(s,groupId)=>{if(groupId&&groups.get(groupId))groups.attach(groupId,s.id);else order.prepend(`s:${s.id}`);},
  assertWritable:()=>{if(isLocked())throw new ApiError(403,'space-locked','Space is locked.');}});
@@ -934,6 +958,7 @@ async function deliver(session, { text, attachments = [] }, from, { signal = nul
   // cool-off + 10 s, longer than an agent's Bash tool waits for its curl; the
   // curl is killed, the server delivers anyway, and the agent's retry would
   // otherwise arrive as a second copy.
+  noteInput(session.id); // work on its way: it may wait long for the pane before a key reaches it
   const key = deliveryKey(session, text, attachments, agentSourceId, requestId);
   if (key) {
     const now = Date.now();
@@ -2515,6 +2540,8 @@ function normalizeAmConfig(saved, guard = resourceGuardKeeper.current()) {
     // Rules for every agent of a CLI, per CLI (agent-permissions.js). Claude
     // reads them on each launch; Cursor has them written to its own file.
     agentPermissions: normalizeAgentPermissions(saved.agentPermissions),
+    // Stop the process of a pane left idle this long (idle-stop.js).
+    idleStop: normalizeIdleStop(saved.idleStop),
     // Subagent limit (resource-guard-config.js), already resolved by
     // the caller (guardOfFile), so a damaged file never reaches the keeper here.
     resourceGuard: guard,
@@ -2601,6 +2628,7 @@ api.put('/api/config', async (req, res) => {
     // one keeps it: a client must not reset what it did not send. The stored
     // value is read inside the revision-guarded commit.
     commit = commitSettings(AM_CONFIG_FILE, cfg, baseOf(req), (stored) => {
+      cfg.idleStop = normalizeIdleStop(b.idleStop ?? stored?.idleStop); // a save without it keeps it
       storedGuardInvalid = !!checkStoredResourceGuard(stored?.resourceGuard);
       // No good value yet and none sent: the stored (invalid) one stays as it is,
       // so the operator still sees the problem; nothing is derived from the placeholder.

@@ -318,6 +318,8 @@ export interface AgentResources {
   subagents: SubagentFigures;
 }
 
+export type IdleStopAfter = 'never' | '6h' | '24h' | '72h';
+
 export interface AmConfig {
   resourceGuard?: ResourceGuardSettings;
   /** Why the stored guard settings are not in force (unreadable file or invalid stored guard); null when there is no problem. */
@@ -331,6 +333,8 @@ export interface AmConfig {
   artifacts: { enabled: boolean; space: string; visibility: 'public' | 'private' };
   jobs: { askAboveUsd: number };
   archive: { after: 'week' | 'month' | 'never' };
+  /** Stop an agent that waits this long with nothing to do. Absent from a server without the setting: never. */
+  idleStop?: { after: IdleStopAfter };
   // After a restart, sessions that were running come back if you prompted them
   // within `days` (or had work still in flight).
   revive: { enabled: boolean; days: 1 | 3 | 7; continue: boolean };
