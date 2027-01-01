@@ -20,7 +20,7 @@ import { startFixtureServer, buildWeb } from './helpers/fixture-server.mjs';
 import { MARK, FRAME } from './helpers/markers.mjs';
 import { REQUEST_HEADERS } from '../../server/src/request-admission.js';
 
-const PANEL_CHUNK = /\/assets\/(FilesPane|TracePane|SettingsView|ApiLog|CronSettings|UsagePanel|SkillsEditor)-[^/]+\.js/;
+const PANEL_CHUNK = /\/assets\/(FilesPane|TracePane|SettingsView|ApiLog|CronSettings|UsagePanel|SkillsEditor|ShareDialog)-[^/]+\.js/;
 const chunkOf = (name) => new RegExp(`/assets/${name}-[^/]+\\.js`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -218,6 +218,7 @@ try {
     for (const [panel, marker] of [
       ['FilesPane', 'files-body'], ['TracePane', 'trace-body'], ['SettingsView', 'Defaults to your system setting.'],
       ['ApiLog', 'al-tbl'], ['CronSettings', 'cron-form'], ['UsagePanel', 'usage-card'], ['SkillsEditor', 'skills-list'],
+      ['ShareDialog', 'as a dataset on the Hub'],
     ]) assert.ok(!entry.includes(marker), `${panel} code is still in the entry chunk ("${marker}")`);
     // And the deferred panels do no background work while unopened.
     const api = [];
@@ -330,6 +331,29 @@ try {
     await page.locator('.tile .files-body.tree .tree-row').first().waitFor({ timeout: 10_000 });
     assert.equal(await failure(page).count(), 0);
     assert.match(requests(chunkOf('FilesPane')).at(-1), /\?am-retry=3$/, 'the manual retry used a fresh URL');
+    await ctx.close();
+  });
+
+  await check('the share dialog is fetched on the first Share; blocked, it says so, closes, and Try again opens it', async () => {
+    const { ctx, page, requests } = await open({ restore: `s:${server.ids.cadence}` });
+    let block = true;
+    await page.route(chunkOf('ShareDialog'), (r) => (block ? r.abort('failed') : r.continue()));
+    await page.locator('.pane-reader .cx-prompt').first().waitFor({ timeout: 15_000 });
+    assert.equal(requests(chunkOf('ShareDialog')).length, 0);
+    const share = async () => {
+      await page.locator('.tinfo-btn').first().click();
+      await page.locator('button', { hasText: 'Share…' }).click();
+    };
+    await share();
+    await failure(page).waitFor({ timeout: 10_000 });
+    assert.match(await failure(page).innerText(), /Couldn’t load the share dialog/);
+    await failure(page).locator('button', { hasText: 'Close' }).click();
+    assert.equal(await failure(page).count(), 0);
+    await share();
+    await failure(page).waitFor({ timeout: 10_000 });
+    block = false;
+    await failure(page).locator('button', { hasText: 'Try again' }).click();
+    await page.locator('.share-card[role="dialog"]').waitFor({ timeout: 10_000 });
     await ctx.close();
   });
 

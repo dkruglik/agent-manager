@@ -45,7 +45,7 @@ import { sourceKey } from './output-id.js';
 import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
-  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
+  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
@@ -4090,6 +4090,7 @@ api.put('/api/sessions/:id', (req, res) => {
   if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'bad name' });
   const existing = store.get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'not found' });
+  refuseWhileDeleting(existing.id);
   res.json(store.publicRecord(store.update(existing.id, { name: name.trim() })));
 });
 
@@ -4160,6 +4161,7 @@ api.post('/api/sessions/:id/archive', (req, res) => {
 api.post('/api/sessions/:id/pin', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
+  refuseWhileDeleting(s.id);
   // The other half of the same invariant groups.js keeps: a member cannot hold
   // a pin. Membership clears one that already exists; this refuses to write a
   // new one. Without it the API can still park a value on a member that only
@@ -4201,6 +4203,7 @@ api.post('/api/groups/:id/unpin', (req, res) => {
 api.post('/api/sessions/:id/unarchive', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
+  refuseWhileDeleting(s.id);
   return res.json(store.publicRecord(sessionRuntime.shared(s) ? store.setArchived(s.id, false) : store.update(s.id, { archivedAt: undefined })));
 });
 
@@ -4528,18 +4531,20 @@ api.delete('/api/sessions/:id', async (req, res) => {
       code: 'not-archived',
     });
   }
-  stop(s.id);
-  sweepLeftovers(s.id); // takes its ids now, before the record goes
-  // Close the agent's poll and drop the in-memory log, so a pane later created
-  // with the same name reads the folder fresh instead of inheriting a ghost.
-  // The folder itself stays on disk, like every other session's files.
-  if (isRemote(s.cli) && s.remote?.name) remote.forget(s.remote.name);
-  groups.detachSession(s.id);
-  order.drop(`s:${s.id}`);
-  boards.sessionRemoved(s.id);
-  store.remove(s.id);
-  terminalAttachmentInsertions.delete(s.id);
-  try { await removeSessionAttachments(s.id); } catch (e) { console.error('[attachments.remove]', e && e.message); }
+  // Stops it, waits for its processes and last history write, then removes the record.
+  await withDeletion(s.id, async () => {
+    sessionRuntime.forget(s.id);
+    // Close the agent's poll and drop the in-memory log, so a pane later created
+    // with the same name reads the folder fresh instead of inheriting a ghost.
+    // The folder itself stays on disk, like every other session's files.
+    if (isRemote(s.cli) && s.remote?.name) remote.forget(s.remote.name);
+    groups.detachSession(s.id);
+    order.drop(`s:${s.id}`);
+    boards.sessionRemoved(s.id);
+    store.remove(s.id);
+    terminalAttachmentInsertions.delete(s.id);
+    try { await removeSessionAttachments(s.id); } catch (e) { console.error('[attachments.remove]', e && e.message); }
+  });
   res.json({ ok: true });
 });
 

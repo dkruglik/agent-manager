@@ -25,6 +25,7 @@ import {
 import {
   createTerminalHistoryCheckpoint, loadTerminalHistory, TERMINAL_HISTORY_VERSION,
   traceHistoryLines,
+  historySettled, removeTerminalHistory,
 } from './history-store.js';
 import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
@@ -2530,6 +2531,8 @@ export function commandFor(session) {
  * exactly the same path.
  */
 export function ensureRunning(session, cols = 120, rows = 34) {
+  // A viewer or a prompt must not relaunch the pane while its delete waits.
+  refuseWhileDeleting(session.id);
   assertCodexLaunchAllowed(session);
   // Nothing to start: a remote agent starts itself, on its own machine. Both
   // callers guard this too; keep the refusal here so no future one can spawn
@@ -2770,7 +2773,8 @@ export function ensureRunning(session, cols = 120, rows = 34) {
       try { host.resizeCapture.vt.dispose(); } catch {}
       host.resizeCapture = null;
     }
-    host.historyCheckpoint.flush();
+    // A pane that outlived its delete writes the file again; remove it after that write.
+    host.historyCheckpoint.flush().then(() => { if (host.deleted) dropHistory(host.id); });
     try { host.vt.dispose(); } catch {}
     for (const sub of host.subs) sub.onExit();
     host.subs.clear();
@@ -3990,7 +3994,7 @@ export function stop(id) {
   };
   const ids = [...new Set([...recordedRunIds(stopTarget), host.runId])];
   // Calls `hangup` before it returns, then ends the rest of the launch on its own timers.
-  sweepLaunches({ id }, ids, { pid: host.pty.pid, start: host.rootStart, hangup });
+  runSweep({ id }, ids, { pid: host.pty.pid, start: host.rootStart, hangup });
   escalateStop(id, host);
   return outcome;
 }
@@ -4042,7 +4046,7 @@ export function pendingSweeps(id) {
 export function sweepLeftovers(id) {
   if (hosts.has(id)) return; // its stop() sweeps
   const ids = recordedRunIds(list().find((s) => s.id === id));
-  if (ids.length) sweepLaunches({ id }, ids);
+  if (ids.length) runSweep({ id }, ids);
 }
 
 /**
@@ -4125,14 +4129,89 @@ export function sweepLaunches(session, runIds, root = null, {
     const record = list().find((s) => s.id === session.id);
     if (record) update(session.id, { lastRunIds: recordedRunIds(record).filter((id) => !ids.includes(id)) });
   }).catch(failed);
+  return track(session.id, done);
+}
 
-  const sweeps = pending.get(session.id) || new Set();
-  pending.set(session.id, sweeps.add(done));
+function track(id, done) {
+  const sweeps = pending.get(id) || new Set();
+  pending.set(id, sweeps.add(done));
   done.finally(() => {
     sweeps.delete(done);
-    if (!sweeps.size) pending.delete(session.id);
+    if (!sweeps.size) pending.delete(id);
   });
   return done;
+}
+
+// Only a module loaded with `node --import` can reach this: no setting, variable or route does.
+const testPorts = {};
+export function setTestPorts({ sweepLaunches: sweep }) {
+  testPorts.sweepLaunches = sweep;
+}
+const runSweep = (session, runIds, root) => (testPorts.sweepLaunches
+  ? track(session.id, testPorts.sweepLaunches(session, runIds, root))
+  : sweepLaunches(session, runIds, root));
+
+// ---------- delete (plan flow F9) ----------
+
+/** The most a delete waits for a history write; a write that lands later is removed then. */
+const DELETE_HISTORY_WAIT_MS = 10_000;
+
+const deleting = new Set();
+
+export function refuseWhileDeleting(id) {
+  if (deleting.has(id)) throw new ApiError(409, 'session-deleting', 'this session is being deleted');
+}
+
+// True when `promise` settled within `ms`.
+async function within(promise, ms) {
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(resolve, ms, false); });
+  try { return await Promise.race([promise.then(() => true), late]); } finally { clearTimeout(timer); }
+}
+
+function dropHistory(id) {
+  try { removeTerminalHistory(HISTORY_DIR, id); } catch (e) { console.warn(`[delete] ${id}: ${e.message}`); }
+}
+
+// The sweeps of the session, also one that starts while we wait.
+async function swept(id) {
+  while (pendingSweeps(id).length) await Promise.all(pendingSweeps(id));
+}
+
+function forget(id) {
+  launched.delete(id);
+  pinWarnLast.delete(id);
+}
+
+/**
+ * Stop the session, wait until nothing of it can run or write, remove its history and then let
+ * `remove` drop the record. A sweep ends by its own timers; should one not, the delete is
+ * refused and the record keeps its launch ids for the next try.
+ */
+export async function withDeletion(id, remove, {
+  exitLimitMs = stopEscalateMs() + 1000,
+  historyLimitMs = DELETE_HISTORY_WAIT_MS,
+  sweepLimitMs = Math.max(stopEscalateMs(), DETACHED_KILL_FLOOR_MS) + 5000,
+} = {}) {
+  refuseWhileDeleting(id);
+  deleting.add(id);
+  try {
+    const host = hosts.get(id);
+    stop(id);
+    sweepLeftovers(id); // without a pane; takes its ids now, before the record goes
+    if (host) await within(host.exitPromise, exitLimitMs);
+    await within(historySettled(HISTORY_DIR, id), historyLimitMs);
+    if (!await within(swept(id), sweepLimitMs)) {
+      throw new ApiError(409, 'session-sweep-pending', 'processes of this session are still being ended; try the delete again');
+    }
+    dropHistory(id); // a file that cannot be removed must not make the session undeletable
+    if (host) host.deleted = true;
+    historySettled(HISTORY_DIR, id).then(() => dropHistory(id));
+    forget(id);
+    return await remove();
+  } finally {
+    deleting.delete(id);
+  }
 }
 
 function findClaudeTranscriptIn(projectsRoot, uuid, preferredSlug) {

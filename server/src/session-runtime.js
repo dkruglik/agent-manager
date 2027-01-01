@@ -4,6 +4,8 @@ import { codexLaunchBlock, bindingIfKnown } from './codex-launch-policy.js';
 import { liveView, requestView } from './codex-view.js';
 export class SessionRuntime {
   constructor({codex,bindings}) {this.codex=codex;this.bindings=bindings;this.states=new Map();this.checks=new Map();}
+  // A deleted session: drop what is cached, and what a check still in flight would cache.
+  forget(id) {for(const key of [id,`display:${id}`]){this.states.delete(key);this.checks.delete(key);}}
   // Display only, so an unreadable bindings file answers "not shared" instead
   // of throwing: this is on the path of /api/tree and /api/sessions, and a
   // sidebar that cannot load is worse than a row missing a shared badge. The
@@ -22,9 +24,10 @@ export class SessionRuntime {
     if(!this.shared(session,snapshot||this.bindings))return null;
     const key=snapshot?`display:${session.id}`:session.id;
     if(this.checks.has(key))return this.checks.get(key);
-    const pending=this.codex.status(session.id,{display:snapshot}).then(status=>{this.states.set(session.id,{...status,at:Date.now()});return status;})
-      .catch(()=>{const status={status:'unknown',at:Date.now()};this.states.set(session.id,status);return status;})
-      .finally(()=>this.checks.delete(key));
+    const keep=status=>{if(this.checks.get(key)===pending)this.states.set(session.id,status);};
+    const pending=this.codex.status(session.id,{display:snapshot}).then(status=>{keep({...status,at:Date.now()});return status;})
+      .catch(()=>{const status={status:'unknown',at:Date.now()};keep(status);return status;})
+      .finally(()=>{if(this.checks.get(key)===pending)this.checks.delete(key);});
     this.checks.set(key,pending);return pending;
   }
   // Coordination must await a fresh native observation. An absent TUI or an

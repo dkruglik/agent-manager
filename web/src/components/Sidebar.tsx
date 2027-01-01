@@ -50,7 +50,7 @@ const fmtAgo = (ts?: number) => {
 export default function Sidebar({
   clis, tree, activeRef, defaultPath, ages, unread, settling,
   onActivate, onOpenSession, onNewSession, onNewGroup, onRenameGroup, onRenameSession, onDeleteGroup,
-  onArchiveSession, onUnarchiveSession, onSetRemotePaused, onDeleteSession, onTraceHandover, handoverFor, onHandoverHandled, onMove, onDragState, onOpenSettings, previewBar, theme, onToggleTheme, onQuickStart,
+  onArchiveSession, onUnarchiveSession, onSetRemotePaused, onDeleteSession, deletingIds, onTraceHandover, handoverFor, onHandoverHandled, onMove, onDragState, onOpenSettings, previewBar, theme, onToggleTheme, onQuickStart,
   onPrepareQuickStart,
   onAbandonQuickStart,
   archived, retired, showArchived, onToggleArchived,
@@ -83,6 +83,8 @@ export default function Sidebar({
   onUnarchiveSession: (id: string) => void;
   onSetRemotePaused: (id: string, paused: boolean) => void;
   onDeleteSession: (id: string) => void;
+  /** Sessions whose delete has not answered yet. */
+  deletingIds?: ReadonlySet<string>;
   // Continuing from a trace is triggered on the trace's own pane now, but the
   // prefilled create panel it opens lives here — so the request arrives as an
   // id, and is handed back once this has acted on it.
@@ -640,6 +642,7 @@ export default function Sidebar({
     const active = !nested && activeRef === ref;
     const mark = rowMark(s, !!unread?.has(s.id), !!settling?.has(s.id));
     const attention = mark === 'blocked' || mark === 'unread';
+    const deleting = !!deletingIds?.has(s.id);
     return (
       <div
         key={s.id}
@@ -667,7 +670,8 @@ export default function Sidebar({
           <span className="name">{s.name}</span>
         )}
         <DeprecatedNotice note={noticeOf(s.cli)?.note} label={noticeOf(s.cli)?.label} />
-        <span className="age">{fmtAgo(ages?.[s.id])}</span>
+        {/* Outside the hover strip, so it stays readable without the pointer on the row. */}
+        {deleting ? <span className="deleting">Deleting…</span> : <span className="age">{fmtAgo(ages?.[s.id])}</span>}
         {/* One button on a live row, and it files the agent away. Start was the
             row's own onClick spelled twice; stop went because an idle CLI costs
             nothing and a runaway one is interrupted in its pane, where Ctrl-C
@@ -717,10 +721,11 @@ export default function Sidebar({
             // promise a start that unarchiving deliberately does not do.
             retired.has(s.id) ? (
               <>
-                <button className="mini-btn" title="Restore to the working list" aria-label="Restore"
-                  onClick={(e) => { e.stopPropagation(); onUnarchiveSession(s.id); }}><UpGlyph /></button>
-                {!s.codexShared && !s.codexSharedOnly && <button className="mini-btn danger-hover" title="Delete — the folder on disk is kept" aria-label="Delete"
-                  onClick={(e) => { e.stopPropagation(); onDeleteSession(s.id); }}><TrashGlyph /></button>}
+                {/* aria-disabled, not disabled: the pressed button keeps the keyboard focus. */}
+                <button className="mini-btn" title="Restore to the working list" aria-label="Restore" aria-disabled={deleting || undefined}
+                  onClick={(e) => { e.stopPropagation(); if (!deleting) onUnarchiveSession(s.id); }}><UpGlyph /></button>
+                {!s.codexShared && !s.codexSharedOnly && <button className="mini-btn danger-hover" title="Delete — the folder on disk is kept" aria-label="Delete" aria-disabled={deleting || undefined}
+                  onClick={(e) => { e.stopPropagation(); if (!deleting) onDeleteSession(s.id); }}><TrashGlyph /></button>}
               </>
             ) : (
               <button className="mini-btn" title={s.codexShared || s.codexSharedOnly ? "Archive in AM — work continues in Codex" : "Quiet for a while. Archive it to stop it and be able to delete it."} aria-label="Archive"
@@ -1178,6 +1183,10 @@ export default function Sidebar({
       {/* Quick-add utilities: created instantly with a default name (double-
           click to rename afterwards). Both open at the workspaces root. */}
       <RowMarkLegend />
+      {/* Always mounted: a live region announces only what changes inside it. */}
+      <div className="sr-only" role="status">
+        {tree.sessions.filter((s) => deletingIds?.has(s.id)).map((s) => `Deleting ${s.name}…`).join(' ')}
+      </div>
     </aside>
   );
 }
