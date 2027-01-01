@@ -1820,11 +1820,11 @@ api.post('/api/agents', promptBody, async (req, res) => {
     creation.requestId = req.body?.requestId ?? req.headers['x-am-message-id'];
     creation.agentSourceId = from.session.id;
   } else {
-    // Recorded only when the audited origin is the sender: a request the operator
-    // (or anyone else) makes in an agent's name gives that agent nothing to archive.
-    if (req.operationOrigin?.id === from.session.id) creation.spawnedBy = from.session.id;
     creation.from = from.session.name;
   }
+  // Recorded only when the audited origin is the sender: a request the operator
+  // (or anyone else) makes in an agent's name gives that agent nothing to archive.
+  if (req.operationOrigin?.id === from.session.id) creation.spawnedBy = from.session.id;
   const s = shared
     ? await codexCreation.create(creation, {signal: res.locals.lockSignal})
     : createAndLaunch(creation);

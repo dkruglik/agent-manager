@@ -30,7 +30,7 @@ export class CodexCreation {
       if(!first)fs.renameSync(tmp,dest);fd=fs.openSync(this.dir,'r');fs.fsyncSync(fd);
     }finally{if(fd!==undefined)fs.closeSync(fd);if(!first)try{fs.unlinkSync(tmp);}catch(e){if(e.code!=='ENOENT')throw e;}}
   }
-  async create({requestId,name='',path:relative='',groupId=null,prompt='',agentSourceId=null}, {signal}={}) {
+  async create({requestId,name='',path:relative='',groupId=null,prompt='',agentSourceId=null,spawnedBy=null}, {signal}={}) {
     if(!this.enabled())throw fail('codex-creation-disabled','Shared creation is disabled.');
     if(!validThreadId(requestId)||typeof name!=='string'||name.length>160||typeof relative!=='string'
       ||typeof prompt!=='string'||prompt.length>50000||/[\x00-\x1f\x7f]/.test(name))throw new ApiError(400,'invalid-input','A unique requestId, task name, workspace and text prompt are required.');
@@ -53,7 +53,7 @@ export class CodexCreation {
         if(this.endpoint().id!==endpoint.id||fs.realpathSync(path.resolve(base,relative||'.'))!==cwd)throw fail('codex-creation-changed','The endpoint or workspace changed.');};
       if(!record){
         client=await this.connect(endpoint,{signal});client.cwd=cwd;check();
-        record={version:1,fingerprint,status:'creating',...(agentSourceId!==null?{agentSourceId}:{}),name:name.trim()||this.nextName(),relative:path.relative(base,cwd),groupId,cwd,endpointId:endpoint.id,createdAt:new Date().toISOString()};
+        record={version:1,fingerprint,status:'creating',...(agentSourceId!==null?{agentSourceId}:{}),...(spawnedBy?{spawnedBy}:{}),name:name.trim()||this.nextName(),relative:path.relative(base,cwd),groupId,cwd,endpointId:endpoint.id,createdAt:new Date().toISOString()};
         this.write(requestId,record,true);
         let result;try{result=await client.call('thread/start',{cwd,ephemeral:false});}
         catch{throw fail('codex-creation-uncertain','Creation could not be confirmed. Inspect Shared Codex tasks before retrying; no prompt was sent.');}
@@ -77,7 +77,7 @@ export class CodexCreation {
         record={...record,status:'named'};this.write(requestId,record);
       }
       let session=this.store.list().find(s=>s.cli==='codex'&&s.codexSessionId===record.threadId);
-      if(!session){session=this.store.createCodexReference({name:record.name,path:record.relative,threadId:record.threadId,spawnedBy:record.agentSourceId});}
+      if(!session){session=this.store.createCodexReference({name:record.name,path:record.relative,threadId:record.threadId,spawnedBy:record.spawnedBy});}
       if(!session.codexSharedOnly||session.archivedAt)throw fail('codex-creation-changed','The original view changed. No prompt was sent.');
       if(!this.bindings.forSession(session.id))await bindExistingThread({sessionId:session.id,threadId:record.threadId,expectedRevision:0},{getSession:this.store.get,sessions:this.store.list,isRunning:this.isRunning,bindings:this.bindings,config:endpoint,signal,beforeCommit:check});
       contextForThread(record.threadId,{sessions:this.store.list(),bindings:this.bindings,endpoint});check();
