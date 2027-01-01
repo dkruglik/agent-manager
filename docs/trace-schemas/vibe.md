@@ -29,6 +29,22 @@ entry `id` = the `vibe_client_message_id` a `core_input` references).
 `finish_reason`: `'tool_call'` = the turn is still working; `'stop'` = the
 turn ended; anything else = the turn failed.
 
+### Vibe 3.2.9 (observed 2026-12-30)
+
+The readers accept these shapes and the ones above:
+
+- `core_input`: the turn is `payload.input.command = {type:'user_message', …}`.
+  Hook, tool and model results are `core_input` records too, with another
+  `command.type`.
+- `action_result`: also written for hooks and tools, without `finish_reason` and
+  `parts`; those are not model steps.
+- `parts[]`: `{type:'text', text}`, `{type:'tool_call', id, name, arguments_json}`
+  (a JSON string) and `{type:'reasoning', content}`, which is never an answer.
+- `callback_registered`: `payload = {callback_id, kind:'approval', routing:{createdAt, …}}`,
+  a permission request on screen. `callback_resolved` with the same `callback_id`
+  answers it. A delegation whose request is open for 60 s ends `blocked`
+  (`input-required`); later results of that turn are not sent.
+
 ## Reader mapping (server/src/traces.js)
 
 - harness sniff: `core_input` / `action_result` / `projection_delta` records

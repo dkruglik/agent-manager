@@ -666,9 +666,10 @@ function parseCursor(txt, dg = emptyDigest()) {
 
 // ---------- Vibe CLI (~/.vibe/logs/session/unified/<id>/journal/*.jsonl) ----------
 // The journal is an append-only record stream. User turns are `core_input`
-// records (payload.input = {type:'user_message', content:[{type:'text',…}]});
-// each model step is an `action_result` record (payload.result.result =
-// {finish_reason, parts:[{content:[text | tool_call]}]}). Records carry no
+// records (payload.input, or payload.input.command since 3.2.9, =
+// {type:'user_message', content:[{type:'text',…}]}); each model step is an
+// `action_result` record (payload.result.result = {finish_reason, parts}).
+// vibe-conversation.js reads both part shapes. Records carry no
 // timestamp; prompt times come from the session's chunks (vibeChunkTimes),
 // keyed by the core_input's vibe_client_message_id. A turn is running while
 // the last record is a core_input, or the last action_result's finish_reason

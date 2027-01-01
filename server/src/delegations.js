@@ -10,7 +10,7 @@ import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {sameIdentity} from './delegation-identity.js';
 import {pruneJobs,PRUNE_EVERY_MS} from './delegation-prune.js';
-import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence} from './delegation-scan.js';
+import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence,approvalOverdue} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
 export {delegationSupported} from './delegation-capabilities.js';
 // Marker search: every 5 s in a job's first minute, every 60 s after (it walks all transcripts).
@@ -153,7 +153,8 @@ export class Delegations {
             if(!j.evidence.outcome && j.evidence.matched && j.evidence.caughtUp) {
               const state=await this.state(j.targetId);
               if(terminal.has(j.state))continue;
-              if(state==='input-required' || state==='needs-input' || j.evidence.blocked){j.evidence.outcome='blocked';j.evidence.reason='input-required';}
+              // Vibe's pane shows a request at once; its delegation waits for an answer first (approvalOverdue).
+              if((state==='input-required' && j.cli!=='vibe') || state==='needs-input' || j.evidence.blocked || approvalOverdue(j.evidence,this.now())){j.evidence.outcome='blocked';j.evidence.reason='input-required';}
               else if(state==='stopped'){j.evidence.outcome='failed';j.evidence.reason='process-stopped-without-result';}
             }
             // A restored dispatch-in-flight is observed, never replayed to a PTY.

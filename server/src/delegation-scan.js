@@ -1,7 +1,7 @@
 // Native-trace evidence for delegations: per-CLI record consumption and trace scanning.
 import fs from 'node:fs';
 import {ApiError} from './api-errors.js';
-import {vibeUserText,vibeActionResult,vibePartText,vibeNewestJournal,vibeCheckpointTurn} from './vibe-conversation.js';
+import {vibeUserText,vibeActionResult,vibePartText,vibeApproval,vibeNewestJournal,vibeCheckpointTurn} from './vibe-conversation.js';
 import {hash,textOf,inputText} from './delegation-text.js';
 const fail = (code, message) => new ApiError(409, code, message);
 // Only harness records can end the exact dispatched exchange. A tool output,
@@ -53,8 +53,19 @@ export function consumeEvidence(e, record, expectedHash, cli) {
   } else if (cli === 'vibe') {
     // A Vibe turn is the journal's action_result records: finish_reason
     // 'tool_call' means the step is still working, 'stop' ends the turn.
+    const approval = vibeApproval(record);
+    if (approval) {
+      // Copied, not changed: a scan starts from the evidence kept at the last rotation.
+      const {[approval.id]: _, ...open} = e.approvals || {};
+      if (!approval.answered) open[approval.id] = approval.at;
+      e.approvals = open;
+      if (Object.keys(open).length) e.blockedSince = Math.min(...Object.values(open));
+      else delete e.blockedSince;
+    }
     const res = vibeActionResult(record);
     if (res) {
+      // The model goes on only when every request is settled, even if the answer's record was missed.
+      delete e.approvals;delete e.blockedSince;
       for (const part of res.parts || []) {
         const text = vibePartText(part);
         if (text) e.answer = ((e.answer || '') + text).slice(-16000);
@@ -151,6 +162,10 @@ function scanCursor(job) {
     job.evidence=fresh;c.dev=s.dev;c.ino=s.ino;c.offset=s.size;remember(job,c.file,s);
   } finally {fs.closeSync(fd);}
 }
+// A permission request answered within this time does not end the delegation.
+const APPROVAL_GRACE_MS=60_000;
+export const approvalOverdue=(e,now)=>e.blockedSince!==undefined && now-e.blockedSince>=APPROVAL_GRACE_MS;
+
 // Vibe's journal rotates to a new file inside the session dir, so each scan
 // resolves the newest journal and re-reads a consistent tail with fresh
 // evidence, exactly like scanCursor's rewritten-file handling: a shorter or
@@ -178,7 +193,7 @@ function scanVibeJournal(job) {
     // match (and accumulated answer) so rotation is not read as a rewrite.
     if(v.unread){
       delete v.unread;delete v.base;
-      if(job.evidence?.matched){v.base={};for(const k of ['matched','turnId','recentTurn','answer','blocked'])if(job.evidence[k]!==undefined)v.base[k]=job.evidence[k];}
+      if(job.evidence?.matched){v.base={};for(const k of ['matched','turnId','recentTurn','answer','blocked','approvals','blockedSince'])if(job.evidence[k]!==undefined)v.base[k]=job.evidence[k];}
     }
     const fresh={...v.base};
     consumeScanTail(slice,fresh,job.expectedHash,'vibe');
@@ -205,7 +220,7 @@ function scanVibeCheckpoint(job) {
     return;
   }
   v.checkpointTurn=turn.turnId;
-  if(!e.matched){e.matched=true;v.base={...v.base,matched:true};}
+  if(!e.matched){e.matched=true;v.base={...v.base,matched:true};lastRead.delete(job);} // read the journal again: an open approval counts only after the match
   if(turn.status==='completed'){
     if(turn.output)e.answer=turn.output.slice(-16000);
     e.outcome=e.answer ? 'completed' : 'uncertain';e.reason=e.answer ? 'harness-turn-ended' : 'no-final-result';
