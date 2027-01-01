@@ -219,6 +219,10 @@ export const isAgentCli = (cli) => cli !== 'shell' && !PASSIVE_CLIS.includes(cli
 // it" path has to route around it — see isRemote() callers.
 export const isRemote = (cli) => cli === 'remote';
 
+// Command lines (patterns) of processes a pane's stop must not signal, with their descendants: a
+// daemon one pane starts that then serves others. None is known yet (proc-launch.js).
+export const sweepExclude = [];
+
 // Codex's TUI emits OSC 9 only after it has installed one of these native
 // interactive views. Pin the notification backend per invocation so Agent
 // Manager can consume that control signal without changing the operator's

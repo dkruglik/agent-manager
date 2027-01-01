@@ -55,6 +55,13 @@ export function get(id) {
   return sessions.find((s) => s.id === id) || null;
 }
 
+// `lastRunIds` is the runner's bookkeeping for stopping a launch; no answer carries it.
+export function publicRecord(session) {
+  if (!session) return session;
+  const { lastRunIds, ...record } = session;
+  return record;
+}
+
 export function create({ name, cli, path, model, effort }) {
   const cleanName = (name || '').trim() || 'session';
   const id = `${slugify(cleanName)}-${crypto.randomBytes(3).toString('hex')}`;

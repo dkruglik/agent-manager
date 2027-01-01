@@ -45,7 +45,7 @@ import { sourceKey } from './output-id.js';
 import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
-  attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
+  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
@@ -535,7 +535,7 @@ api.post('/api/codex/import', async (req, res) => {
       store, isRunning, signal: controller.signal,
       beforeCommit: () => { if (isLocked()) throw new ApiError(403, 'space-locked', 'Space is locked.'); },
     });
-    res.set('Cache-Control', 'no-store').json({ ...result, launchMode: 'shared-client' });
+    res.set('Cache-Control', 'no-store').json({ ...result, session: store.publicRecord(result.session), launchMode: 'shared-client' });
   } catch (error) { throw contextError(error); }
   finally { codexImportPending = false; res.off('close', abort); }
 });
@@ -3725,7 +3725,7 @@ function sessionsWithState() {
   return store.list().map((s) => {
     const state = deriveState(s, info.get(s.id));
     const runtime = sessionRuntime.presentation(s, bindings);
-    return { ...s, terminalRunning: isRunning(s.id), codexShared: s.cli === 'codex' && (s.codexSharedOnly || shared.has(s.id)), state, running: state !== 'stopped', inputRequired: info.get(s.id)?.inputRequired || null, ...runtime };
+    return { ...store.publicRecord(s), terminalRunning: isRunning(s.id), codexShared: s.cli === 'codex' && (s.codexSharedOnly || shared.has(s.id)), state, running: state !== 'stopped', inputRequired: info.get(s.id)?.inputRequired || null, ...runtime };
   });
 }
 
@@ -3920,7 +3920,7 @@ api.post('/api/sessions', async (req, res) => {
     if (groupId && !groups.get(groupId)) return res.status(400).json({ error: 'the destination group no longer exists' });
     const s = adoptClaudeSession({ name, groupId, path: reqPath, adoptSessionUuid, prompt });
     if (s.error) return res.status(s.status).json({ error: s.error, code: s.code });
-    return res.status(201).json({ ...s, running: false, state: 'stopped', adopted: true, note: ADOPT_NOTE });
+    return res.status(201).json({ ...store.publicRecord(s), running: false, state: 'stopped', adopted: true, note: ADOPT_NOTE });
   }
   if(cli==='codex'&&sharedCreationEnabled()){
     requireReaderOperator(req);
@@ -3932,13 +3932,13 @@ api.post('/api/sessions', async (req, res) => {
     if(chosen===null||chosen===remote.REMOTE_FOLDER||chosen.startsWith(`${remote.REMOTE_FOLDER}/`))throw new ApiError(400,'invalid-input','Choose a valid workspace folder.');
     if(groupId&&!groups.get(groupId))throw new ApiError(400,'invalid-input','The destination group no longer exists.');
     const s=await codexCreation.create({requestId:req.body.requestId,name,path:chosen,groupId,prompt},{signal:res.locals.lockSignal});
-    await sessionRuntime.refresh(s);return res.status(201).json({...s,codexShared:true,terminalRunning:isRunning(s.id),...sessionRuntime.presentation(s)});
+    await sessionRuntime.refresh(s);return res.status(201).json({...store.publicRecord(s),codexShared:true,terminalRunning:isRunning(s.id),...sessionRuntime.presentation(s)});
   }
   // `boards: {personal: false}` keeps this one session off the personal board.
   const s = createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal: req.body?.boards?.personal !== false });
   if (!s) return res.status(400).json({ error: 'bad path' });
   if (s.error) return res.status(400).json({ error: s.error });
-  res.status(201).json({ ...s, running: false, state: 'stopped' });
+  res.status(201).json({ ...store.publicRecord(s), running: false, state: 'stopped' });
 });
 
 // ---------- scheduled prompts (/api/crons) ----------
@@ -4086,7 +4086,7 @@ api.put('/api/sessions/:id', (req, res) => {
   if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'bad name' });
   const existing = store.get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'not found' });
-  res.json(store.update(existing.id, { name: name.trim() }));
+  res.json(store.publicRecord(store.update(existing.id, { name: name.trim() })));
 });
 
 // Per-agent override of the resource guard: { maxLiveSubagents }, or null to clear.
@@ -4127,15 +4127,17 @@ api.post('/api/sessions/:id/archive', (req, res) => {
   if (!s) return res.status(404).json({ error: 'not found' });
   // Shared archive only changes AM visibility. Codex owns the task and its
   // clients elsewhere; keep the binding, transcript and work intact.
-  if (sessionRuntime.shared(s)) return res.json(store.setArchived(s.id, true));
+  if (sessionRuntime.shared(s)) return res.json(store.publicRecord(store.setArchived(s.id, true)));
   // Archiving a legacy session stops its agent. Putting it away while its CLI keeps
   // running is how you end up paying for work behind a row you can no longer
   // see. A remote agent has no process here — its connection is a separate
   // control that stays where it is, so archiving one only files it away.
   if (!isRemote(s.cli) && !PASSIVE_CLIS.includes(s.cli)) stop(s.id);
+  // A CLI that already exited may have left processes behind.
+  sweepLeftovers(s.id);
   // Archiving a pinned session is allowed and clears the pin: see the pin
   // routes below for why the two cannot both be true.
-  res.json(store.update(s.id, { archivedAt: new Date().toISOString(), pinnedAt: undefined, deliveryError: undefined }));
+  res.json(store.publicRecord(store.update(s.id, { archivedAt: new Date().toISOString(), pinnedAt: undefined, deliveryError: undefined })));
 });
 
 // ---------- pinning ----------
@@ -4163,13 +4165,13 @@ api.post('/api/sessions/:id/pin', (req, res) => {
   if (groups.groupOf(s.id)) {
     return res.status(409).json({ error: 'a session in a group cannot be pinned — pin the group instead' });
   }
-  res.json(store.update(s.id, { pinnedAt: new Date().toISOString() }));
+  res.json(store.publicRecord(store.update(s.id, { pinnedAt: new Date().toISOString() })));
 });
 
 api.post('/api/sessions/:id/unpin', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
-  res.json(store.update(s.id, { pinnedAt: undefined }));
+  res.json(store.publicRecord(store.update(s.id, { pinnedAt: undefined })));
 });
 
 // A group is pinned as a whole. Its members inherit the exemption from the idle
@@ -4195,7 +4197,7 @@ api.post('/api/groups/:id/unpin', (req, res) => {
 api.post('/api/sessions/:id/unarchive', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
-  return res.json(sessionRuntime.shared(s) ? store.setArchived(s.id, false) : store.update(s.id, { archivedAt: undefined }));
+  return res.json(store.publicRecord(sessionRuntime.shared(s) ? store.setArchived(s.id, false) : store.update(s.id, { archivedAt: undefined })));
 });
 
 api.post('/api/sessions/:id/stop', (req, res) => {
@@ -4523,6 +4525,7 @@ api.delete('/api/sessions/:id', async (req, res) => {
     });
   }
   stop(s.id);
+  sweepLeftovers(s.id); // takes its ids now, before the record goes
   // Close the agent's poll and drop the in-memory log, so a pane later created
   // with the same name reads the folder fresh instead of inheriting a ghost.
   // The folder itself stays on disk, like every other session's files.

@@ -13,7 +13,8 @@ import { fxSessionForPid } from './fx-process.js';
 import { cursorChatForPid, cursorRepin } from './cursor-conversation.js';
 import { vibeSessionForPid, vibeRepin, vibeSessionDir, vibeHome, vibeApprovalPoll } from './vibe-conversation.js';
 import { procIdentity } from './proc-util.js';
-import { cliById, cliVersion, isRemote, launchFlags, INTERNAL_HOST, PORT, STATE_DIR, WORKSPACES_DIR } from './config.js';
+import { launchProcesses, memberAlive, procStat, stillMember } from './proc-launch.js';
+import { cliById, cliVersion, isRemote, launchFlags, sweepExclude, INTERNAL_HOST, PORT, STATE_DIR, WORKSPACES_DIR } from './config.js';
 import { update, list } from './sessions.js';
 import { captureOpencodeSession, opencodeSessionExists, opencodeSessionInfo, readTrace,
   captureFxSession } from './traces.js';
@@ -2595,6 +2596,9 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     AM_NAME: session.name,
     AM_ID: session.id,
     AM_RUN_ID: runId,
+    // Marks every process of this launch for the stop (proc-launch.js). Separate from AM_RUN_ID,
+    // which AM's OpenCode plugin blanks for tool shells.
+    AM_LAUNCH: runId,
     AM_CLI: session.cli,
     ...(vibeSeenDir ? { AM_VIBE_SEEN_DIR: vibeSeenDir } : {}),
     // The server's own interpreter, for the repin hook's launcher check. The
@@ -2622,6 +2626,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     removeVibeSeenDir(vibeSeenDir); // no pane process, so no exit would remove it
     throw e;
   }
+  recordRunId(session.id, runId);
   if (vibeSeenDir) term.onExit(() => removeVibeSeenDir(vibeSeenDir));
   const vt = ghostty.createTerminal({ cols, rows, scrollbackLimit: SCROLLBACK_BYTES });
   const loadedHistory = loadTerminalHistory(HISTORY_DIR, session.id);
@@ -2646,6 +2651,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
+    rootStart: procStat(term.pid)?.start, // tells the root from a later process with its pid
     spawnGuardHook: spawnGuardLaunchStatus(session.cli), // true, or the reason the pane is not limited
     spawnGuardDetail: session.cli === 'vibe' && !vibeSpawnGuardInstalled ? vibeSpawnGuardSkip : null,
     pty: term,
@@ -3976,10 +3982,15 @@ export function stop(id) {
   if (stopTarget?.cli === 'vibe') refreshVibePin(id);
   stopping.add(id);
   let outcome = 'sent';
-  try { host.pty.kill(); } catch (e) {
-    outcome = 'kill-failed';
-    console.warn(`killing the pane ${id} failed: ${e && e.message ? e.message : e}`);
-  }
+  const hangup = () => {
+    try { host.pty.kill(); } catch (e) {
+      outcome = 'kill-failed';
+      console.warn(`killing the pane ${id} failed: ${e && e.message ? e.message : e}`);
+    }
+  };
+  const ids = [...new Set([...recordedRunIds(stopTarget), host.runId])];
+  // Calls `hangup` before it returns, then ends the rest of the launch on its own timers.
+  sweepLaunches({ id }, ids, { pid: host.pty.pid, start: host.rootStart, hangup });
   escalateStop(id, host);
   return outcome;
 }
@@ -3995,6 +4006,133 @@ function escalateStop(id, host) {
     if (hosts.get(id) !== host) return; // exited, or already relaunched
     try { host.pty.kill('SIGKILL'); } catch {}
   }, stopEscalateMs()).unref();
+}
+
+// ---------- ending a launch (plan flow F8) ----------
+
+/** The least wait before SIGKILL for a process outside the pane's group: it may be saving. */
+export const DETACHED_KILL_FLOOR_MS = 12_000;
+const SWEEP_POLL_MS = 100;
+const MAX_RUN_IDS = 20;
+const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); }) };
+
+const recordedRunIds = (session) => (Array.isArray(session?.lastRunIds) ? session.lastRunIds : []);
+
+// The ids say which launches may still have processes, also after the pane or AM is gone.
+function recordRunId(id, runId) {
+  const session = list().find((s) => s.id === id);
+  if (!session) return;
+  let ids = [...recordedRunIds(session), runId];
+  if (ids.length > MAX_RUN_IDS) {
+    try {
+      const live = new Set(launchProcesses({ runIds: ids, exclude: [] }).members.map((m) => m.marker));
+      ids = ids.filter((each) => each === runId || live.has(each));
+    } catch (e) { console.warn(`[sweep] ${id}: cannot list processes, keeping every launch id (${e.message})`); }
+  }
+  update(id, { lastRunIds: ids });
+}
+
+const pending = new Map(); // session id -> Set of sweeps still running
+/** The sweeps of this session that have not finished; none of them rejects. */
+export function pendingSweeps(id) {
+  return [...(pending.get(id) || [])];
+}
+
+/** Sweep the recorded launches of a session without a pane (archive, delete). */
+export function sweepLeftovers(id) {
+  if (hosts.has(id)) return; // its stop() sweeps
+  const ids = recordedRunIds(list().find((s) => s.id === id));
+  if (ids.length) sweepLaunches({ id }, ids);
+}
+
+/**
+ * End every process of the launches `runIds`, and of the running pane `root` ({pid, start,
+ * hangup}) when given. Lists, hangs up the root and sends SIGTERM before it returns; SIGKILL
+ * follows after stopEscalateMs() for the pane's group and after the detached wait for the rest.
+ * The swept ids leave the record only once nothing of them can still run. Never rejects.
+ */
+export function sweepLaunches(session, runIds, root = null, {
+  kill = (target, signal) => process.kill(target, signal), detachedFloorMs = DETACHED_KILL_FLOOR_MS,
+  exclude = sweepExclude, protect = [], procRoot = '/proc', clock = realClock,
+} = {}) {
+  const ids = [...runIds];
+  const failed = (e) => console.warn(`[sweep] ${session.id}: ${e && e.message ? e.message : e}`);
+  const signal = (target, name) => {
+    try { kill(target, name); } catch (e) { if (e?.code !== 'ESRCH') failed(e); }
+  };
+  const listNow = () => launchProcesses({ runIds: ids, rootPid: root?.pid, rootStart: root?.start, exclude, protect, procRoot });
+  const known = new Map();
+  // The union of all listings; a member keeps every rule that ever found it.
+  const merge = ({ members, spared }) => {
+    for (const [key, member] of known) if (spared.has(member.pid)) known.delete(key);
+    const added = [];
+    for (const m of members) {
+      const key = `${m.pid}:${m.start}`;
+      const old = known.get(key);
+      if (!old) { known.set(key, m); added.push(m); continue; }
+      for (const rule of ['marker', 'group', 'session', 'descent']) old[rule] ||= m[rule];
+    }
+    return added;
+  };
+  const terminate = (members) => {
+    for (const m of members) if (m.pid !== root?.pid) signal(m.pid, 'SIGTERM');
+  };
+  const groupAlive = (pgid) => {
+    try { kill(-pgid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
+  };
+
+  const started = clock.now();
+  let first = null;
+  try { first = listNow(); merge(first); } catch (e) { failed(e); }
+  // The runner hangs up through its pty; otherwise only a root the listing accepted is signalled.
+  try {
+    if (root?.hangup) root.hangup();
+    else if (first?.root) signal(first.root, 'SIGHUP');
+  } catch (e) { failed(e); }
+  if (!first) return Promise.resolve(); // nothing listed: the ids stay for the next sweep
+  terminate(known.values());
+
+  const escalation = stopEscalateMs();
+  const detached = Math.max(escalation, detachedFloorMs);
+  const killTimes = root ? [...new Set([escalation, detached])] : [detached];
+  const forceKill = (listing, groupOnly) => {
+    const pgid = listing.root;
+    if (pgid && !listing.keepGroup && listing.members.some((m) => m.group) && groupAlive(pgid)) signal(-pgid, 'SIGKILL');
+    for (const m of known.values()) {
+      if (groupOnly && procStat(m.pid, procRoot)?.pgrp !== root.pid) continue;
+      if (stillMember(m, { rootPid: pgid, procRoot })) signal(m.pid, 'SIGKILL');
+    }
+  };
+  const run = async () => {
+    if (!known.size && !(first.root && groupAlive(first.root))) return;
+    for (let due = 0; due < killTimes.length;) {
+      await clock.sleep(Math.max(0, Math.min(SWEEP_POLL_MS, started + killTimes[due] - clock.now())));
+      const elapsed = clock.now() - started;
+      if (elapsed >= killTimes[due]) {
+        const listing = listNow();
+        merge(listing);
+        forceKill(listing, elapsed < detached);
+        due++;
+      } else if (![...known.values()].some((m) => memberAlive(m, procRoot))) {
+        // Before finishing: a shutdown handler may have started something new.
+        const listing = listNow();
+        terminate(merge(listing));
+        if (!listing.members.length) return;
+      }
+    }
+  };
+  const done = run().then(() => {
+    const record = list().find((s) => s.id === session.id);
+    if (record) update(session.id, { lastRunIds: recordedRunIds(record).filter((id) => !ids.includes(id)) });
+  }).catch(failed);
+
+  const sweeps = pending.get(session.id) || new Set();
+  pending.set(session.id, sweeps.add(done));
+  done.finally(() => {
+    sweeps.delete(done);
+    if (!sweeps.size) pending.delete(session.id);
+  });
+  return done;
 }
 
 function findClaudeTranscriptIn(projectsRoot, uuid, preferredSlug) {
