@@ -1647,7 +1647,7 @@ api.get('/api/delegations/:id', (req,res)=>{
   const from=sender(req);if(from.error)throw new ApiError(400,'invalid-sender',from.error);
   if(!delegations)throw new ApiError(503,'delegation-unavailable','Delegation journal unavailable.');
   const result=delegations.get(req.params.id,from.session.id);
-  if(!delegations.valid(delegations.jobs.get(req.params.id)))throw new ApiError(409,'delegation-stale','Session identity changed.');
+  if(!delegations.parentValid(delegations.jobs.get(req.params.id)))throw new ApiError(409,'delegation-stale','Session identity changed.');
   res.json(result);
 });
 api.post('/api/delegations/:id/cancel', (req,res)=>{
@@ -1655,7 +1655,7 @@ api.post('/api/delegations/:id/cancel', (req,res)=>{
   if(req.operationOrigin?.id!==from.session.id)throw new ApiError(403,'sender-mismatch','The sender must match the audited origin.');
   if(!delegations)throw new ApiError(503,'delegation-unavailable','Delegation journal unavailable.');
   delegations.get(req.params.id,from.session.id);
-  if(!delegations.valid(delegations.jobs.get(req.params.id)))throw new ApiError(409,'delegation-stale','Session identity changed.');
+  if(!delegations.parentValid(delegations.jobs.get(req.params.id)))throw new ApiError(409,'delegation-stale','Session identity changed.');
   res.json(delegations.cancel(req.params.id,from.session.id));
 });
 

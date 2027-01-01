@@ -9,6 +9,20 @@ import {notifyOnce} from './delegation-delivery.js';
 
 const BYTES=/[\x00-\x1f\x7f\[\]]/g;
 const IDLE=['waiting','idle','stopped','unloaded'];
+const CONTROL=/[\x00-\x1f\x7f-\x9f\[\]]/g;
+const ID=/^[\w.:-]{1,128}$/;
+const isId=v=>typeof v==='string' && ID.test(v);
+
+/**
+ * The target as it was stored at create time, in the shape and key order of `agentSource` (a shared Codex receipt
+ * compares its JSON). Anything unusable is replaced: the ids are typed into the parent's terminal.
+ */
+function storedSource(job) {
+  let o;try{o=JSON.parse(job.targetIdentity);}catch{}
+  if(!o || typeof o!=='object' || !isId(o.id))return {id:job.targetId,name:null,threadId:null};
+  const text=v=>typeof v==='string' ? v : null;
+  return {id:o.id,sessionUuid:text(o.sessionUuid),name:text(o.name),cli:text(o.cli),threadId:isId(o.threadId) ? o.threadId : null,binding:text(o.binding)};
+}
 
 export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refreshVibePin,sharedCodexRollout,cursorTranscriptPath,vibeTranscriptPath,traceLocation,traceCheckpoint}) {
   return async(parentId,targetId,payload)=>{
@@ -45,11 +59,11 @@ export function makeNotify({store,shared,codexInput,deliver,dir}) {
     const message=delegationResultText(job);
     const parent=store.get(job.parentId);
     if(parent && shared(parent))
-      return codexInput.sendFromAgent(job.parentId,{text:message,requestId:job.callbackId},job.targetId,{cancelled:verify});
+      return codexInput.sendFromAgent(job.parentId,{text:message,requestId:job.callbackId},job.targetId,{cancelled:verify,source:storedSource(job)});
     if(!parent || isRemote(parent.cli))throw new ApiError(409,'delegation-unsupported','This parent cannot receive a delegation callback.');
     verify();
-    const source=codexInput.agentSource(job.targetId);
-    const name=String(source.name||source.id).replace(BYTES,' ');
+    const source=storedSource(job); // never the live target, which may be gone
+    const name=String(source.name||source.id).replace(CONTROL,' ');
     const attributed=`[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${message}`;
     // Every pane parent: the receipt is created exclusively before the paste.
     return notifyOnce(path.join(dir),job.callbackId,async()=>{

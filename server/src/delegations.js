@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {ApiError} from './api-errors.js';
 import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote} from './delegation-delivery.js';
 import {hash,inputText} from './delegation-text.js';
-import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline} from './delegation-dispatch.js';
+import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline,targetGone} from './delegation-dispatch.js';
 import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {sameIdentity} from './delegation-identity.js';
@@ -18,6 +18,8 @@ const FIND_EARLY_MS=5000,FIND_LATE_MS=60000,FIND_EARLY_WINDOW_MS=60000;
 const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
 const terminal = TERMINAL_STATES;
 const fail = (code, message) => new ApiError(409, code, message);
+// Identity lookups that say the session or its binding is gone; any other error is no verdict.
+const GONE=new Set(['codex-sender-stale','codex-sender-archived','codex-unmapped','codex-binding-stale']);
 // The transcript a scan reads; a marker move changes it.
 const pinOf=j=>JSON.stringify([j.cursor?.file,j.vibe?.session,j.vibe?.file]);
 
@@ -50,8 +52,12 @@ export class Delegations {
   // A Cursor pane's chat id (sessionUuid) changes when AM follows the turn's marker into a
   // new chat or re-pins the pane. That is the same pane, so it must not stale the job; the
   // chat move itself is judged by the cursor evidence (`target-chat-changed`).
-  sameTarget(j,now) {return sameIdentity('target',j.targetIdentity,now,j.cli);}
-  valid(j) {try{return sameIdentity('parent',j.parentIdentity,this.identity(j.parentId)) && this.sameTarget(j,this.identity(j.targetId));}catch(e){if(['codex-sender-stale','codex-sender-archived','codex-unmapped','codex-binding-stale'].includes(e?.code))return false;throw e;}}
+  holds(role,stored,id,cli) {try{return sameIdentity(role,stored,this.identity(id),cli);}catch(e){if(GONE.has(e?.code))return false;throw e;}}
+  parentValid(j) {return this.holds('parent',j.parentIdentity,j.parentId);}
+  targetValid(j) {return this.holds('target',j.targetIdentity,j.targetId,j.cli);}
+  valid(j) {return this.parentValid(j) && this.targetValid(j);}
+  /** Which identity no longer holds: a lost parent wins over a lost target (F5). */
+  lostSide(j) {return !this.parentValid(j) ? 'parent' : !this.targetValid(j) ? 'target' : null;}
   /** A read-only lookup the tick awaits: a hung one rejects instead of freezing every job (the callers already treat a rejection as 'nothing found'). */
   bounded(fn) {return withTimeout(fn,this.portTimeoutMs,'port-timeout')();}
   async create(parentId,targetId,{requestId,text}) {
@@ -60,7 +66,7 @@ export class Delegations {
     this.assertWritable();const key=hash(JSON.stringify([parentId,targetId,text]));
     if(this.quarantined.has(requestId))throw fail('delegation-conflict','This requestId belongs to a delegation whose journal file cannot be used.');
     const existing=this.jobs.get(requestId);
-    if(existing){if(existing.key!==key)throw fail('delegation-conflict','This requestId belongs to different work.');if(!this.valid(existing))throw fail('delegation-stale','Session identity changed.');return this.get(requestId,parentId);}
+    if(existing){if(existing.key!==key)throw fail('delegation-conflict','This requestId belongs to different work.');if(!this.parentValid(existing))throw fail('delegation-stale','Session identity changed.');return this.get(requestId,parentId);}
     if([...this.creating.values()].some(r=>r.id===requestId || r.targetId===targetId || r.targetId===parentId || r.parentId===targetId))throw fail('delegation-busy','An incompatible delegation is being created.');
     const active=[...this.jobs.values()].filter(j=>!terminal.has(j.state));
     if(this.jobs.size>=10000 || active.length+this.creating.size>=100)throw fail('delegation-limit','Too many outstanding delegations.');
@@ -112,10 +118,14 @@ export class Delegations {
     if(result.error)this.scanFailed(j,result.error);
     return true;
   }
+  // One callback to a parent at a time (F4): a second paste would be refused at its pane and cost an attempt. A job
+  // that ended while its paste hung no longer holds the others.
+  pasting(parentId){return [...this.callbackInflight].some(id=>{const j=this.jobs.get(id);return !!j && !terminal.has(j.state) && j.parentId===parentId;});}
   async tick() {
     if(this.busy)return;this.busy=true;
     try {
       if(this.now()-this.lastPrune>=PRUNE_EVERY_MS && noteWritable(this,()=>this.assertWritable(),'delegations')){this.lastPrune=this.now();pruneJobs(this);}
+      const pasted=new Set(); // parents given a callback in this pass
       for(const j of this.jobs.values()) {
         if(terminal.has(j.state) || j.evidence.outcome)this.scanPending.delete(j.id); // a read still pending then applies to nothing
         if(terminal.has(j.state))continue;
@@ -125,11 +135,13 @@ export class Delegations {
           if(pastExpiry(this,j)){if(expireJob(this,j))continue;}
           else if(this.creating.has(j.targetId) && !j.evidence.outcome)continue;
           if(this.callbackInflight.has(j.id))continue; // one paste in flight per job
-          if(!this.valid(j)){j.state='stale';this.save(j);continue;}
-          if(j.state==='dispatch-pending'){await redispatch(this,j);continue;}
-          resolveRestored(this,j);
-          if(stateTier(j)){await observeStateTier(this,j);if(terminal.has(j.state))continue;}
-          else if(!j.evidence.outcome) {
+          if(!this.parentValid(j)){j.state='stale';this.save(j);continue;}
+          const gone=!this.targetValid(j);
+          if(gone){if(!await targetGone(this,j))continue;} // its last look is taken; nothing else is read or typed
+          else if(j.state==='dispatch-pending'){await redispatch(this,j);continue;}
+          else resolveRestored(this,j);
+          if(!gone && stateTier(j)){await observeStateTier(this,j);if(terminal.has(j.state))continue;}
+          else if(!gone && !j.evidence.outcome) {
             // For vibe, job.vibe carries {session, chat, file} with chat===session
             // (set in prepare), so the reference is the job's own object and the
             // marker-move below mutates it like the cursor branch does.
@@ -173,16 +185,17 @@ export class Delegations {
           }
           if(terminal.has(j.state) || !j.evidence.outcome)continue;
           if(j.callbackRetryAt && this.now()<j.callbackRetryAt)continue; // backoff after a paste that failed before typing
+          if(pasted.has(j.parentId) || this.pasting(j.parentId))continue;
           if(!['waiting','idle','stopped','unloaded'].includes(await this.state(j.parentId)))continue;
           if(terminal.has(j.state))continue;
-          if(!this.valid(j)){j.state='stale';this.save(j);continue;}
+          if(!this.parentValid(j)){j.state='stale';this.save(j);continue;}
           // A job restored in `notifying` (AM stopped mid-call) counts as a new attempt:
           // that call ended with the process, and its receipt guards the paste.
           this.assertWritable();j.state='notifying';startAttempt(j,this.now());this.save(j);
           // Shared Codex repeats callbackId through its native receipt. Every pane
           // parent uses notifyOnce: the receipt is created exclusively before the paste.
           // The paste is detached (V-2): a hung parent holds only its own job.
-          this.callbackInflight.add(j.id);
+          this.callbackInflight.add(j.id);pasted.add(j.parentId);
           await detach(this,this.paste(j).finally(()=>this.callbackInflight.delete(j.id)));
         }catch(e) {
           // Fail closed; the next tick rechecks. A lock or a moved Codex identity is expected, anything else is logged once per job and code.
@@ -194,7 +207,7 @@ export class Delegations {
   async paste(j) {
     let state,reason=null,notification;
     try {
-      notification=await this.notify(j,()=>{this.assertWritable();if(!this.valid(j))throw fail('delegation-stale','Session identity changed.');});
+      notification=await this.notify(j,()=>{this.assertWritable();if(!this.parentValid(j))throw fail('delegation-stale','Session identity changed.');});
       state='delivered';
     } catch(error) {
       if(['codex-send-uncertain','codex-request-conflict','codex-recovery-uncertain','delegation-notify-uncertain'].includes(error?.code))state='notification-uncertain';

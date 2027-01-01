@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {Delegations,delegationResultText} from '../src/delegations.js';
+import { makeNotify } from '../src/delegation-ports.js';
 import {decideState,STATE_QUIET_SECS,STATE_GRACE_SECS,STATE_ARM_MARGIN_MS} from '../src/delegation-scan.js';
 import {stateScreen,stateObservation,rowsBelowComposer} from '../src/runner.js';
 import {cliById} from '../src/config.js';
@@ -158,8 +159,23 @@ test('a stop after the confirmed dispatch fails, armed or not; an unloaded targe
  const h=fixture(t),hid=await start(h);h.time(at(10));h.obs={...ok,changedAt:at(5),quietSecs:5};await h.d.tick();h.state.target='unloaded';await h.d.tick();
  assert.deepEqual(outcome(h,hid),['uncertain','target-unloaded']);
 });
-test('a session that is gone ends the job stale',async t=>{
- const f=fixture(t),id=await start(f);f.state.target='unknown';await f.d.tick();assert.equal(f.d.jobs.get(id).state,'stale');
+test('a state-tier job whose target is gone ends uncertain target-gone and the parent gets one callback',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'am-state-gone-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ for(const how of ['seen by the tick','reported unknown during the observation']){
+  const pasted=[],f=fixture(t,{overrides:{notify:makeNotify({store:{get:id=>({id,cli:'claude',name:id})},shared:()=>false,dir:path.join(dir,how),
+   codexInput:{agentSource:()=>{throw Object.assign(Error(),{code:'codex-sender-stale'})}},deliver:async(p,input)=>{pasted.push(input.text);return true;}})}});
+  const id=await start(f);
+  if(how==='seen by the tick')f.identities.target='t2';
+  else{f.state.target='unknown';f.d.observe=async()=>{f.identities.target='t2';return null;};}
+  await f.d.tick();
+  assert.deepEqual([...outcome(f,id),f.d.jobs.get(id).targetGone],['uncertain','target-gone',true],how);
+  assert.equal(f.d.get(id,'parent').confidence,'state-observation');
+  f.state.parent='waiting';await f.d.tick();await f.d.tick();
+  assert.equal(pasted.length,1,how);assert.match(pasted[0],/evidence: target-gone/);
+ }
+});
+test('an unknown state while both identities hold keeps the job watching',async t=>{
+ const f=fixture(t),id=await start(f);f.state.target='unknown';await f.d.tick();assert.equal(f.d.jobs.get(id).state,'watching');
 });
 test('no outcome at the 24 h expiry: uncertain still-running-at-expiry, non-terminal, and the callback is delivered',async t=>{
  const f=fixture(t),id=await start(f);f.obs={...ok,state:'working',changedAt:at(5),quietSecs:1};

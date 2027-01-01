@@ -79,10 +79,34 @@ export async function observeStateTier(d,j) {
   const state=await d.state(j.targetId),seen=(await d.observe(j.targetId)) || {};
   if(TERMINAL_STATES.has(j.state) || j.evidence.outcome)return; // a cancel or expiry that landed during the awaits wins
   const r=decideState(j.evidence.stateObs,{...seen,state,now:d.now()});
-  if(r.stale){j.state='stale';return d.save(j);}
+  if(r.stale){ // the session is unknown to the state port: the identities say what happened (F5)
+    const side=d.lostSide(j);
+    if(side==='parent'){j.state='stale';d.save(j);}else if(side==='target')await targetGone(d,j);
+    return;
+  }
   if(r.armedAt!==undefined)j.evidence.stateObs={...j.evidence.stateObs,armedAt:r.armedAt};
   if(r.outcome)setOutcome(d,j,r.outcome,r.reason);
   if(r.armedAt!==undefined || r.outcome)d.save(j);
+}
+
+// The transcript of these states may hold an answer written just before the target went.
+const SCANNABLE=new Set(['watching','dispatching','dispatch-uncertain']);
+
+/**
+ * F5: the target's identity is gone and the parent's holds. Records it, which releases the lock (F4), and gives a job
+ * without an outcome one after a last look at its transcript. False while that read is pending or when the job ended.
+ */
+export async function targetGone(d,j) {
+  if(j.targetGone)return true;
+  if(!j.evidence.outcome && SCANNABLE.has(j.state) && (j.cursor?.file || j.vibe?.session)){
+    const waited=d.scanPending.has(j.id); // a hung read is awaited in one more pass, then decided without
+    if(!await d.scanBounded(j) && !waited)return false;
+    if(TERMINAL_STATES.has(j.state))return false;
+  }
+  setOutcome(d,j,'uncertain','target-gone');
+  if(j.state==='dispatch-pending' || j.state==='dispatching'){j.state='watching';delete j.reason;}
+  delete j.dispatchPayload;delete j.dispatchRetryAt;
+  j.targetGone=true;d.save(j);return true;
 }
 
 // A late settle is a fact in the record, not a success and not a state move.
@@ -109,7 +133,14 @@ export async function attemptDispatch(d,j,payload) {
   let verdict='uncertain';
   try {verdict=d.classify ? d.classify(j,failure) : 'uncertain';} catch(e) {logOnce('delegation-classify:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
   j.reason=failure?.code || 'dispatch-uncertain';
-  if(verdict==='stale')j.state='stale';
+  // `stale` is answered when either identity changed: both are looked at again, and a change that did not last is retried.
+  let lost=null;
+  if(verdict==='stale'){
+    try {lost=d.lostSide(j);} catch(e) {logOnce('delegation-identity:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
+    if(!lost)verdict='retry';
+  }
+  if(lost==='target'){if(!await targetGone(d,j))d.save(j);return;}
+  if(lost==='parent')j.state='stale';
   else if(verdict==='retry' && j.dispatchAttempt<MAX_DISPATCH_ATTEMPTS){
     j.state='dispatch-pending';j.dispatchPayload=payload;j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);
   } else {
@@ -153,7 +184,7 @@ const isDecision=e=>e?.statusCode===409 || e?.status===409 || DECISION_CODES.has
 function repinFailed(d,j,e) {
   j.reason=e?.code || 'prepare-failed';
   if(isDecision(e)){
-    if(e?.code==='delegation-stale'){j.state='stale';delete j.dispatchPayload;delete j.dispatchRetryAt;d.save(j);}
+    if(e?.code==='delegation-stale')d.save(j); // both identities still hold (the caller checked): keep the prompt for the next pass
     else resolveUnconfirmed(d,j); // no pin to scan: tell the parent it was not confirmed
     return false;
   }

@@ -171,6 +171,23 @@ test('agent delivery uses the native queue with durable source-scoped receipts a
  await assert.rejects(f.hub.sendFromAgent('am',{...input,text:'different'},'sender'),{code:'codex-request-conflict'});
  await assert.rejects(f.hub.send('am',{text:sent[0].params.input[0].text,requestId:input.requestId}),{code:'codex-request-conflict'});
 });
+test('a shared Codex parent receives the callback of an archived target from the stored sender, with one receipt',async()=>{
+ const {makeNotify}=await import('../src/delegation-ports.js');
+ const f=fixture(),source=withSender(f),targetIdentity=JSON.stringify(f.hub.agentSource('sender'));
+ const notify=makeNotify({store:{get:()=>f.session},shared:()=>true,codexInput:f.hub,deliver:async()=>assert.fail('pasted'),dir:root});
+ const job={id:randomUUID(),parentId:'am',targetId:'sender',targetIdentity,callbackId:randomUUID(),evidence:{outcome:'uncertain',reason:'target-gone'}};
+ source.archivedAt='now';
+ assert.equal((await notify(job,()=>{})).queuedSubmissionId,'queued-fixture');
+ assert.equal((await notify(job,()=>{})).repeated,true);
+ const sent=f.calls.filter(c=>c.method==='thread/queue/add');assert.equal(sent.length,1);
+ assert.match(sent[0].params.input[0].text,/\[message from Reviewer:\] \[AM source \{"amSessionId":"sender"/);
+ assert.equal(JSON.stringify(f.hub.readReceipt(job.callbackId).source),targetIdentity);
+});
+test('a receipt written for the live sender still matches its stored identity',async()=>{
+ const f=fixture();withSender(f);const input={text:'done',requestId:randomUUID()},stored=JSON.parse(JSON.stringify(f.hub.agentSource('sender')));
+ await f.hub.sendFromAgent('am',input,'sender');
+ assert.equal((await f.hub.sendFromAgent('am',input,'sender',{source:stored})).repeated,true);
+});
 test('authorized agent delivery restores an unloaded exact task before queueing once',async()=>{
  const f=fixture();withSender(f);f.thread.status={type:'notLoaded'};let recoveries=0;
  f.hub.status=async()=>({status:'unloaded',recoveryKey:'a'.repeat(64)});

@@ -233,15 +233,16 @@ export class CodexInput {
     return {id, sessionUuid:session.sessionUuid, name:session.name, cli:session.cli,
       threadId:context?.threadId || null, binding:context?.stamp || null};
   }
-  async sendFromAgent(id, {text, requestId}, sourceId, {signal, cancelled = () => {}} = {}) {
+  async sendFromAgent(id, {text, requestId}, sourceId, {signal, cancelled = () => {}, source: stored = null} = {}) {
     if (id === sourceId) throw fail('codex-self-message', 'An agent cannot message itself.');
     if (!uuid(requestId) || typeof text !== 'string' || !text.trim()) throw new ApiError(400, 'invalid-input', 'A message and unique requestId are required.');
-    const source = this.agentSource(sourceId), stamp = JSON.stringify(source), target = this.context(id);
+    // `stored` is a delegation's record of its sender, who may be gone by now: it is not looked up again.
+    const source = stored || this.agentSource(sourceId), stamp = JSON.stringify(source), target = this.context(id);
     const verifySource = () => {
       cancelled();
       if (signal?.aborted) throw fail('codex-send-cancelled', 'The message was not submitted.');
       this.check(id, target); this.assertWritable();
-      if (JSON.stringify(this.agentSource(sourceId)) !== stamp) throw fail('codex-sender-stale', 'The sender changed before delivery.');
+      if (!stored && JSON.stringify(this.agentSource(sourceId)) !== stamp) throw fail('codex-sender-stale', 'The sender changed before delivery.');
     };
     const name = String(source.name || source.id).replace(/[\x00-\x1f\x7f\[\]]/g, ' ');
     const attribution = JSON.stringify({amSessionId:source.id, threadId:source.threadId});

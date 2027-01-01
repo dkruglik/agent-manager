@@ -21,7 +21,7 @@ function notifyFixture(t) {
   const notify = makeNotify({ store, shared, codexInput: codexInput(sent), dir,
     deliver: async (parent, ...rest) => { delivered.push(parent.id); assert.ok(fs.existsSync(path.join(dir, 'notify', callbackId + '.json')), 'receipt must exist before the paste'); return true; } });
   let callbackId = randomUUID();
-  const job = (parentId) => ({ id: randomUUID(), parentId, targetId: 'child', callbackId, evidence: { outcome: 'completed', reason: 'end-turn' } });
+  const job = (parentId) => ({ id: randomUUID(), parentId, targetId: 'child', targetIdentity: JSON.stringify({ id: 'child', sessionUuid: 'k1', name: 'kid', cli: 'claude', threadId: null, binding: null }), callbackId, evidence: { outcome: 'completed', reason: 'end-turn' } });
   return { dir, delivered, sent, notify, job, newId: () => (callbackId = randomUUID()), receipt: () => path.join(dir, 'notify', callbackId + '.json') };
 }
 const code = async (p) => { try { await p; } catch (e) { return e.code; } return null; };
@@ -125,4 +125,38 @@ test('prepare returns busy without touching the trace when the target is working
   assert.deepEqual(touched, []); assert.deepEqual(calls, []);
   assert.equal(await code(prepare('remote', 'claude', 'x')), 'delegation-unsupported');
   assert.equal(await code(prepare('claude', 'remote', 'x')), 'delegation-unsupported');
+});
+
+// The callback is attributed from what the job stored at create time, never from the live target (F5).
+const pasteFixture = (t) => {
+  const dir = tmp(t), texts = [], names = [], sent = [];
+  const codex = { agentSource: () => { throw Object.assign(Error(), { code: 'codex-sender-archived' }); }, sendFromAgent: async (...a) => { sent.push(a); return { ok: true }; } };
+  const notify = makeNotify({ store, shared, codexInput: codex, dir, deliver: async (parent, input, name) => { texts.push(input.text); names.push(name); return true; } });
+  const job = (parentId, targetIdentity) => ({ id: randomUUID(), parentId, targetId: 'child', targetIdentity, callbackId: randomUUID(), evidence: { outcome: 'uncertain', reason: 'target-gone' } });
+  return { notify, job, texts, names, sent };
+};
+
+test('notify: a gone target is named from the stored identity', async (t) => {
+  const f = pasteFixture(t);
+  await f.notify(f.job('claude', JSON.stringify({ id: 'child', sessionUuid: 'k1', name: 'Old name', cli: 'claude', threadId: 'th-1', binding: null })), () => {});
+  assert.deepEqual(f.names, ['Old name']);
+  assert.match(f.texts[0], /^\[message from Old name:\] \[AM source \{"amSessionId":"child","threadId":"th-1"\}\]\n\[AM delegation result /);
+});
+
+test('notify: a missing or malformed stored identity falls back to the target id and types no control bytes', async (t) => {
+  const f = pasteFixture(t);
+  const hostile = JSON.stringify({ id: 'x\u001b[2J\u007f', name: 'a]\r\n[b\u009b', threadId: 'y\u009b', cli: 'claude' });
+  for (const identity of [undefined, '{broken', 'null', '[1]', '"t1"', JSON.stringify({ id: 7, name: {}, threadId: [] }), hostile]) {
+    await f.notify(f.job('claude', identity), () => {});
+    const text = f.texts.at(-1), head = text.slice(0, text.indexOf('\n'));
+    assert.match(head, /^\[message from [^\[\]\x00-\x1f\x7f-\x9f]+:\] \[AM source \{"amSessionId":"child","threadId":null\}\]$/, String(identity));
+    assert.doesNotMatch(f.names.at(-1), /[\x00-\x1f\x7f-\x9f\[\]]/);
+  }
+});
+
+test('notify: a shared Codex parent is handed the stored sender, in the shape agentSource returns', async (t) => {
+  const f = pasteFixture(t), identity = { id: 'child', sessionUuid: 'k1', name: 'kid', cli: 'claude', threadId: null, binding: null };
+  await f.notify(f.job('shared', JSON.stringify(identity)), () => {});
+  assert.equal(JSON.stringify(f.sent[0][3].source), JSON.stringify(identity));
+  assert.equal(f.sent[0][2], 'child');
 });

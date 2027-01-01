@@ -374,7 +374,7 @@ test('a Cursor job keeps its chat while the marker is nowhere else',async t=>{
  await c.f.d.tick();assert.equal(found,1,'not again within FIND_MS');
 });
 
-test('Cursor target re-pinned to another chat after the match still completes; a different target is stale',async t=>{
+test('Cursor target re-pinned to another chat after the match still completes; a different target is gone',async t=>{
  const ident=(uuid,over={})=>JSON.stringify({id:'target',sessionUuid:uuid,name:'cur',cli:'cursor',threadId:null,binding:null,...over});
  const c=cursorHarness(t);c.f.identities.target=ident('chat-1');
  const id=await start(c.f);await c.f.d.tick();
@@ -390,7 +390,7 @@ test('Cursor target re-pinned to another chat after the match still completes; a
  for(const change of [ident('chat-1',{id:'other'})]){
   const s=cursorHarness(t);s.f.identities.target=ident('chat-1');
   const sid=await start(s.f);s.f.identities.target=change;await s.f.d.tick();
-  assert.equal(s.f.d.get(sid,'parent').state,'stale');
+  assert.equal(s.f.d.get(sid,'parent').outcomeReason,'target-gone');
  }
  const gone=cursorHarness(t);gone.f.identities.target=ident('chat-1');
  const gid=await gone.f.d.create('parent','target',{requestId:randomUUID(),text:'x'});
@@ -438,9 +438,9 @@ test('typed, codex, remote, unclassified and unwired failures stay dispatch-unce
  }
  assert.equal(retryableBeforeTyping('tui',busy('input-not-ready')),true);assert.equal(retryableBeforeTyping('tui',busy('locked')),false);
 });
-test("the dispatch port's own delegation-busy retries and its delegation-stale ends the job stale",async t=>{
+test("the dispatch port's own delegation-busy retries and its delegation-stale retries while both identities hold",async t=>{
  const f=fixture(t,{dispatch:flaky([busy('delegation-busy')]).dispatch,classify:tui});assert.equal(f.d.get(await start(f),'parent').state,'dispatch-pending');
- const g=fixture(t,{dispatch:flaky([busy('delegation-stale')]).dispatch,classify:tui});assert.equal(g.d.get(await start(g),'parent').state,'stale');
+ const g=fixture(t,{dispatch:flaky([busy('delegation-stale')]).dispatch,classify:tui}),gid=await start(g);assert.equal(g.d.get(gid,'parent').state,'dispatch-pending');assert.match(g.d.jobs.get(gid).dispatchPayload,/^review/);
 });
 test('a restored dispatching job resolves at once, a restored dispatch-uncertain job waits for expiresAt',async t=>{
  const f=fixture(t),id=await start(f);const j=f.d.jobs.get(id);j.state='dispatching';j.tier='state';f.d.save(j);
@@ -715,13 +715,13 @@ test('a new conversation id on a Claude parent pane does not stale its jobs and 
  f.append(answer());f.state.parent='waiting';await f.d.tick();
  assert.equal(f.d.get(id,'parent').state,'delivered');assert.equal(f.counts().notifications,1);
 });
-test('a different target pane, or a new conversation id on a Claude target, still stales the job',async t=>{
+test('a different target pane, or a new conversation id on a Claude target, is a gone target',async t=>{
  const f=fixture(t);f.identities.parent=ident({id:'p'});f.identities.target=ident({id:'t'});
  const a=await start(f);f.identities.target=ident({id:'other'});
- assert.equal(f.d.valid(f.d.jobs.get(a)),false);await f.d.tick();assert.equal(f.d.get(a,'parent').state,'stale');
+ assert.equal(f.d.valid(f.d.jobs.get(a)),false);await f.d.tick();assert.equal(f.d.get(a,'parent').outcomeReason,'target-gone');
  const g=fixture(t);g.identities.parent=ident({id:'p'});g.identities.target=ident({id:'t'});
  const b=await start(g);g.identities.target=ident({id:'t',sessionUuid:'s2'});
- assert.equal(g.d.valid(g.d.jobs.get(b)),false);await g.d.tick();assert.equal(g.d.get(b,'parent').state,'stale');
+ assert.equal(g.d.valid(g.d.jobs.get(b)),false);await g.d.tick();assert.equal(g.d.get(b,'parent').outcomeReason,'target-gone');
  const h=fixture(t);h.identities.parent=ident({id:'p'});h.identities.target=ident({id:'t'});
  const c=await start(h);h.identities.parent=ident({id:'other'});
  assert.equal(h.d.valid(h.d.jobs.get(c)),false);
@@ -863,10 +863,10 @@ test('after MAX_DISPATCH_ATTEMPTS prepare failures the job ends dispatch-uncerta
  const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-uncertain');assert.equal(j.reason,'prepare-failed');
  assert.equal(j.dispatchAttempt,MAX_DISPATCH_ATTEMPTS);assert.equal(j.dispatchPayload,undefined);assert.equal(j.dispatchRetryAt,undefined);
 });
-test('a re-dispatch whose prepare throws delegation-stale ends the job stale',async t=>{
+test('a re-dispatch whose prepare throws delegation-stale while both identities hold keeps the prompt',async t=>{
  const f=fixture(t);queuedThen(f,()=>{throw Object.assign(new Error('s'),{status:409,code:'delegation-stale'});});
  f.state.target='working';const id=await start(f);f.state.target='waiting';f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
- const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'stale');assert.equal(j.dispatchPayload,undefined);
+ const j=f.d.jobs.get(id);assert.equal(f.counts().dispatches,0);assert.equal(j.state,'dispatch-pending');assert.match(j.dispatchPayload,/^review/);
 });
 
 // A: a queued job that ends dispatch-uncertain in its re-pin has no pin to scan; the parent is told it was not confirmed.
@@ -920,14 +920,14 @@ test('an unexpected throw inside the detached re-dispatch is logged once and the
 });
 
 // D: coverage of the queued-job and tick paths.
-test('a queued job whose target pane is replaced while it waits is made stale and nothing is typed',async t=>{
+test('a queued job whose target pane is replaced while it waits ends target-gone and nothing is typed',async t=>{
  const f=fixture(t);queuedThen(f,async()=>{f.identities.target='t2';return prep(f);}); // the pane changes during the re-pin
  f.state.target='working';const id=await start(f);f.state.target='waiting';
  f.time(1000+backoffMs(1));await f.d.tick();await settle(f);
- assert.equal(f.counts().dispatches,0);await f.d.tick();assert.equal(f.d.jobs.get(id).state,'stale');
+ assert.equal(f.counts().dispatches,0);await f.d.tick();assert.equal(f.d.jobs.get(id).evidence.reason,'target-gone');
  const g=fixture(t);queuedThen(g,async()=>prep(g));
  g.state.target='working';const gid=await start(g);g.identities.target='t2';g.state.target='waiting';g.time(1000+backoffMs(1));await g.d.tick();await settle(g);
- assert.equal(g.counts().dispatches,0);assert.equal(g.d.jobs.get(gid).state,'stale');
+ assert.equal(g.counts().dispatches,0);assert.equal(g.d.jobs.get(gid).evidence.reason,'target-gone');
 });
 test('a job still being typed is not resolved by the 5-minute rule',async t=>{
  const f=fixture(t,{dispatch:()=>new Promise(()=>{})});
@@ -1237,4 +1237,85 @@ test('the dispatch of a second job does not block cancelling the finished first 
  assert.equal(f.d.cancel(id,'parent').state,'cancelled');
  assert.throws(()=>f.d.cancel(second,'parent'),busyCode,'the job being typed is still not cancellable');
  release();await creating;assert.equal(f.d.get(second,'parent').state,'watching');
+});
+
+// ---- one callback per parent at a time (F4) ---------------------------------------------
+/** Three finished jobs: two of `parent`, one of `other`; both parents rest. */
+async function owed(t,notify) {
+ const {f,id}=await firstJob(t,[answer()],{notify});
+ const second=(await delegate(f,'parent','third')).id,third=(await delegate(f,'other','target')).id;
+ for(const x of [second,third]){const j=f.d.jobs.get(x);Object.assign(j.evidence,{outcome:'completed',reason:'harness-end-turn'});f.d.save(j);}
+ f.state.parent=f.state.other='waiting';
+ return {f,first:id,second,third};
+}
+const ok={ok:true,queued:true,queuedSubmissionId:'native-ack'};
+
+test('a second callback of a parent waits for a later pass, also when the first returns at once',async t=>{
+ const calls=[],o=await owed(t,async j=>{calls.push(j.id);return ok;});
+ await o.f.d.tick();assert.deepEqual(calls,[o.first,o.third]);
+ assert.equal(o.f.d.get(o.second,'parent').delivery.attempts,0,'the waiting job counts no attempt');
+ await o.f.d.tick();assert.deepEqual(calls,[o.first,o.third,o.second]);
+});
+test('a hung paste holds the other callbacks of its parent only, and an expired job stops holding them',async t=>{
+ let release;const hold=new Promise(r=>release=r),calls=[];
+ const o=await owed(t,async j=>{calls.push(j.id);if(j.id===calls[0])await hold;return ok;});
+ for(let i=0;i<3;i++)await o.f.d.tick();
+ assert.deepEqual(calls,[o.first,o.third],'a second paste to the hung parent started');
+ assert.equal(o.f.d.get(o.third,'other').state,'delivered');
+ const j=o.f.d.jobs.get(o.second);j.expiresAt=4*DAY;o.f.d.save(j);o.f.time(2*DAY);
+ await o.f.d.tick();await o.f.d.tick();
+ assert.equal(o.f.d.get(o.first,'parent').state,'expired');assert.deepEqual(calls,[o.first,o.third,o.second]);
+ release();await nextTurns();
+});
+
+// ---- target gone (F5): the tick records it, which releases the lock ----------------------
+const targetFields=(f,id)=>{const j=f.d.jobs.get(id);return [j.targetGone,j.evidence.outcome,j.evidence.reason];};
+const saved=(f,id)=>JSON.parse(fs.readFileSync(path.join(f.options.dir,id+'.json'),'utf8'));
+
+test('a watching job whose Claude target is cleared gets targetGone at that tick and the target takes new work',async t=>{
+ const {f,id}=await firstJob(t,[]);f.identities.target='t2';
+ await assert.rejects(()=>delegate(f,'other','target'),busyCode);
+ await f.d.tick();
+ assert.deepEqual(targetFields(f,id),[true,'uncertain','target-gone']);
+ assert.deepEqual([saved(f,id).targetGone,saved(f,id).evidence.reason],[true,'target-gone']);
+ await delegate(f,'other','target');
+ assert.equal(f.create().jobs.get(id).targetGone,true,'survives a restart');
+});
+for(const [name,pair] of [['the target takes new work',['other','target']],['the cleared agent delegates to a third',['target','third']]]){
+ test(`a blocked job whose target is then cleared keeps blocked and ${name}`,async t=>{
+  const {f,id,job}=await firstJob(t,[]);Object.assign(job.evidence,{outcome:'blocked',reason:'input-required'});f.d.save(job);
+  f.identities.target='t2';await f.d.tick();
+  assert.deepEqual(targetFields(f,id),[true,'blocked','input-required']);assert.equal(saved(f,id).targetGone,true);
+  await delegate(f,...pair);
+  f.state.parent='waiting';await f.d.tick();
+  assert.equal(f.d.get(id,'parent').state,'delivered');assert.equal(f.d.get(id,'parent').outcome,'blocked');
+ });
+}
+test('a Cursor target cleared to another chat ends target-chat-changed, carries no targetGone and stays refused',async t=>{
+ const c=chatHarness(t);const ident=uuid=>JSON.stringify({id:'target',sessionUuid:uuid,name:'cur',cli:'cursor',threadId:null,binding:null});
+ c.f.identities.target=ident('chat-1');Object.assign(c.f.identities,{other:'o1'});
+ const id=await start(c.f);c.f.identities.target=ident('chat-2');c.f.d.cursorChat=async()=>'another-chat';
+ await c.f.d.tick();await c.f.d.tick();
+ assert.deepEqual(targetFields(c.f,id),[undefined,'uncertain','target-chat-changed']);
+ await assert.rejects(()=>delegate(c.f,'other','target'),busyCode);
+});
+for(const [name,error,after] of [['fails before typing',{code:'input-line-busy'},'ready'],['succeeds',null,'delivered']]){
+ test(`a target cleared while the callback is being delivered: the field waits for the delivery, which ${name}`,async t=>{
+  let settleNotify;const hold=new Promise((res,rej)=>{settleNotify=()=>error?rej(Object.assign(Error(),error)):res({ok:true});});
+  const {f,id}=await firstJob(t,[answer()],{notify:()=>hold});
+  f.state.parent='waiting';await f.d.tick();assert.equal(f.d.jobs.get(id).state,'notifying');
+  f.identities.target='t2';await f.d.tick();assert.equal(f.d.jobs.get(id).targetGone,undefined);
+  settleNotify();await nextTurns();
+  assert.equal(f.d.jobs.get(id).state,after);assert.equal(f.d.jobs.get(id).targetGone,undefined);
+  await f.d.tick();
+  assert.equal(f.d.jobs.get(id).targetGone,after==='ready'?true:undefined);
+  await delegate(f,'other','target');
+ });
+}
+test('a repeated create answers for a target-gone job, before and after the tick',async t=>{
+ const {f,id}=await firstJob(t,[]);const again=()=>f.d.create('parent','target',{requestId:id,text:'review'});
+ f.identities.target='t2';assert.equal((await again()).id,id);
+ await f.d.tick();assert.equal((await again()).outcomeReason,'target-gone');
+ assert.equal(f.d.parentValid(f.d.jobs.get(id)),true);assert.equal(f.d.get(id,'parent').outcome,'uncertain');
+ f.identities.parent='p2';await assert.rejects(again,{code:'delegation-stale'});
 });
