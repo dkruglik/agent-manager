@@ -32,6 +32,8 @@ turn ended; anything else = the turn failed.
 ### Vibe 3.2.9 (observed 2026-12-30)
 
 The readers accept these shapes and the ones above:
+(Vibe 3.2.10 keeps these record shapes: its journal code was compared with 3.2.9 on
+2027-01-01. No live 3.2.10 session has been read yet.)
 
 - `core_input`: the turn is `payload.input.command = {type:'user_message', …}`.
   Hook, tool and model results are `core_input` records too, with another
