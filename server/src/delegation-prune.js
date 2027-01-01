@@ -16,7 +16,7 @@ export function pruneJobs(d) {
       if(uuid(j.callbackId))unlink(path.join(d.dir,'notify',j.callbackId+'.json'));
       if(uuid(j.id))unlink(path.join(d.dir,j.id+'.json'));
     } catch(e) {logOnce('delegation-prune:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});continue;}
-    d.jobs.delete(j.id);d.written.delete(j.id);d.lastFind.delete(j.id);
+    d.jobs.delete(j.id);d.written.delete(j.id);d.lastFind.delete(j.id);d.scanPending.delete(j.id);
   }
 }
 

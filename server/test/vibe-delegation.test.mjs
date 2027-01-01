@@ -100,7 +100,7 @@ test('delegationSupported: a remote agent is refused as parent and as target', (
   assert.equal(delegationSupported({ cli: 'vibe' }, { cli: 'remote' }, shared), false);
 });
 
-test('scanEvidence follows the vibe journal and completes the job', () => {
+test('scanEvidence follows the vibe journal and completes the job', async () => {
   const dir = path.join(process.env.HOME, '.vibe', 'logs', 'session', 'unified', ID, 'journal');
   fs.mkdirSync(dir, { recursive: true });
   const prompt = 'do the thing [AM delegation 123e4567-e89b-12d3-a456-426614174000]';
@@ -112,14 +112,14 @@ test('scanEvidence follows the vibe journal and completes the job', () => {
     '',
   ].join('\n'));
   const job = { cli: 'vibe', expectedHash: hash(inputText(prompt, 'vibe')), evidence: {}, vibe: { session: ID, file, chat: ID } };
-  scanEvidence(job);
+  await scanEvidence(job);
   assert.equal(job.evidence.matched, true);
   assert.equal(job.evidence.outcome, 'completed');
   assert.equal(job.evidence.answer, 'workingall done'); // assistant text accumulates across steps, like the cursor branch
   assert.equal(job.evidence.caughtUp, true);
 });
 
-test('scanEvidence resolves the newest journal after rotation', () => {
+test('scanEvidence resolves the newest journal after rotation', async () => {
   const dir = path.join(process.env.HOME, '.vibe', 'logs', 'session', 'unified', ID, 'journal');
   const prompt = 'rotate me [AM delegation 123e4567-e89b-12d3-a456-426614174000]';
   fs.writeFileSync(path.join(dir, '0000000000000002.jsonl'), [
@@ -128,13 +128,13 @@ test('scanEvidence resolves the newest journal after rotation', () => {
     '',
   ].join('\n'));
   const job = { cli: 'vibe', expectedHash: hash(inputText(prompt, 'vibe')), evidence: {}, vibe: { session: ID, file: path.join(dir, '0000000000000001.jsonl'), chat: ID } };
-  scanEvidence(job);
+  await scanEvidence(job);
   assert.equal(job.evidence.outcome, 'completed');
   assert.equal(job.evidence.answer, 'rotated answer');
   assert.ok(job.vibe.file.endsWith('0000000000000002.jsonl'));
 });
 
-test('scanEvidence carries a match across rotation instead of trace-rewritten', () => {
+test('scanEvidence carries a match across rotation instead of trace-rewritten', async () => {
   const dir = path.join(process.env.HOME, '.vibe', 'logs', 'session', 'unified', ID, 'journal');
   const prompt = 'carry me [AM delegation 123e4567-e89b-12d3-a456-426614174000]';
   const oldFile = path.join(dir, '0000000000000003.jsonl');
@@ -142,12 +142,12 @@ test('scanEvidence carries a match across rotation instead of trace-rewritten', 
   // The matched prompt is scanned from the old journal first.
   fs.writeFileSync(oldFile, [JSON.stringify(user(prompt)), ''].join('\n'));
   const job = { cli: 'vibe', expectedHash: hash(inputText(prompt, 'vibe')), evidence: {}, vibe: { session: ID, file: oldFile, chat: ID } };
-  scanEvidence(job);
+  await scanEvidence(job);
   assert.equal(job.evidence.matched, true);
   assert.equal(job.evidence.outcome, undefined);
   // Rotation: the new journal holds only the final answer, not the prompt.
   fs.writeFileSync(newFile, [JSON.stringify(result('stop', [textPart('after rotation')])), ''].join('\n'));
-  scanEvidence(job);
+  await scanEvidence(job);
   assert.equal(job.evidence.matched, true, 'the match survives rotation');
   assert.equal(job.evidence.outcome, 'completed');
   assert.equal(job.evidence.answer, 'after rotation');
@@ -183,101 +183,101 @@ const vibeSession = (prompt) => {
 };
 const done = (text) => ({ type: 'completed', output: [{ type: 'text', text }] });
 
-test('a turn whose journals are already gone completes from the checkpoint', () => {
+test('a turn whose journals are already gone completes from the checkpoint', async () => {
   const s = vibeSession('six subagents [AM delegation a]');
   s.journal(299, []);
   s.checkpoint(298, { status: 'completed', outcome: done('all 6 finished') });
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.matched, true);
   assert.equal(s.job.evidence.outcome, 'completed');
   assert.equal(s.job.evidence.reason, 'harness-turn-ended');
   assert.equal(s.job.evidence.answer, 'all 6 finished');
 });
 
-test('a turn that ends just before the journal changes completes', () => {
+test('a turn that ends just before the journal changes completes', async () => {
   const s = vibeSession('end then rotate [AM delegation b]');
   s.journal(1, [user('end then rotate [AM delegation b]'), result('tool_call', [textPart('working')])]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.matched, true);
   assert.equal(s.job.evidence.outcome, undefined);
   s.journal(1, [user('end then rotate [AM delegation b]'), result('tool_call', [textPart('working')]), result('stop', [textPart('the end')])]);
   s.journal(20, []);
   s.checkpoint(19, { status: 'completed', outcome: done('the end') });
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.outcome, 'completed');
   assert.equal(s.job.evidence.answer, 'the end');
 });
 
-test('a prompt missed in the journal is matched mid-turn from the checkpoint and stays matched', () => {
+test('a prompt missed in the journal is matched mid-turn from the checkpoint and stays matched', async () => {
   const s = vibeSession('long turn [AM delegation c]');
   s.journal(40, [result('tool_call', [textPart('step')])]);
   s.checkpoint(39, { status: 'in_progress' });
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.matched, true);
   assert.equal(s.job.evidence.outcome, undefined);
   s.job.vibe = JSON.parse(JSON.stringify(s.job.vibe)); // the job is saved and restored
   s.journal(40, [result('tool_call', [textPart('step')]), result('stop', [textPart('answer')])]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.outcome, 'completed');
   assert.match(s.job.evidence.answer, /answer$/);
 });
 
-test('a match survives every scan of the new journal, not only the first', () => {
+test('a match survives every scan of the new journal, not only the first', async () => {
   const s = vibeSession('grow twice [AM delegation d]');
   s.journal(1, [user('grow twice [AM delegation d]')]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   s.journal(2, [result('tool_call', [textPart('one ')])]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   s.journal(2, [result('tool_call', [textPart('one ')]), result('tool_call', [textPart('two ')])]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.outcome, undefined, 'a grown journal is not a rewritten trace');
   s.journal(2, [result('tool_call', [textPart('one ')]), result('tool_call', [textPart('two ')]), result('stop', [textPart('three')])]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.outcome, 'completed');
   assert.equal(s.job.evidence.answer, 'one two three', 'no text is counted twice');
 });
 
-test('a failed or interrupted turn in the checkpoint fails the job', () => {
+test('a failed or interrupted turn in the checkpoint fails the job', async () => {
   for (const [status, outcome] of [['failed', { type: 'failed', error: { code: 'model_stream_failed' } }], ['interrupted', { type: 'interrupted', reason: 'client interrupt' }]]) {
     const s = vibeSession(`ends ${status} [AM delegation e]`);
     s.journal(9, []);
     s.checkpoint(8, { status, outcome });
-    scanEvidence(s.job);
+    await scanEvidence(s.job);
     assert.equal(s.job.evidence.outcome, 'failed');
     assert.equal(s.job.evidence.reason, `harness-${status}`);
   }
 });
 
-test("another turn's checkpoint never matches, and a later turn ends a checkpoint match as uncertain", () => {
+test("another turn's checkpoint never matches, and a later turn ends a checkpoint match as uncertain", async () => {
   const s = vibeSession('mine [AM delegation f]');
   s.journal(5, []);
   s.checkpoint(4, { text: 'someone else', turn: 'turn-0', status: 'completed', outcome: done('not mine') });
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(!!s.job.evidence.matched, false);
   assert.equal(s.job.evidence.outcome, undefined);
   s.journal(9, []);
   s.checkpoint(8, { status: 'in_progress' });
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.matched, true);
   s.journal(15, []);
   s.checkpoint(14, { text: 'next prompt', turn: 'turn-2', status: 'in_progress' });
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.outcome, 'uncertain');
   assert.equal(s.job.evidence.reason, 'turn-changed');
 });
 
-test('a checkpoint that is missing, half written or names a path outside the session is ignored, then read again', () => {
+test('a checkpoint that is missing, half written or names a path outside the session is ignored, then read again', async () => {
   const s = vibeSession('retry me [AM delegation g]');
   s.journal(9, []);
   s.checkpoint(8, { status: 'completed', outcome: done('later') });
   const current = path.join(s.root, 'CURRENT'), good = fs.readFileSync(current);
   for (const bad of ['{"generation":', JSON.stringify({ generation: '../../x' }), JSON.stringify({ generation: '0000000000000007' })]) {
     fs.writeFileSync(current, bad);
-    scanEvidence(s.job);
+    await scanEvidence(s.job);
     assert.equal(s.job.evidence.outcome, undefined);
   }
   fs.writeFileSync(current, good);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.outcome, 'completed');
 });
 
@@ -287,59 +287,59 @@ const LIVE_PROMPT = 'check the diff\n\n[AM delegation 123e4567-e89b-12d3-a456-42
 const asked = (id, createdAt) => ({ type: 'callback_registered', payload: { callback_id: id, kind: 'approval', routing: { callbackId: id, createdAt } } });
 const answered = (id) => ({ type: 'callback_resolved', payload: { callback_id: id, state: 'resolved', result: { output: { type: 'approval', decision: { type: 'approve' } } } } });
 
-test('a 3.2.9 turn is matched in the journal and answers without its reasoning', () => {
+test('a 3.2.9 turn is matched in the journal and answers without its reasoning', async () => {
   const s = vibeSession(LIVE_PROMPT);
   s.journal(1, LIVE.slice(0, 5));
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.matched, true);
   assert.equal(s.job.evidence.outcome, undefined);
   s.journal(1, LIVE);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.outcome, 'completed');
   assert.equal(s.job.evidence.answer, 'Reading the diff. No findings.');
 });
 
-test('an open approval is recorded with its time, and cleared once every one is answered', () => {
+test('an open approval is recorded with its time, and cleared once every one is answered', async () => {
   const s = vibeSession(LIVE_PROMPT), records = [...LIVE.slice(0, 4), asked('a1', 2000), asked('a2', 1000)];
   s.journal(1, records);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.blockedSince, 1000);
   s.journal(1, [...records, answered('a2')]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.blockedSince, 2000);
   s.journal(1, [...records, answered('a2'), answered('a1')]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.blockedSince, undefined);
   assert.equal(s.job.evidence.outcome, undefined);
 });
 
-test('an open approval survives a new journal until it is answered there', () => {
+test('an open approval survives a new journal until it is answered there', async () => {
   const s = vibeSession(LIVE_PROMPT);
   s.journal(1, [...LIVE.slice(0, 4), asked('a1', 1000)]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   s.journal(2, [LIVE[4]]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.blockedSince, 1000);
   s.journal(2, [LIVE[4], answered('a1')]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.blockedSince, undefined);
 });
 
-test('a later model step clears an approval whose answer was never read', () => {
+test('a later model step clears an approval whose answer was never read', async () => {
   const s = vibeSession(LIVE_PROMPT);
   s.journal(1, [...LIVE.slice(0, 4), asked('a1', 1000)]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   s.journal(2, [LIVE[4], LIVE[3]]);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.blockedSince, undefined);
 });
 
-test('an approval already open when the checkpoint gives the match is still seen', () => {
+test('an approval already open when the checkpoint gives the match is still seen', async () => {
   const s = vibeSession(LIVE_PROMPT);
   s.journal(9, [LIVE[3], asked('a1', 1000)]);
   s.checkpoint(8, { status: 'in_progress' });
-  scanEvidence(s.job);
-  scanEvidence(s.job);
+  await scanEvidence(s.job);
+  await scanEvidence(s.job);
   assert.equal(s.job.evidence.matched, true);
   assert.equal(s.job.evidence.blockedSince, 1000);
 });

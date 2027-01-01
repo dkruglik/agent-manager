@@ -140,15 +140,15 @@ const returned=line({type:'user',message:{content:[{type:'tool_result',content:'
 const underWay=asked+said('start ')+returned;
 
 /** A watched Claude job on a real transcript, scanned by the real scanEvidence under a hand-moved clock. */
-function watched(t,{jobs=1,first=underWay}={}) {
+async function watched(t,{jobs=1,first=underWay}={}) {
   const f=fixture(t),clock={now:NOW},writes=[],rename=fs.renameSync;
   t.mock.method(fs,'renameSync',(from,to)=>{if(String(to).endsWith('.json'))writes.push(String(to));return rename(from,to);});
-  const list=Array.from({length:jobs},()=>{
+  const list=await Promise.all(Array.from({length:jobs},async()=>{
     const id=randomUUID(),trace=f.write(`${id}.trace`,'');
-    const j=job({id,state:'watching',expectedHash:hash(PROMPT),cursor:traceCheckpoint(trace),createdAt:NOW,dispatchedAt:NOW,confirmedAt:NOW,expiresAt:NOW+86400000});
+    const j=job({id,state:'watching',expectedHash:hash(PROMPT),cursor:await traceCheckpoint(trace),createdAt:NOW,dispatchedAt:NOW,confirmedAt:NOW,expiresAt:NOW+86400000});
     f.put(j);fs.appendFileSync(trace,first);
     return {id,trace};
-  });
+  }));
   const open=(dir=f.dir)=>new Delegations({dir,identity:id=>id,state:async id=>id==='p'?'waiting':'working',notify:async()=>({ok:true}),assertWritable:()=>{},now:()=>clock.now});
   const disk=(id=list[0].id,dir=f.dir)=>JSON.parse(fs.readFileSync(path.join(dir,id+'.json'),'utf8'));
   const grow=text=>{for(const x of list)fs.appendFileSync(x.trace,text);};
@@ -158,7 +158,7 @@ function watched(t,{jobs=1,first=underWay}={}) {
 }
 
 test('a transcript that only grows is written once per 30 s, and an outcome at once with the newest position and answer',async t=>{
-  const f=watched(t),d=f.open();
+  const f=await watched(t),d=f.open();
   await f.tickAt(d,0);assert.equal(f.writes.length,1,'the match');assert.equal(f.disk().evidence.matched,true);
   const first=f.disk();
   for(const secs of [5,10,15,20,25]) {f.grow(said(`step ${secs} `)+returned);await f.tickAt(d,secs);}
@@ -179,7 +179,7 @@ test('a transcript that only grows is written once per 30 s, and an outcome at o
 });
 
 test('the first answer and the first tool result add fields that are written at once, and only then',async t=>{
-  const f=watched(t,{first:asked}),d=f.open();
+  const f=await watched(t,{first:asked}),d=f.open();
   await f.tickAt(d,0);
   f.grow(said('a'));await f.tickAt(d,5);assert.equal(f.disk().evidence.turnEnded,false);assert.equal(f.writes.length,2);
   f.grow(returned);await f.tickAt(d,10);assert.equal(f.disk().evidence.blocked,false);assert.equal(f.writes.length,3);
@@ -187,7 +187,7 @@ test('the first answer and the first tool result add fields that are written at 
 });
 
 test('a transcript that stops growing still gets its last progress written',async t=>{
-  const f=watched(t),d=f.open();
+  const f=await watched(t),d=f.open();
   await f.tickAt(d,0);f.grow(said('last words'));await f.tickAt(d,5);
   for(const secs of [10,15,20,25])await f.tickAt(d,secs);
   assert.equal(f.writes.length,1);
@@ -198,15 +198,15 @@ test('a transcript that stops growing still gets its last progress written',asyn
 });
 
 test('a flipped caughtUp alone waits for the 30 s',async t=>{
-  const f=watched(t),d=f.open();
+  const f=await watched(t),d=f.open();
   await f.tickAt(d,0);f.grow('{"type":"assis');await f.tickAt(d,5);
   assert.equal(d.jobs.get(f.id).evidence.caughtUp,false);assert.equal(f.disk().evidence.caughtUp,true);assert.equal(f.writes.length,1);
   await f.tickAt(d,30);
   assert.equal(f.writes.length,2);assert.equal(f.disk().evidence.caughtUp,false);
 });
 
-test('only scan position, caughtUp and answer wait; every other change is written at once',t=>{
-  const f=watched(t),d=f.open(),j=d.jobs.get(f.id);
+test('only scan position, caughtUp and answer wait; every other change is written at once',async t=>{
+  const f=await watched(t),d=f.open(),j=d.jobs.get(f.id);
   j.vibe={session:'s',file:'a',offset:0};d.save(j);
   const saves=change=>{const before=f.writes.length;change();d.save(j);return f.writes.length-before;};
   const progress={'cursor.offset':()=>{j.cursor.offset+=1;},'vibe.offset':()=>{j.vibe.offset+=1;},
@@ -224,14 +224,14 @@ test('only scan position, caughtUp and answer wait; every other change is writte
 });
 
 test('after a restart the first progress save writes at once, then the 30 s apply',async t=>{
-  const f=watched(t);await f.tickAt(f.open(),0);
+  const f=await watched(t);await f.tickAt(f.open(),0);
   const d=f.open();
   f.grow(said('a'));await f.tickAt(d,5);assert.equal(f.writes.length,2);
   f.grow(said('b'));await f.tickAt(d,10);assert.equal(f.writes.length,2);
 });
 
 test('a store rebuilt after a skipped write reaches the same outcome and answer as one never restarted',async t=>{
-  const f=watched(t);
+  const f=await watched(t);
   const other=fs.mkdtempSync(path.join(os.tmpdir(),'am-journal-'));t.after(()=>fs.rmSync(other,{recursive:true,force:true}));
   fs.copyFileSync(path.join(f.dir,f.id+'.json'),path.join(other,f.id+'.json'));
   const steady=f.open();let restarted=f.open(other);
@@ -246,7 +246,7 @@ test('a store rebuilt after a skipped write reaches the same outcome and answer 
 });
 
 test('100 watched jobs whose transcripts grow on every tick write at most 100 files per 30 s',async t=>{
-  const f=watched(t,{jobs:100}),d=f.open();
+  const f=await watched(t,{jobs:100}),d=f.open();
   await f.tickAt(d,0);
   const at=[];
   for(let secs=5;secs<=90;secs+=5) {

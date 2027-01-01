@@ -146,7 +146,7 @@ test('an id held by the delegation store is refused with no row and no file',asy
 function delegationsWith(f,outbox,over={}) {
  const file=path.join(f.root,'trace.jsonl');fs.writeFileSync(file,'');
  return new Delegations({dir:path.join(f.root,'delegations'),identity:id=>f.identities[id],state:async id=>f.state[id],assertWritable:()=>{},now:()=>f.clock,
-  prepare:async()=>({cli:'claude',expectedText:'x',cursor:traceCheckpoint(file)}),dispatch:async(j,p)=>{j.expectedHash=hash(p)},notify:async()=>({ok:true}),
+  prepare:async()=>({cli:'claude',expectedText:'x',cursor:await traceCheckpoint(file)}),dispatch:async(j,p)=>{j.expectedHash=hash(p)},notify:async()=>({ok:true}),
   claimedElsewhere:id=>outbox.claims(id),attemptingElsewhere:id=>outbox.attempting(id),...over});
 }
 test('ids cannot collide with delegation jobs, even for a plain prompt racing a notify POST in flight',async t=>{

@@ -24,7 +24,7 @@ function fixture(t, notify) {
   const state = { parent: 'waiting', target: 'waiting' }; let now = 1000;
   const append = (r) => fs.appendFileSync(file, JSON.stringify(r) + '\n');
   const options = { dir: path.join(root, 'journal'), identity: (id) => id, state: async (id) => state[id], assertWritable: () => {}, now: () => now,
-    prepare: async () => ({ cli: 'claude', expectedText: 'placeholder', cursor: traceCheckpoint(file) }),
+    prepare: async () => ({ cli: 'claude', expectedText: 'placeholder', cursor: await traceCheckpoint(file) }),
     dispatch: async (j, payload) => { j.expectedHash = hash(payload); append(input(payload)); },
     notify: (job) => notify(job, root) };
   const d = new Delegations(options);

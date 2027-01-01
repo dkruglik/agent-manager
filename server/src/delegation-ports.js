@@ -33,7 +33,7 @@ export function makePrepare({store,shared,codexInput,state,refreshCursorPin,refr
     if(traced&&!file&&!chat&&!vibe)throw new ApiError(409,'delegation-trace','A pinned existing native trace is required before delegation.');
     const name=String(source.name||source.id).replace(BYTES,' ');
     const expectedText=isShared ? `[message from ${name}:] [AM source ${JSON.stringify({amSessionId:source.id,threadId:source.threadId})}]\n${payload}` : `[message from ${parent.name}:] ${payload}`;
-    const checkpoint=file ? traceCheckpoint(file) : {file:null};
+    const checkpoint=file ? await traceCheckpoint(file) : {file:null};
     return {cli:target.cli,senderName:isShared ? name : parent.name,tier:targetTier(target,shared),expectedText,
       cursor:chat ? {...checkpoint,chat} : (!vibe ? checkpoint : undefined),
       vibe:vibe ? {...checkpoint,session:vibe,chat:vibe} : undefined};

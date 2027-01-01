@@ -51,8 +51,20 @@ function vibeJournalFilesIn(root, id) {
  *  (rotation flush ordering is not guaranteed); a tie goes to the lexically
  *  later name, and the lexical last is only the fallback when no stat
  *  succeeded. */
-export function vibeNewestJournal(id, env = process.env) {
-  return newestOf(vibeJournalFiles(id, env));
+export async function vibeNewestJournal(id, env = process.env) {
+  if (typeof id !== 'string' || !UUID_RE.test(id)) return null;
+  const dir = path.join(vibeSessionDir(id, env), 'journal');
+  let files;
+  try { files = (await fsp.readdir(dir)).filter((f) => f.endsWith('.jsonl')).sort().map((f) => path.join(dir, f)); }
+  catch (e) { vibeFsError(e, dir, id); return null; }
+  let newest = files.at(-1) ?? null;
+  let newestMtime = -1;
+  for (const f of files) {
+    let m = -1;
+    try { m = (await fsp.stat(f)).mtimeMs; } catch { continue; }
+    if (m >= newestMtime) { newestMtime = m; newest = f; }
+  }
+  return newest;
 }
 
 function newestOf(files) {
@@ -67,7 +79,7 @@ function newestOf(files) {
   return newest;
 }
 
-const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(...parts), 'utf8'));
+const readJson = async (...parts) => JSON.parse(await fsp.readFile(path.join(...parts), 'utf8'));
 
 /**
  * The session's latest turn as its newest checkpoint records it:
@@ -78,23 +90,23 @@ const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(...parts), '
  * is still current, only CURRENT is read and the result is null. A checkpoint
  * that is missing, or replaced while it is read, is null: the next scan retries.
  */
-export function vibeCheckpointTurn(id, { known = null, env = process.env } = {}) {
+export async function vibeCheckpointTurn(id, { known = null, env = process.env } = {}) {
   if (typeof id !== 'string' || !UUID_RE.test(id)) return null;
   const dir = vibeSessionDir(id, env);
   try {
-    const { generation } = readJson(dir, 'CURRENT');
+    const { generation } = await readJson(dir, 'CURRENT');
     if (typeof generation !== 'string' || !/^\d+$/.test(generation) || generation === known) return null;
     const gen = path.join(dir, 'generations', generation);
-    const turn = readJson(gen, 'projection-state.json').snapshot?.latestTurn;
+    const turn = (await readJson(gen, 'projection-state.json')).snapshot?.latestTurn;
     if (!turn?.id) return null;
     let entry = null;
-    for (const chunk of readJson(gen, 'manifest.json').projection_state?.chunks || []) {
+    for (const chunk of (await readJson(gen, 'manifest.json')).projection_state?.chunks || []) {
       if (!/^[0-9a-f]{64}$/.test(chunk)) continue;
-      const entries = readJson(dir, 'chunks', `${chunk}.json`);
+      const entries = await readJson(dir, 'chunks', `${chunk}.json`);
       entry = Array.isArray(entries) ? entries.find((e) => e?.id === turn.inputEntryId && e.role === 'user') : null;
       if (entry) break;
     }
-    const last = readJson(gen, 'checkpoint.json').turn;
+    const last = (await readJson(gen, 'checkpoint.json')).turn;
     return {
       generation, turnId: turn.id, status: turn.status,
       prompt: entry ? vibePartText(entry).trim() : null,

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
+import fs from 'node:fs';import fsp from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
 import {Delegations,consumeEvidence,hash,traceCheckpoint,delegationSupported,notifyClaudeOnce,delegationResultText} from '../src/delegations.js';
 const input=text=>({type:'user',message:{content:text}});
 const answer=(text='Review ready',reason='end_turn')=>({type:'assistant',message:{content:[{type:'text',text}],stop_reason:reason}});
@@ -10,7 +10,7 @@ function fixture(t,overrides={}) {
  const state={parent:'working',target:'waiting'}, identities={parent:'p1',target:'t1'};let now=1000,dispatches=0,notifications=0,lock=false;
  const append=r=>fs.appendFileSync(file,JSON.stringify(r)+'\n');
  const options={dir:path.join(root,'journal'),identity:id=>identities[id],state:async id=>state[id],assertWritable:()=>{if(lock)throw Error('locked')},now:()=>now,
-  prepare:async()=>({cli:'claude',expectedText:'placeholder',cursor:traceCheckpoint(file)}),
+  prepare:async()=>({cli:'claude',expectedText:'placeholder',cursor:await traceCheckpoint(file)}),
   dispatch:async(j,payload)=>{dispatches++;j.expectedHash=hash(payload);append(input(payload));},
   notify:async()=>{notifications++;return {ok:true,queued:true,queuedSubmissionId:'native-ack'}},...overrides};
  const create=()=>new Delegations(options);const d=create();
@@ -119,7 +119,7 @@ test('cancellation during target observation or scan stays terminal across resta
   const f=fixture(t),id=await start(f);f.state.parent='waiting';
   let release,entered;const pending=new Promise(r=>release=r),seen=new Promise(r=>entered=r);
   if(boundary==='target')f.d.state=async sid=>{if(sid==='target'){entered();await pending;}return f.state[sid]};
-  else {const scan=f.d.scan;f.d.scan=async j=>{scan(j);entered();await pending;};}
+  else {const scan=f.d.scan;f.d.scan=async j=>{await scan(j);entered();await pending;};}
   const ticking=f.d.tick();await seen;f.d.cancel(id,'parent');release();await ticking;
   assert.equal(f.d.get(id,'parent').state,'cancelled',boundary);
   f.append(answer());await f.create().tick();assert.equal(f.counts().notifications,0,boundary);
@@ -170,7 +170,7 @@ function cursorHarness(t){
   fs.writeFileSync(next,records.map(r=>JSON.stringify(r)).join('\n')+'\n');
   fs.renameSync(next,f.file);
  };
- f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:traceCheckpoint(f.file)});
+ f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:await traceCheckpoint(f.file)});
  f.d.dispatch=async(j,text)=>{dispatches++;payload=text;j.expectedHash=hash(text);write([cursorUser(text)]);};
  return {f,write,payload:()=>payload,dispatches:()=>dispatches};
 }
@@ -285,7 +285,7 @@ test('Cursor job on a chat with no transcript yet waits for it, then completes',
 
 function chatHarness(t,withChat=true){
  const c=cursorHarness(t),CHAT=randomUUID();
- c.f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:withChat?{...traceCheckpoint(c.f.file),chat:CHAT}:traceCheckpoint(c.f.file)});
+ c.f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:withChat?{...await traceCheckpoint(c.f.file),chat:CHAT}:await traceCheckpoint(c.f.file)});
  c.f.d.cursorChat=async()=>randomUUID();
  return c;
 }
@@ -349,7 +349,7 @@ test('a Cursor turn that lands in another chat is found by its marker and comple
  const f=fixture(t),OLD=randomUUID(),NEW=randomUUID(),moved=path.join(path.dirname(f.file),'new-chat.jsonl');
  let payload='',found=0;
  const write=r=>fs.writeFileSync(moved,r.map(x=>JSON.stringify(x)).join('\n')+'\n');
- f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:{...traceCheckpoint(f.file),chat:OLD}});
+ f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:{...await traceCheckpoint(f.file),chat:OLD}});
  f.d.dispatch=async(j,text)=>{payload=text;j.expectedHash=hash(text);write([cursorUser(text)]);};
  let pin=OLD;f.d.cursorChat=async()=>pin;
  f.d.findTurn=async j=>{found++;assert.equal(j.cursor.chat,OLD);pin=NEW;return {file:moved,chat:NEW};};
@@ -412,6 +412,8 @@ import {classifyDispatchError,retryableBeforeTyping,backoffMs,MAX_DISPATCH_ATTEM
 const busy=(code='input-line-busy',extra={})=>Object.assign(new Error('nothing typed'),{code,...extra});
 const tui=(j,e)=>classifyDispatchError('tui',e);
 const settle=async f=>{await Promise.all([...f.d.inflight]);};
+// `prepare` reads the trace asynchronously, so a create or a detached re-dispatch reaches its next step a few turns later.
+const until=async cond=>{while(!cond())await new Promise(r=>setImmediate(r));};
 // A dispatch that fails with `errors` in turn, then types; records the typed payloads.
 function flaky(errors){const typed=[];let n=0;return {typed,calls:()=>n,dispatch:async(j,payload)=>{const e=errors[n++];if(e)throw e;typed.push(payload);}};}
 const DAY=86400000;
@@ -491,7 +493,7 @@ test('a late settle after an outcome writes no state, only evidence',async t=>{
  for(const late of ['typed','failed']){
   let release;const hold=new Promise(r=>release=r);let n=0;
   const f=fixture(t,{classify:tui,dispatch:async()=>{if(n++===0)throw busy();await hold;if(late==='failed')throw busy();}});const id=await start(f);
-  f.time(6000);await f.d.tick();f.time(1000+DAY+1);await f.d.tick();
+  f.time(6000);await f.d.tick();await until(()=>n===2);f.time(1000+DAY+1);await f.d.tick();
   assert.equal(f.d.jobs.get(id).state,'dispatch-uncertain');assert.equal(f.d.jobs.get(id).evidence.outcome,'uncertain');
   release();await settle(f);const j=f.d.jobs.get(id);
   assert.equal(j.state,'dispatch-uncertain',late);assert.equal(j.evidence.reason,'dispatch-not-confirmed',late);
@@ -526,7 +528,7 @@ test('a tick at exactly expiresAt resolves a dispatch-pending job instead of typ
 test('a late settle with an error outside the pre-typing allowlist counts as possibly typed',async t=>{
  let release;const hold=new Promise(r=>release=r);let n=0;
  const f=fixture(t,{classify:tui,dispatch:async()=>{if(n++===0)throw busy();await hold;throw Error('lost ack');}});const id=await start(f);
- f.time(6000);await f.d.tick();f.time(1000+DAY+1);await f.d.tick();release();await settle(f);
+ f.time(6000);await f.d.tick();await until(()=>n===2);f.time(1000+DAY+1);await f.d.tick();release();await settle(f);
  const j=f.d.jobs.get(id);assert.equal(j.evidence.lateTyped,true);assert.equal(j.evidence.lateSettle,undefined);
 });
 test('a restored transcript-tier dispatching job is never dispatched again',async t=>{
@@ -629,7 +631,7 @@ test('a state port that never settles skips its job after the timeout and the ot
  let hang=true,dispatches=[],notified=[];
  const f=new Delegations({dir:path.join(root,'journal'),identity:id=>identities[id],portTimeoutMs:30,assertWritable:()=>{},
   state:id=>id==='target'&&hang?new Promise(()=>{}):Promise.resolve(state[id]),
-  prepare:async(p,tg)=>({cli:'claude',expectedText:'placeholder',cursor:traceCheckpoint(files[tg])}),
+  prepare:async(p,tg)=>({cli:'claude',expectedText:'placeholder',cursor:await traceCheckpoint(files[tg])}),
   dispatch:async(j,payload)=>{dispatches.push(j.targetId);j.expectedHash=hash(payload);fs.appendFileSync(files[j.targetId],JSON.stringify(input(payload))+'\n');},
   notify:async j=>{notified.push(j.id);return {ok:true,queued:true,queuedSubmissionId:'native-ack'}}});
  const a=(await f.create('parent','target',{requestId:randomUUID(),text:'review'})).id;
@@ -725,12 +727,12 @@ test('a different target pane, or a new conversation id on a Claude target, stil
  assert.equal(h.d.valid(h.d.jobs.get(c)),false);
 });
 test('create stores the prepared sender name on the job',async t=>{
- const f=fixture(t,{prepare:async()=>({cli:'claude',expectedText:'placeholder',senderName:'Boss',cursor:traceCheckpoint(f.file)})});
+ const f=fixture(t,{prepare:async()=>({cli:'claude',expectedText:'placeholder',senderName:'Boss',cursor:await traceCheckpoint(f.file)})});
  const id=await start(f);assert.equal(f.d.jobs.get(id).senderName,'Boss');
 });
 
 // it-6: a busy target queues the job (REQ-13); every re-dispatch pins again (REQ-14).
-const prep=(f,over={})=>({cli:'claude',expectedText:'placeholder',cursor:traceCheckpoint(f.file),...over});
+const prep=async(f,over={})=>({cli:'claude',expectedText:'placeholder',cursor:await traceCheckpoint(f.file),...over});
 function busyThen(f,results){let n=0;f.options.prepare=f.d.prepare=async()=>{const r=results[Math.min(n++,results.length-1)];if(r instanceof Error)throw r;return r;};return ()=>n;}
 test('a notify create for a working target is queued dispatch-pending with reason delegation-busy and types nothing',async t=>{
  const f=fixture(t),calls=busyThen(f,[{busy:true,cli:'claude',tier:'transcript'}]);f.state.target='working';
@@ -930,7 +932,7 @@ test('a queued job whose target pane is replaced while it waits is made stale an
 test('a job still being typed is not resolved by the 5-minute rule',async t=>{
  const f=fixture(t,{dispatch:()=>new Promise(()=>{})});
  const p=f.d.create('parent','target',{requestId:randomUUID(),text:'review'});p.catch(()=>{});
- await new Promise(r=>setImmediate(r));
+ await new Promise(r=>setImmediate(r));await until(()=>f.d.jobs.size);
  const j=[...f.d.jobs.values()][0];assert.equal(j.state,'dispatching');assert.equal(f.d.creating.get('target').id,j.id);
  f.time(1000+5*MIN);await f.d.tick();assert.equal(j.evidence.outcome,undefined);
  matchDeadline(f.d,j);assert.equal(j.evidence.outcome,undefined,'the held job is left to its dispatch');
@@ -977,7 +979,7 @@ test('a hung observe port skips its job for one tick and the other jobs still pr
  const notified=[];capture(t);resetLogOnce();
  const f=new Delegations({dir:path.join(root,'journal'),identity:id=>identities[id],portTimeoutMs:30,assertWritable:()=>{},
   state:async id=>state[id],observe:id=>id==='target'?new Promise(()=>{}):Promise.resolve(null),
-  prepare:async(p,tg)=>({cli:'claude',tier:tg==='target'?'state':undefined,expectedText:'placeholder',cursor:traceCheckpoint(files[tg])}),
+  prepare:async(p,tg)=>({cli:'claude',tier:tg==='target'?'state':undefined,expectedText:'placeholder',cursor:await traceCheckpoint(files[tg])}),
   dispatch:async(j,payload)=>{j.expectedHash=hash(payload);fs.appendFileSync(files[j.targetId],JSON.stringify(input(payload))+'\n');},
   notify:async j=>{notified.push(j.id);return {ok:true,queued:true,queuedSubmissionId:'native-ack'}}});
  const a=(await f.create('parent','target',{requestId:randomUUID(),text:'review'})).id;
@@ -1020,4 +1022,139 @@ test('hung locate and cursorChat ports are bounded: a chat with no file yet keep
  c.f.d.locate=()=>new Promise(()=>{});c.f.d.cursorChat=()=>new Promise(()=>{});
  await c.f.d.tick();
  assert.equal(c.f.d.get(id,'parent').state,'watching');assert.equal(c.f.d.get(id,'parent').outcome,null);
+});
+
+// ---- bounded transcript reads (REQ-12, NFR-2) ------------------------------------------
+const gated=()=>{let release,fail;const p=new Promise((r,j)=>{release=r;fail=j;});p.catch(()=>{});return {p,release,fail};};
+/** The handle class is not exported, so take it from one. */
+const handleClass=async()=>{const h=await fsp.open(new URL(import.meta.url));const proto=Object.getPrototypeOf(h);await h.close();return proto;};
+const nextTurns=()=>new Promise(r=>setTimeout(r,20));
+/** How many handles are opened and closed from here on. */
+function handles(t) {
+ const open=fsp.open,n={opened:0,closed:0};
+ t.mock.method(fsp,'open',async(...args)=>{const h=await open(...args),close=h.close;n.opened++;h.close=async()=>{n.closed++;return close();};return h;});
+ return n;
+}
+/** Holds the scans of the jobs `hold` names: each reads its copy first, then waits for the gate. */
+function holdScans(d,hold) {
+ const gate=gated(),calls=[],real=d.scan;
+ d.scan=async j=>{calls.push(j.id);if(hold(j)){await real(j);await gate.p;return;}await real(j);};
+ return {gate,calls:id=>calls.filter(x=>x===id).length};
+}
+async function twoWatched(t) {
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'am-delegation-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const files={target:path.join(root,'t1.jsonl'),target2:path.join(root,'t2.jsonl')};
+ for(const p of Object.values(files))fs.writeFileSync(p,JSON.stringify(answer('old answer'))+'\n');
+ const state={parent:'working',parent2:'working',target:'waiting',target2:'waiting'},identities={parent:'p1',parent2:'p2',target:'t1',target2:'t2'},notified=[];
+ const d=new Delegations({dir:path.join(root,'journal'),identity:id=>identities[id],portTimeoutMs:30,assertWritable:()=>{},state:async id=>state[id],
+  prepare:async(p,tg)=>({cli:'claude',expectedText:'placeholder',cursor:await traceCheckpoint(files[tg])}),
+  dispatch:async(j,payload)=>{j.expectedHash=hash(payload);fs.appendFileSync(files[j.targetId],JSON.stringify(input(payload))+'\n');},
+  notify:async j=>{notified.push(j.id);return {ok:true};}});
+ const a=(await d.create('parent','target',{requestId:randomUUID(),text:'review'})).id;
+ const b=(await d.create('parent2','target2',{requestId:randomUUID(),text:'review'})).id;
+ for(const p of Object.values(files))fs.appendFileSync(p,JSON.stringify(answer())+'\n');
+ state.parent=state.parent2='waiting';
+ return {d,a,b,state,notified,files};
+}
+
+test('a cancel during a scan read keeps the job cancelled, and the late read changes nothing and is closed',{timeout:3000},async t=>{
+ const f=fixture(t),id=await start(f);f.d.portTimeoutMs=30;f.append(answer());f.state.parent='waiting';
+ const proto=await handleClass(),read=proto.read,gate=gated(),entered=gated();
+ t.mock.method(proto,'read',async function(...args){entered.release();await gate.p;return read.apply(this,args);});
+ const seen=handles(t),before=structuredClone(f.d.jobs.get(id).evidence);
+ const ticking=f.d.tick();await entered.p;f.d.cancel(id,'parent');await ticking;
+ const written=fs.readFileSync(path.join(f.options.dir,id+'.json'),'utf8');
+ assert.deepEqual(seen,{opened:1,closed:0},'the read is still pending');
+ gate.release();await nextTurns();
+ assert.deepEqual(seen,{opened:1,closed:1},'the handle of a late read is closed');
+ await f.d.tick();
+ assert.equal(f.d.get(id,'parent').state,'cancelled');assert.deepEqual(f.d.jobs.get(id).evidence,before);
+ assert.equal(fs.readFileSync(path.join(f.options.dir,id+'.json'),'utf8'),written);assert.equal(f.counts().notifications,0);
+});
+
+test('a read that does not settle leaves its job as it was, starts no second read and does not hold the other job',{timeout:3000},async t=>{
+ const f=await twoWatched(t),held=holdScans(f.d,j=>j.id===f.a);
+ const before=structuredClone(f.d.jobs.get(f.a));
+ await f.d.tick();await Promise.all([...f.d.callbackInflight]);
+ assert.deepEqual(f.d.jobs.get(f.a),before,'the pending job changed');
+ assert.equal(f.d.get(f.b,'parent2').outcome,'completed');assert.deepEqual(f.notified,[f.b]);assert.equal(f.d.busy,false);
+ await f.d.tick();await f.d.tick();
+ assert.equal(held.calls(f.a),1,'a second read started');assert.deepEqual(f.d.jobs.get(f.a),before);
+ held.gate.release();await nextTurns();
+ assert.deepEqual(f.d.jobs.get(f.a),before,'a result was applied with no pass awaiting it');
+ await f.d.tick();await Promise.all([...f.d.callbackInflight]);
+ assert.equal(held.calls(f.a),1,'the next pass takes the same read');
+ assert.equal(f.d.get(f.a,'parent').outcome,'completed');assert.deepEqual(f.notified,[f.b,f.a]);
+});
+
+test('a read that never settles leaves its job to the expiry, and nothing else is judged meanwhile',{timeout:3000},async t=>{
+ const f=fixture(t),id=await start(f);f.d.portTimeoutMs=30;f.state.parent='waiting';
+ const held=holdScans(f.d,()=>true),outcome=()=>f.d.get(id,'parent').outcome;
+ await f.d.tick();assert.equal(outcome(),null);
+ f.time(1000+5*MIN);await f.d.tick();assert.equal(outcome(),null,'the match deadline was applied during a pending read');
+ f.state.target='stopped';await f.d.tick();assert.equal(outcome(),null,'the target state was judged against unread evidence');
+ f.time(1000+DAY+1);await f.d.tick();await settle(f);
+ const v=f.d.get(id,'parent');
+ assert.deepEqual([v.outcomeReason,v.state,f.counts().notifications,held.calls(id)],['still-running-at-expiry','delivered',1,1]);
+ await f.d.tick();assert.equal(f.d.scanPending.size,0,'a finished job keeps its pending read');
+ held.gate.release();await nextTurns();await f.d.tick();assert.deepEqual(f.d.get(id,'parent'),v);
+});
+
+test('a cancelled job drops its pending read, and so does a pruned one',{timeout:3000},async t=>{
+ const f=fixture(t),id=await start(f);f.d.portTimeoutMs=30;holdScans(f.d,()=>true);
+ await f.d.tick();assert.equal(f.d.scanPending.size,1);
+ f.d.cancel(id,'parent');await f.d.tick();assert.equal(f.d.scanPending.size,0);
+ f.d.scanPending.set(id,{});f.time(1000+40*DAY);await f.d.tick();
+ assert.equal(f.d.jobs.has(id),false);assert.equal(f.d.scanPending.size,0);
+});
+
+test('a read error is a scan failure, also when it arrives late, and the handle is closed',{timeout:3000},async t=>{
+ const proto=await handleClass();
+ for(const late of [false,true]){
+  const f=fixture(t),id=await start(f);f.d.portTimeoutMs=30;
+  const gate=gated(),boom=()=>Object.assign(Error('read failed'),{code:'EIO'});
+  const read=t.mock.method(proto,'read',async()=>{if(late)await gate.p;throw boom();}),seen=handles(t);
+  await f.d.tick();
+  if(late){assert.equal(f.d.get(id,'parent').outcome,null);gate.release();await nextTurns();await f.d.tick();}
+  assert.equal(f.d.get(id,'parent').outcomeReason,'trace-unavailable-or-changed:EIO',String(late));
+  assert.deepEqual(seen,{opened:1,closed:1});
+  read.mock.restore();fsp.open.mock.restore();
+ }
+});
+
+test('a pending read of the old file is not applied to a new pin',{timeout:3000},async t=>{
+ const f=fixture(t),id=await start(f);f.d.portTimeoutMs=30;f.append(answer('from the old file'));
+ const held=holdScans(f.d,j=>j.cursor.file===f.file);
+ await f.d.tick();
+ const next=f.file+'.next';fs.writeFileSync(next,'');
+ f.d.jobs.get(id).cursor=await traceCheckpoint(next);
+ fs.appendFileSync(next,JSON.stringify(answer('unmatched'))+'\n');
+ await f.d.tick();assert.equal(held.calls(id),1,'no second read while the first is pending');
+ held.gate.release();await nextTurns();await f.d.tick();
+ const j=f.d.jobs.get(id);
+ assert.equal(held.calls(id),2);assert.equal(j.cursor.file,next);assert.equal(j.cursor.offset,fs.statSync(next).size);
+ assert.equal(j.evidence.answer,undefined);assert.equal(j.evidence.outcome,undefined);
+});
+
+test('a marker move whose first read hangs saves the new pin and is scanned by a later pass',{timeout:3000},async t=>{
+ const f=fixture(t),next=f.file+'.found';let payload,chat='old';
+ f.d.prepare=async()=>({cli:'cursor',expectedText:'placeholder',cursor:{...await traceCheckpoint(f.file),chat:'old'}});
+ f.d.dispatch=async(j,p)=>{payload=p;j.expectedHash=hash(p);};
+ const id=await start(f);f.d.portTimeoutMs=30;
+ fs.writeFileSync(next,[{role:'user',message:{content:[{type:'text',text:payload}]}},{role:'assistant',message:{content:[{type:'text',text:'found it'}]}},{type:'turn_ended',status:'success'}].map(r=>JSON.stringify(r)+'\n').join(''));
+ f.d.cursorChat=async()=>chat;f.d.findTurn=async()=>{chat='new';return {file:next,chat};};
+ const held=holdScans(f.d,j=>j.cursor.file===next);
+ await f.d.tick();
+ assert.equal(JSON.parse(fs.readFileSync(path.join(f.options.dir,id+'.json'),'utf8')).cursor.file,next);
+ assert.equal(f.d.get(id,'parent').outcome,null);
+ held.gate.release();await nextTurns();await f.d.tick();
+ const v=f.d.get(id,'parent');assert.deepEqual([v.outcome,v.result],['completed','found it']);
+});
+
+test('progress held back by the 30 s is still written while a read is pending',{timeout:3000},async t=>{
+ const f=fixture(t),id=await start(f);f.d.portTimeoutMs=30;await f.d.tick();
+ const disk=()=>JSON.parse(fs.readFileSync(path.join(f.options.dir,id+'.json'),'utf8')).evidence.answer;
+ f.append(answer('more','tool_use'));await f.d.tick();f.append(answer(' and more','tool_use'));f.time(2000);await f.d.tick();
+ const held=disk();assert.notEqual(held,'more and more');
+ holdScans(f.d,()=>true);f.time(60000);await f.d.tick();assert.equal(disk(),'more and more');
 });
