@@ -2986,9 +2986,10 @@ Read \`state\` before you do anything:
 ### Delegate with a durable completion reply
 
 For a supported parent delegating to an existing child, request completion
-delivery explicitly when dispatching the task. A shared Codex parent can target
-an existing Claude session, a shared Codex session, or a Cursor session. A
-Claude parent can target an existing Cursor session. Other pairs are refused.
+delivery explicitly when dispatching the task. Support is by capability: any
+pane or shared Codex thread that takes a prompt can be parent or target, so a
+Claude parent can target an existing Cursor session, and also a Claude, Vibe or
+shared Codex one. Remote agents and shells are refused.
 First resolve your own exact thread with \`am-context resolve\`. A resolved mapping
 is an association, not permission to send: check \`archivedAt\` and
 \`messaging.allowed\` when provided. An archived AM session may still be active in
@@ -3040,17 +3041,28 @@ ended in the old chat is still reported as completed.
 A notify prompt to a working target or one that needs input is accepted: 202,
 state \`dispatch-pending\`, reason \`delegation-busy\`, nothing typed; AM types
 it when the target rests (up to the 24 h expiry, then \`dispatch-not-confirmed\`).
-Still 409: an incompatible active job, limits, self-delegation, an id conflict,
+Still 409: an incompatible outstanding job, limits, self-delegation, an id conflict,
 an unsupported pair. For a Claude, Vibe or shared Codex target, a prompt not seen
 in the child's transcript within 5 minutes of the confirmed dispatch ends
 \`uncertain\` (\`turn-not-matched\`) and the callback is sent; read the child
 before relying on it. Cursor targets keep the 24 h rule. A confirmed job with no
 outcome at its 24 h expiry ends \`uncertain\` (\`still-running-at-expiry\`) and
 still gets its callback. Renaming a session, or a new conversation id (\`/clear\`)
-on a parent pane or a Cursor or Vibe target, does not make a job stale. A failed
+on a parent pane or a Cursor or Vibe target, changes nothing. A failed
 callback is retried after 5 s, 15 s, then every 60 s for 24 h. Terminal jobs are
 deleted 30 days after their last update, so a requestId is idempotent for about
 30 days.
+
+A child takes a new task once its job's outcome is \`completed\` or \`failed\`
+(even if the callback is still waiting), once the job is final, or once the
+child's conversation is gone. \`blocked\` and \`uncertain\` keep it busy until the
+job is final. You cannot be made a target while a callback is owed to you, and
+as the target of a job that is not final you cannot delegate or spawn with a
+callback: \`409 delegation-busy\`. A child that was deleted or archived, or a
+Claude child that was cleared, ends the job \`uncertain\` (\`target-gone\`) and you
+get the callback. Callbacks arrive one at a time. A Claude child with no
+transcript yet is typed into only when its pane shows an empty prompt; after
+24 h without one the job ends \`dispatch-not-confirmed\`.
 
 Read \`GET /api/delegations/ID?from=$AM_ID\` for status/result. Cancel with
 \`POST /api/delegations/ID/cancel?from=$AM_ID\` (parent only; refused while the
@@ -3086,7 +3098,7 @@ observation ID and timestamps, explicitly \`taskCorrelated:false\` and
 
 A shell watcher exiting or writing a local status file **does not wake an idle
 shared Codex conversation after its turn ends**. Use the subscription above for
-that. Do not promise a callback from an ordinary prompt, agent creation, \`/wait\`,
+that. Do not promise a callback from an ordinary prompt, agent creation without \`completion:"notify"\`, \`/wait\`,
 or a background \`exec_command\` process. For synchronous inspection while you are
 still working, use \`/wait\` rather than a polling/sleep loop and inspect the native
 final result before declaring completion. If an old task has no subscription,
@@ -3177,10 +3189,40 @@ shell pane) as a stopped Claude session, run from inside it
 \`POST /api/agents/adopt?adoptSessionUuid=<uuid>&path=…&from=$AM_ID\`). It starts
 nothing; exit that original \`claude\` before opening the new session in AM.
 
-The response carries the new agent's \`id\`. Creation starts the initial task but does not subscribe to a completion callback. Observe that initial task while your turn remains active: it is a
+The response carries the new agent's \`id\`. Without \`completion\`, creation starts
+the initial task but does not subscribe to a completion callback. Observe that
+initial task while your turn remains active: it is a
 dispatch and the rule under **Send an ordinary message** applies —
 start the background \`wait\` loop right then, and read its screen before you
-call the job done. For later work on the now-existing peer, use the durable delegation endpoint above when supported. Never resend the initial task merely to add a callback.
+call the job done. For later work on the now-existing peer, use the durable
+delegation endpoint above when supported. Never resend the initial task merely
+to add a callback.
+
+**Spawn and get the result back** (\`cli=claude\` only). Send JSON with a saved
+UUID:
+
+\`\`\`sh
+curl -sS --fail-with-body --max-time 100 -H 'X-AM-Request: 1' -X POST \\
+  "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/agents?cli=claude&name=reviewer&from=$AM_ID" \\
+  -H 'Content-Type: application/json' \\
+  --data-binary '{"requestId":"a saved UUID","prompt":"the task","completion":"notify"}'
+\`\`\`
+
+\`201\` with \`completionSubscribed:true\` means the task is delegated; the result
+arrives as for any delegation, so do not start a \`wait\` loop or send the task
+again. The task is typed once the new pane shows an empty prompt. Repeating the
+exact same request (same prompt, query values and UUID) never creates a second
+agent: use it after a timeout, after \`409 input-not-ready\` (a dialog held the
+pane; nothing is typed until you repeat), and after \`delegation-busy\`,
+\`delegation-limit\` or \`prepare-timeout\` answered with an \`id\`. \`409
+spawn-failed\` or \`spawn-session-gone\` ends that UUID. \`409 delegation-conflict\`
+means the UUID belongs to other work.
+
+**Launch failure.** \`503 launch-failed\` with an \`id\` means the CLI did not
+start. The agent stays, stopped, and the task is dropped. Archive it, or prompt
+that id again once the cause is fixed. A prompt that carries a \`requestId\` to a
+never-started agent reports \`delivered\` instead and runs at its next start, so
+check its state.
 
 **Into a NEW group** — e.g. "start four agents in a group called taskforce".
 \`group=\` only ever selects a group that already exists; an unknown name is
@@ -3202,11 +3244,22 @@ returned id over the name here: nothing stops two groups sharing a name, and
 it carries \`?from=$AM_ID\` like every other mutating agent call; this preserves
 the origin for the operation log.
 
+### Archive an agent you spawned
+\`\`\`sh
+curl -sS --fail-with-body -H 'X-AM-Request: 1' -X POST "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/agents/$ID/archive?from=$AM_ID"
+\`\`\`
+When its work is done and you have the result. It stops the agent, ends every
+process it started, and archives it. Delete stays with the operator. \`409
+not-spawned-by-caller\` (not yours), \`agent-pinned\` (the operator pinned it:
+leave it), \`agent-busy\` (still working or waiting for an answer),
+\`delegation-active\` (a callback or queued prompt is still open: wait).
+
 ### Stop an agent
 \`\`\`sh
 curl -s -H 'X-AM-Request: 1' -X POST "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/agents/$ID/stop?from=$AM_ID"
 \`\`\`
-**Only when the operator asked you to.** It kills that agent's CLI mid-thought.
+**Only when the operator asked you to.** It kills that agent's CLI mid-thought and
+every process it started, background ones too.
 Files and conversation survive, and a later prompt resumes it, but work in
 flight is lost. Never stop an agent just because it looks busy or stuck.
 

@@ -140,6 +140,44 @@ Restart sessions after a reboot** ([details](docs/session-revive.md)).
 Without a bucket, local files and logins are temporary. For details on what is
 saved, see [state checkpoints](docs/agent-state-checkpoints.md).
 
+## Stopping, deleting and idle sessions
+
+**Stop ends everything the session started.** Stop, restart, archive and delete
+end all processes of the session's launch, including background work an agent
+left running, such as a server or a `nohup` job. Each is asked to exit first.
+What is still alive is killed after about 8 seconds, or 12 seconds for a
+process that detached from the pane. A process that cleared its environment and
+detached is not found.
+
+**Delete waits.** A delete returns once those processes have ended. The session
+shows **Deleting…** meanwhile. This takes up to about 12 seconds. Delete also
+removes the saved terminal history. If processes are still being ended, the
+delete is refused; try again.
+
+**A launch that fails says so.** If a CLI cannot be started, you get an error
+instead of a session that silently does nothing. The session stays, stopped,
+and the task is not run later. Retry it or delete it. A CLI that starts and
+exits at once is not reported this way; its pane shows as stopped.
+
+**Stop idle agents.** Set **Settings → General → Stop idle agents**, or
+`idleStop.after` in `am-config.json`, to `never` (default), `6h`, `24h` or
+`72h`. An agent that has been waiting with nothing to do for that long is
+stopped, not archived. Its next prompt resumes the conversation. An agent keeps
+running while it:
+
+- is working or waiting for an answer;
+- has a delegation or queued prompt open, or a live subagent;
+- is pinned, or its group is;
+- is open in a browser tab, even a hidden one;
+- has a process besides the CLI and its helpers.
+
+Only a Claude, Cursor, Vibe or local Codex session whose conversation can be
+resumed is stopped. Shells and other CLIs are never stopped this way.
+
+**Agents can retire their own helpers.** An agent may archive an agent that it
+spawned, and may spawn a Claude agent and receive its result back. See
+[Delegation and sender identity](docs/agent-delegation-workflow.md).
+
 ## Limit subagents per session
 
 The resource guard limits how many subagents a session runs at once. It is on
