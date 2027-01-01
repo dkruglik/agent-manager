@@ -2622,7 +2622,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   let term;
   try {
     if (session.cli === 'claude') trustWorkspaceDir(realWork, realRoot);
-    term = pty.spawn('bash', ['-lc', full], {
+    term = testPorts.launch ? testPorts.launch(session) : pty.spawn('bash', ['-lc', full], {
       name: 'xterm-256color', cols, rows, cwd: workdir, env,
     });
   } catch (e) {
@@ -3841,6 +3841,16 @@ export async function waitForInputReady(id, timeoutMs = INPUT_READY_TIMEOUT_MS) 
   }
   return false;
 }
+/** waitForInputReady for a CLI whose empty prompt AM can recognise (promptReady). */
+export async function waitForEmptyPrompt(id, timeoutMs = INPUT_READY_TIMEOUT_MS) {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (Date.now() < deadline) {
+    if (!hosts.has(id)) throw new ApiError(409, 'input-not-ready', 'session stopped while waiting for input readiness');
+    if (promptReady(id)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
 function settledForInput(host) {
   const lastActivity = Math.max(host.startedAt || 0, host.lastOutputAt || 0, host.screenChangedAt || 0);
   return !host.startupHistory && !host.resizeCapture && Date.now() - lastActivity >= INPUT_READY_QUIET_MS;
@@ -4144,8 +4154,8 @@ function track(id, done) {
 
 // Only a module loaded with `node --import` can reach this: no setting, variable or route does.
 const testPorts = {};
-export function setTestPorts({ sweepLaunches: sweep }) {
-  testPorts.sweepLaunches = sweep;
+export function setTestPorts(ports) {
+  Object.assign(testPorts, ports);
 }
 const runSweep = (session, runIds, root) => (testPorts.sweepLaunches
   ? track(session.id, testPorts.sweepLaunches(session, runIds, root))

@@ -1,0 +1,48 @@
+// The 5xx envelope lets an allow-listed code through with its `id` and `launchCode`; every other
+// server failure still reads internal-error and leaks nothing (REQ-8, plan section 2).
+//
+// Run with: node test/api-errors.test.mjs
+import assert from 'node:assert/strict';
+import express from 'express';
+import { ApiError, apiErrorHandler, asyncHandler, errorEnvelope } from '../src/api-errors.js';
+import { nativeFetch } from './native-client.mjs';
+
+const cases = {
+  launch: new ApiError(503, 'launch-failed', 'The agent could not be started.', { id: 's-1', path: '/private/x', reason: 'secret' }),
+  delegation: new ApiError(503, 'delegation-unavailable', 'Delegation journal unavailable.'),
+  outbox: new ApiError(503, 'outbox-unavailable', 'Queued-prompt journal unavailable.'),
+  prepare: new ApiError(503, 'prepare-timeout', 'The target could not be inspected in time.', { id: 's-3' }),
+  other: new ApiError(503, 'codex-recovery-uncertain', 'private detail', { id: 's-1', launchCode: 'x' }),
+  thrown: Object.assign(new Error('/private/path token_fixture'), { code: 'launch-failed', statusCode: 503 }),
+  refused: new ApiError(409, 'spawn-failed', 'The first attempt failed.', { id: 's-2', launchCode: 'launch-failed' }),
+};
+const app = express();
+app.use(errorEnvelope);
+app.get('/api/:name', asyncHandler(async (req) => { throw cases[req.params.name]; }));
+app.get('/api/direct/other', (_req, res) => res.status(500).json({ error: 'private detail', code: 'internal-error', id: 's-1' }));
+app.use(apiErrorHandler);
+const server = app.listen(0, '127.0.0.1');
+await new Promise((resolve) => server.once('listening', resolve));
+const get = async (name) => {
+  const res = await nativeFetch(`http://127.0.0.1:${server.address().port}/api/${name}`);
+  const { requestId, ...body } = await res.json();
+  return { status: res.status, body, requestId };
+};
+const hidden = { error: 'The request could not be completed. Please try again.', code: 'internal-error' };
+
+try {
+  const launch = await get('launch');
+  assert.deepEqual([launch.status, launch.body], [503, { error: 'The agent could not be started.', code: 'launch-failed', id: 's-1' }]);
+  assert.ok(launch.requestId, 'the failure can still be found in the log');
+  assert.deepEqual((await get('delegation')).body, { error: 'Delegation journal unavailable.', code: 'delegation-unavailable' });
+  assert.deepEqual((await get('outbox')).body, { error: 'Queued-prompt journal unavailable.', code: 'outbox-unavailable' });
+  assert.deepEqual((await get('prepare')).body, { error: 'The target could not be inspected in time.', code: 'prepare-timeout', id: 's-3' });
+  console.log('PASS an allow-listed 5xx keeps its message, code and id, and nothing else of its data');
+  for (const name of ['other', 'thrown', 'direct/other']) assert.deepEqual((await get(name)).body, hidden, name);
+  console.log('PASS every other 5xx reads internal-error, also a library error that names an allowed code');
+  assert.deepEqual((await get('refused')).body,
+    { error: 'The first attempt failed.', code: 'spawn-failed', id: 's-2', launchCode: 'launch-failed' });
+  console.log('PASS a 4xx carries id and launchCode');
+} finally {
+  server.close();
+}

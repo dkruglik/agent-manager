@@ -39,6 +39,21 @@ const public5xxDetails = (body) => {
   return details.length ? details : undefined;
 };
 
+// The 5xx failures a caller is meant to act on. Only an ApiError can carry one this far:
+// apiErrorHandler turns every other error into internal-error.
+const PUBLIC_5XX_CODES = new Set(['launch-failed', 'delegation-unavailable', 'outbox-unavailable', 'prepare-timeout']);
+const PUBLIC_5XX_DATA = ['id', 'launchCode'];
+
+const hidden5xx = (body) => {
+  const details = public5xxDetails(body);
+  return { error: 'The request could not be completed. Please try again.', code: 'internal-error', requestId: randomUUID(),
+    ...(details ? { details } : {}) };
+};
+const public5xx = (body) => ({
+  error: body.error, code: body.code, requestId: randomUUID(),
+  ...Object.fromEntries(PUBLIC_5XX_DATA.filter((key) => typeof body[key] === 'string').map((key) => [key, body[key]])),
+});
+
 // Express 4 catches synchronous throws, but not returned promises. `next` is
 // once-only even for a handler that forwards an error and subsequently rejects.
 export function asyncHandler(handler) {
@@ -75,9 +90,7 @@ export function errorEnvelope(_req, res, next) {
     if (res.writableEnded || res.destroyed) return this;
     if (res.statusCode >= 400) {
       if (res.statusCode >= 500) {
-        const details = public5xxDetails(body);
-        body = { error: 'The request could not be completed. Please try again.', code: 'internal-error', requestId: randomUUID(),
-          ...(details ? { details } : {}) };
+        body = PUBLIC_5XX_CODES.has(body?.code) ? public5xx(body) : hidden5xx(body);
       } else {
         body = { ...body, error: typeof body?.error === 'string' ? body.error : 'The request was refused.',
           code: typeof body?.code === 'string' ? body.code : statusCode(res.statusCode) };
@@ -117,7 +130,7 @@ export function apiErrorHandler(error, req, res, next) {
       : new ApiError(500, 'internal-error', 'The request could not be completed. Please try again.');
   }
   const data = {};
-  for (const key of ['details', 'reason', 'hits', 'share', 'mtime', 'tag', 'currentTag', 'retryAfter']) {
+  for (const key of ['details', 'reason', 'hits', 'share', 'mtime', 'tag', 'currentTag', 'retryAfter', ...PUBLIC_5XX_DATA]) {
     if (failure.data[key] !== undefined) data[key] = failure.data[key];
   }
   res.status(failure.statusCode).json({ ...data, error: failure.message, code: failure.code });

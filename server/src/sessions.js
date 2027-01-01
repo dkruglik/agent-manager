@@ -62,9 +62,11 @@ export function publicRecord(session) {
   return record;
 }
 
-export function create({ name, cli, path, model, effort }) {
+// `id` and `spawnedBy` come from the server only: a spawn names its session before it exists.
+export function create({ name, cli, path, model, effort, id: chosenId, spawnedBy }) {
   const cleanName = (name || '').trim() || 'session';
-  const id = `${slugify(cleanName)}-${crypto.randomBytes(3).toString('hex')}`;
+  const id = chosenId ?? `${slugify(cleanName)}-${crypto.randomBytes(3).toString('hex')}`;
+  if (chosenId !== undefined && get(chosenId)) throw new Error(`a session '${chosenId}' already exists`);
   // `path` is the workspace-relative folder the agent runs in, chosen at
   // creation (or defaulted by the caller). It is a plain recorded value — the
   // display name can change freely without touching disk, and nothing tracks
@@ -85,6 +87,8 @@ export function create({ name, cli, path, model, effort }) {
     // every launch (config.js launchFlags). Absent = the CLI's default.
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
+    // The agent that spawned this one: it alone may later archive it.
+    ...(spawnedBy ? { spawnedBy } : {}),
   };
   sessions.push(session);
   persist();
@@ -117,12 +121,13 @@ export function setArchived(id, archived) {
 // Imports are references, never fresh agents. Persist the fail-closed launch
 // marker before attempting a separate binding write. A crash between the two
 // writes leaves a repairable reference that cannot start a standalone TUI.
-export function createCodexReference({ name, path, threadId }) {
+export function createCodexReference({ name, path, threadId, spawnedBy }) {
   const session = {
     id: `codex-shared-${crypto.randomBytes(6).toString('hex')}`,
     name, path, cli: 'codex', sessionUuid: crypto.randomUUID(),
     codexSessionId: threadId, codexSharedOnly: true, everStarted: true,
     createdAt: new Date().toISOString(),
+    ...(spawnedBy ? { spawnedBy } : {}),
   };
   const next = [...sessions, session];
   // Also keep the protective record if directory fsync fails after rename.

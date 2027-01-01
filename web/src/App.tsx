@@ -1127,6 +1127,8 @@ export default function App() {
       // stopped session created before an upload), so a second generic toast
       // obscures the useful error and makes one failure look like two.
       console.error('Couldn’t quickstart the agent', e);
+      // A failed launch leaves its agent in the list.
+      void refresh();
       throw e;
     }
   };

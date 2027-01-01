@@ -46,7 +46,7 @@ import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
   attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
-  waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
+  waitForInputReady, waitForEmptyPrompt, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession, setResourceGuardSource,
@@ -918,7 +918,7 @@ const operatorName = () => process.env.SPACE_AUTHOR_NAME || process.env.AM_USER 
  * agent-to-agent API) go through here, which is what makes remote agents
  * reachable from everywhere the local ones are without duplicating either path.
  */
-async function deliver(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, outcome = null, onCommitted = null } = {}) {
+async function deliver(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, outcome = null, onCommitted = null, afterStart = false } = {}) {
   // The same prompt again while it is still being delivered — or, under the
   // same explicit requestId, just after it landed — is answered from that
   // delivery instead of being typed twice (deliveryKey). The case: a woken session can take 30 s + the 96 s
@@ -937,7 +937,7 @@ async function deliver(session, { text, attachments = [] }, from, { signal = nul
       return seen.promise;
     }
     const entry = { deliveredAt: 0, promise: null };
-    entry.promise = deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted });
+    entry.promise = deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted, afterStart });
     recentDeliveries.set(key, entry);
     // Landed: remembered only under the caller's own requestId. Without one,
     // the same text again is a new prompt ("yes", "continue", a reminder).
@@ -946,7 +946,7 @@ async function deliver(session, { text, attachments = [] }, from, { signal = nul
     entry.promise.then(() => { if (requestId) entry.deliveredAt = Date.now(); else forget(); }, forget);
     return entry.promise;
   }
-  return deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted });
+  return deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted, afterStart });
 }
 
 // How long a delivered prompt is remembered for deduplication (deliver()).
@@ -973,7 +973,7 @@ function deliveryKey(session, text, attachments, agentSourceId, requestId) {
   return `${session.id}\0${agentSourceId}\0${hash}`;
 }
 
-async function deliverOnce(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, onCommitted = null } = {}) {
+async function deliverOnce(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, onCommitted = null, afterStart = false } = {}) {
   // The privacy lock cancels admitted-but-uncommitted work: every effect below
   // is preceded by this check, so a prompt that was still waiting for its agent
   // to become ready is dropped when the lock lands — not typed a moment later
@@ -983,7 +983,7 @@ async function deliverOnce(session, { text, attachments = [] }, from, { signal =
   const scope = lockScope();
   const cancelled = () => { if (scope.signal.aborted || signal?.aborted) throw lockedError(); };
   try {
-    const result = await deliverInner(session, { text, attachments }, from, { cancelled, signal: scope.signal, agentSourceId, requestId, runId, onCommitted });
+    const result = await deliverInner(session, { text, attachments }, from, { cancelled, signal: scope.signal, agentSourceId, requestId, runId, onCommitted, afterStart });
     clearDeliveryError(session.id);
     return result;
   } catch (e) {
@@ -1034,7 +1034,9 @@ function clearDeliveryError(id) {
 
 // `runId` pins the delivery to one launch of the pane (boot revival's
 // message): it never starts the pane, and a replacement does not receive it.
-async function deliverInner(session, { text, attachments }, from, { cancelled, signal, agentSourceId, requestId, runId, onCommitted }) {
+// `afterStart`: the caller has just started the pane, so the wait for readiness
+// still applies although ensureRunning() here finds it running.
+async function deliverInner(session, { text, attachments }, from, { cancelled, signal, agentSourceId, requestId, runId, onCommitted, afterStart }) {
   cancelled();
   assertCodexLaunchAllowed(session);
   if (sessionRuntime.shared(session)) {
@@ -1069,11 +1071,22 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
         : undefined,
       onCommitted,
     });
-    return ensureRunning(store.get(session.id) || session);
+    try { return ensureRunning(store.get(session.id) || session); } catch (e) {
+      // A caller told of the commit counts the prompt as handed over (commitPendingPrompt). Any other
+      // is told of the failure and may ask again, so a later open must not run the prompt as well.
+      if (onCommitted) throw e;
+      store.update(session.id, { pendingPrompt: undefined, pendingImagePaths: undefined });
+      if (e instanceof ApiError) throw e;
+      console.error(`[launch] ${session.id}:`, e && e.message);
+      throw new ApiError(503, 'launch-failed', 'The agent could not be started.', { id: session.id });
+    }
   }
   if (runId && runIdOf(session.id) !== runId) throw new ApiError(409, 'input-not-ready', 'session was stopped or restarted before this could be delivered');
   const started = runId ? false : ensureRunning(session);
-  if (started) {
+  if (started || afterStart) {
+    // A first prompt nobody is watching: where AM can recognise an empty prompt,
+    // a quiet screen alone (also a trust or login dialog) is not enough.
+    const waitReady = afterStart && hasPromptDetector(session.cli) ? waitForEmptyPrompt : waitForInputReady;
     // Stop waiting the moment the lock lands rather than at readiness.
     const aborted = new Promise((resolve) => { if (signal.aborted) resolve(false); else signal.addEventListener('abort', () => resolve(false), { once: true }); });
     // Pending from the first wait on: another prompt meanwhile is refused
@@ -1087,13 +1100,13 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
     const schedule = PROMPT_RETRY_SCHEDULE_MS;
     const t0 = Date.now();
     try {
-      ready = await Promise.race([waitForInputReady(session.id), aborted]);
+      ready = await Promise.race([waitReady(session.id), aborted]);
       cancelled();
       for (let n = 0; !ready && n < schedule.length; n++) {
         const tag = `retry ${n + 1}/${schedule.length}`;
         beginDeliveryRetry(session.id, `waiting for it to become ready for input, ${tag}`);
         console.warn(`[input] ${session.id}: not ready for input; ${tag}, waiting up to ${schedule[n]} ms more`);
-        ready = await Promise.race([waitForInputReady(session.id, schedule[n]), aborted]);
+        ready = await Promise.race([waitReady(session.id, schedule[n]), aborted]);
         cancelled();
         console.warn(`[input] ${session.id}: ${tag}: ${ready ? `ready after ${Date.now() - t0} ms more; delivering` : 'still not ready'}`);
       }
@@ -1111,7 +1124,7 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
     await sleep(500);
   }
   cancelled();
-  await sendInput(session.id, prompt, { confirmEcho: started && session.cli === 'opencode', runId });
+  await sendInput(session.id, prompt, { confirmEcho: (started || afterStart) && session.cli === 'opencode', runId });
   return started;
 }
 
@@ -1758,10 +1771,15 @@ api.post('/api/agents', promptBody, async (req, res) => {
     creation.path = chosen;
     creation.requestId = req.body?.requestId ?? req.headers['x-am-message-id'];
     creation.agentSourceId = from.session.id;
+  } else {
+    // Recorded only when the audited origin is the sender: a request the operator
+    // (or anyone else) makes in an agent's name gives that agent nothing to archive.
+    if (req.operationOrigin?.id === from.session.id) creation.spawnedBy = from.session.id;
+    creation.from = from.session.name;
   }
   const s = shared
     ? await codexCreation.create(creation, {signal: res.locals.lockSignal})
-    : createSession(creation);
+    : createAndLaunch(creation);
   if (!s) return res.status(400).json({ error: 'bad path' });
   if (s.error) return res.status(400).json({ error: s.error });
   const joined = g.groupId ? groups.get(g.groupId) : null;
@@ -3839,7 +3857,8 @@ api.get('/api/next-name', (req, res) => {
 // Create a session and (optionally) start it on an initial prompt. Shared by
 // the UI's POST /api/sessions and the agent API's spawn — one creation path, so
 // quickstart behaves identically whoever asked. Returns null for a bad path.
-function createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal = true }) {
+function createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal = true, id, spawnedBy,
+  from = null, onLaunchError = (e) => console.error('[quickstart]', e && e.message) }) {
   assertLegacyCodexCreationAllowed(cli);
   assertCreatable(cli);
   // Checked before anything is created: a refused model leaves no session.
@@ -3862,7 +3881,7 @@ function createSession({ name, cli, groupId, path: reqPath, prompt, model, effor
   if (!remoteSlug && (chosen === remote.REMOTE_FOLDER || chosen.startsWith(`${remote.REMOTE_FOLDER}/`))) {
     return { error: `${remote.REMOTE_FOLDER}/ holds remote agents' message logs — pick another folder` };
   }
-  const s = store.create({ name: finalName, cli, path: chosen, ...launch });
+  const s = store.create({ name: finalName, cli, path: chosen, ...launch, id, spawnedBy });
   if (remoteSlug) {
     remote.ensureFolder(remoteSlug);
     store.update(s.id, { remote: { name: remoteSlug, paused: false, peer: null } });
@@ -3881,25 +3900,38 @@ function createSession({ name, cli, groupId, path: reqPath, prompt, model, effor
     // what makes "name it, type the task, copy the prompt" work in one step.
     if (remoteSlug) {
       remote.append(remoteSlug, { role: 'user', from: operatorName(), text });
-    } else if (cliById(cli).withPrompt || cli === 'claude') {
-      store.update(s.id, { pendingPrompt: text });
-      try { ensureRunning(store.get(s.id) || s); } catch (e) { console.error('[quickstart]', e && e.message); }
     } else {
-      (async () => {
-        // Detached: the response is long gone when the typing happens, so the
-        // lock scope is this task's own.
-        const scope = lockScope();
-        try {
-          ensureRunning(s);
-          await new Promise((r) => setTimeout(r, 4000));
-          if (scope.signal.aborted) return; // locked meanwhile: the agent runs, the prompt is dropped
-          await sendInput(s.id, text);
-        } catch (e) { console.error('[quickstart]', e && e.message); }
-        finally { scope.release(); }
-      })();
+      // A CLI with an initial-prompt flag gets the prompt on its launch command.
+      const onCommand = !!cliById(cli).withPrompt || cli === 'claude';
+      if (onCommand) store.update(s.id, { pendingPrompt: text });
+      let launched = false;
+      try {
+        ensureRunning(store.get(s.id) || s);
+        launched = true;
+      } catch (e) {
+        // Dropped, so neither a later open nor a replacement runs the task twice.
+        store.update(s.id, { pendingPrompt: undefined });
+        onLaunchError(e);
+      }
+      // Only the typing is detached. A lock meanwhile drops the prompt (deliver()).
+      if (launched && !onCommand && !PASSIVE_CLIS.includes(cli)) {
+        deliver(s, { text }, from, { afterStart: true }).catch((e) => console.error('[quickstart]', e && e.message));
+      }
     }
   }
   boards.sessionCreated(s, { personal: boardsPersonal });
+  return s;
+}
+
+// createSession for a route: a launch that throws is the caller's 503, naming the
+// session that stays behind so it can be deleted or prompted again.
+function createAndLaunch(options) {
+  let failure = null;
+  const s = createSession({ ...options, onLaunchError: (e) => { failure = e; } });
+  if (failure) {
+    console.error(`[launch] ${s.id}:`, failure.message);
+    throw new ApiError(503, 'launch-failed', 'The agent could not be started.', { id: s.id });
+  }
   return s;
 }
 
@@ -3939,7 +3971,7 @@ api.post('/api/sessions', async (req, res) => {
     await sessionRuntime.refresh(s);return res.status(201).json({...store.publicRecord(s),codexShared:true,terminalRunning:isRunning(s.id),...sessionRuntime.presentation(s)});
   }
   // `boards: {personal: false}` keeps this one session off the personal board.
-  const s = createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal: req.body?.boards?.personal !== false });
+  const s = createAndLaunch({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal: req.body?.boards?.personal !== false });
   if (!s) return res.status(400).json({ error: 'bad path' });
   if (s.error) return res.status(400).json({ error: s.error });
   res.status(201).json({ ...store.publicRecord(s), running: false, state: 'stopped' });

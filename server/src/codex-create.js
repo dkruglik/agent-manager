@@ -77,7 +77,7 @@ export class CodexCreation {
         record={...record,status:'named'};this.write(requestId,record);
       }
       let session=this.store.list().find(s=>s.cli==='codex'&&s.codexSessionId===record.threadId);
-      if(!session){session=this.store.createCodexReference({name:record.name,path:record.relative,threadId:record.threadId});}
+      if(!session){session=this.store.createCodexReference({name:record.name,path:record.relative,threadId:record.threadId,spawnedBy:record.agentSourceId});}
       if(!session.codexSharedOnly||session.archivedAt)throw fail('codex-creation-changed','The original view changed. No prompt was sent.');
       if(!this.bindings.forSession(session.id))await bindExistingThread({sessionId:session.id,threadId:record.threadId,expectedRevision:0},{getSession:this.store.get,sessions:this.store.list,isRunning:this.isRunning,bindings:this.bindings,config:endpoint,signal,beforeCommit:check});
       contextForThread(record.threadId,{sessions:this.store.list(),bindings:this.bindings,endpoint});check();

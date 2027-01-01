@@ -23,6 +23,7 @@ import { PinGlyph, SlidersGlyph, SunGlyph, MoonGlyph, CloseGlyph, PencilGlyph, S
 
 import { dropZone, backgroundAnchor, isBackgroundTarget } from './sidebar-dnd';
 import type { Zone, Kind } from './sidebar-dnd';
+import { ApiError } from '../apiResponse';
 
 export interface QuickStartAttachmentOptions {
   sessionId: string | null;
@@ -498,6 +499,7 @@ export default function Sidebar({
     }
     setQuickSending(true);
     setQuickError(null);
+    const generation = quickGenerationRef.current;
     try {
       const isBoardLinkable = quickCli !== 'shell' && !isPassive(quickCli);
       const boardChoice = isBoardLinkable ? buildBoardChoice() : undefined;
@@ -516,6 +518,9 @@ export default function Sidebar({
       setQuickBoardIds(defaultBoardIds());
       completePanel();
     } catch (error) {
+      // The agent exists although it did not start: the retry prompts it instead of creating another.
+      if (error instanceof ApiError && error.code === 'launch-failed' && error.data.id
+        && generation === quickGenerationRef.current) rememberQuickSession(error.data.id);
       setQuickError(error instanceof Error ? error.message : 'could not quickstart the agent');
     } finally { setQuickSending(false); }
   };
