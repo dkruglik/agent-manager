@@ -10,6 +10,13 @@ import {codeOf} from './log-once.js';
 
 const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
 const signatureOf=j=>hash(JSON.stringify({...j,updatedAt:null,audit:null}));
+// Without what a scan moves on nearly every pass (F2): a change only there waits PROGRESS_SAVE_MS for its write.
+const PROGRESS_SAVE_MS=30000;
+const unread=c=>c && {...c,offset:undefined};
+const stableSignatureOf=j=>signatureOf({...j,...(j.cursor?{cursor:unread(j.cursor)}:{}),...(j.vibe?{vibe:unread(j.vibe)}:{}),
+  evidence:{...j.evidence,answer:undefined,caughtUp:undefined}});
+// What is on disk for a job: both signatures and when this process wrote it (unknown after a load).
+const writtenAs=(j,at)=>({full:signatureOf(j),stable:stableSignatureOf(j),at});
 
 // Every state the code writes (a missing one would quarantine a healthy job), and the terminal set.
 const STATES=new Set(['dispatch-pending','dispatching','dispatch-uncertain','watching','ready','notifying',...TERMINAL_STATES]);
@@ -48,25 +55,29 @@ export function loadJournal(dir) {
   for(const name of names.filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
     const {job,code}=readJob(dir,name);
     if(code){quarantined.add(name.slice(0,-5));console.warn(`[delegations] quarantined ${name}: ${code}`);continue;}
-    jobs.set(job.id,job);written.set(job.id,signatureOf(job));
+    jobs.set(job.id,job);written.set(job.id,writtenAs(job));
   }
   removeOldTmp(dir,names);
   console.log(`[delegations] loaded ${jobs.size} jobs (${quarantined.size} quarantined) in ${Date.now()-started} ms`);
   return {jobs,written,quarantined};
 }
 
-/** Writes a changed job (tmp + fsync + rename, then fsync of the directory); an unchanged one is not rewritten. */
+/**
+ * Writes a changed job (tmp + fsync + rename, then fsync of the directory); an unchanged one is not
+ * rewritten. Progress alone is kept in memory until the job's last write is PROGRESS_SAVE_MS old;
+ * the tick saves every watched job on every pass, so it is written then.
+ */
 export function saveJob({dir,jobs,written,now},j) {
   stampConfidence(j);
   if(j.state!=='dispatch-pending')delete j.dispatchPayload; // the prompt text lives in the journal only while a retry needs it
-  const signature=signatureOf(j);
-  if(written.get(j.id)===signature)return;
-  j.updatedAt=now();
+  const last=written.get(j.id),at=now(),next=writtenAs(j,at);
+  if(last?.full===next.full || (last?.stable===next.stable && at-last.at<PROGRESS_SAVE_MS))return;
+  j.updatedAt=at;
   const event={at:j.updatedAt,state:j.state,outcome:j.evidence?.outcome || null,reason:reasonOf(j),attempts:deliveryOf(j).attempts};
   appendAudit(j,event);
   const file=path.join(dir,j.id+'.json'),tmp=file+'.'+randomUUID()+'.tmp';
   let fd;
   try {fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(j));fs.fsyncSync(fd);fs.closeSync(fd);fd=null;fs.renameSync(tmp,file);
-    fd=fs.openSync(dir,'r');fs.fsyncSync(fd);jobs.set(j.id,j);written.set(j.id,signature);
+    fd=fs.openSync(dir,'r');fs.fsyncSync(fd);jobs.set(j.id,j);written.set(j.id,next);
   } finally {if(fd!==null && fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp)}catch{}}
 }
