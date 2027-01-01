@@ -45,7 +45,7 @@ import { sourceKey } from './output-id.js';
 import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
-  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
+  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, isDeleting, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, waitForEmptyPrompt, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
@@ -83,7 +83,7 @@ import { AgentOutbox } from './agent-outbox.js';
 import { uuid as outboxUuid } from './agent-outbox-store.js';
 import { Delegations, traceCheckpoint } from './delegations.js';
 import { startupErrorLine } from './delegation-prune.js';
-import { makePrepare, makeNotify, makeCheckParent, makeLocate, dispatchText } from './delegation-ports.js';
+import { makePrepare, makeNotify, makeCheckParent, makeLocate, makeSpawnDelegation, dispatchText } from './delegation-ports.js';
 import { findByName, filterAgentsByGroup, normalizeName } from './agent-list.js';
 import { fileLinkRoots, fileLinksRouter } from './file-links.js';
 import { checkAdoption, ADOPT_NOTE } from './claude-adopt.js';
@@ -552,6 +552,7 @@ const delegationState = async (id) => {
   return info?.inputRequired ? 'input-required' : deriveState(s,info);
 };
 let delegations;
+let spawnDelegation;
 let outbox = null;
 try {
   delegations = new Delegations({
@@ -600,6 +601,13 @@ try {
     },
     notify:makeNotify({store,shared:session=>sessionRuntime.shared(session),codexInput,deliver:(...args)=>deliver(...args),dir:path.join(DATA_DIR,'delegations')}),
   });
+  // Spawn with a callback: the session is made without a prompt, and the task is delegated into its empty prompt.
+  spawnDelegation=makeSpawnDelegation({delegations,
+    checkCreation:options=>{assertCliAvailable(options.cli);const checked=checkCreation(options);if(!checked || checked.error)throw new ApiError(400,'invalid-input',checked?.error || 'bad path');},
+    newSessionId:options=>store.newId(options.name || nextName(options.cli)),
+    createSession:options=>createSession(options),
+    ensureRunning:delegations.ensureRunning,promptReady:delegations.promptReady,getSession:id=>store.get(id),isDeleting,
+    readyTimeoutMs:INPUT_READY_TIMEOUT_MS});
   delegations.start();
 } catch(e) {console.error(startupErrorLine(e));}
 
@@ -1718,37 +1726,76 @@ api.post('/api/agents/adopt', promptBody, (req, res) => {
   adoptFromAgent(req, res, from);
 });
 
+// Where a spawned agent goes when the request does not say.
+function spawnPlace(q, caller) {
+  const g = groups.resolveSpawnGroup(q.group, caller.id);
+  if (g.error) return g;
+  // Default to the caller's own folder: peers usually work on the same thing.
+  // When a root-level caller (path: '') spawns into a group with a non-empty
+  // effectivePath, inherit the group's folder instead of the workspaces root.
+  const callerPath = caller.path ?? caller.id;
+  const groupFolder = g.groupId ? groups.effectivePath(g.groupId) : undefined;
+  const path = typeof q.path === 'string' && q.path.trim()
+    ? q.path
+    : (callerPath === '' && groupFolder ? groupFolder : callerPath);
+  return { groupId: g.groupId, path };
+}
+
+// completion:"notify" on a spawn: the task is a delegation, typed once the new pane shows an empty prompt.
+async function spawnWithCallback(req, res, from, cli) {
+  const q = req.query;
+  if (cli === 'codex' && sharedCreationEnabled()) throw new ApiError(400, 'invalid-launch-option', 'completion is not available for shared Codex tasks.');
+  if (!spawnDelegation) throw new ApiError(503, 'delegation-unavailable', 'Delegation journal unavailable.');
+  const text = bodyText(req, 'prompt');
+  if (!text) return res.status(400).json({ error: 'a spawned agent needs a task — send the prompt as the request body' });
+  const asked = (key) => (typeof q[key] === 'string' ? q[key].trim() : '');
+  // Only what the caller sent: a repeat stays the same work when the caller has since changed group or folder.
+  const options = { cli, name: asked('name'), group: asked('group'), path: asked('path'), model: asked('model'), effort: asked('effort') };
+  const resolve = () => {
+    const place = spawnPlace(q, from.session);
+    if (place.error) throw new ApiError(400, 'invalid-input', place.error);
+    return { cli, name: options.name, groupId: place.groupId, path: place.path, model: options.model, effort: options.effort };
+  };
+  const { sessionId, session, delegation } = await spawnDelegation({ parentId: from.session.id,
+    requestId: req.body?.requestId ?? req.headers['x-am-message-id'], text, options, resolve });
+  const group = session ? groups.groupOf(sessionId) : null;
+  const def = cliById(cli);
+  res.status(201).json({
+    id: sessionId,
+    ...(session ? { name: session.name, cli: session.cli, path: session.path, workdir: workspacePath(session.path), group: group?.name ?? null } : {}),
+    completionSubscribed: true, delegation,
+    ...(cliCatalog().find((c) => c.id === cli)?.ready ? {} : { warning: `${def.label} has no credential configured — it may stop at a sign-in prompt` }),
+  });
+}
+
 // Launch a peer, already working on the prompt you give it.
 api.post('/api/agents', promptBody, async (req, res) => {
   const from = sender(req);
   if (from.error) return res.status(400).json({ error: from.error });
   const q = req.query;
+  const notify = req.body?.completion === 'notify';
+  if (notify && req.operationOrigin?.id !== from.session.id) throw new ApiError(403, 'sender-mismatch', 'The sender must match the audited origin.');
   if (q.adoptSessionUuid !== undefined) {
+    if (notify) throw new ApiError(400, 'invalid-launch-option', 'completion is not available for an adopted conversation.');
     if (q.cli !== undefined && q.cli !== 'claude') return res.status(400).json({ error: 'only a Claude conversation can be adopted (cli=claude)', code: 'adopt-cli' });
     return adoptFromAgent(req, res, from);
   }
   const cli = String(q.cli || '').trim();
   const def = cliById(cli);
   if (!def || !promptable({ cli })) return res.status(400).json({ error: `unknown agent cli '${cli}' — see clis[] in GET /api/agents` });
+  if (notify) return spawnWithCallback(req, res, from, cli);
   assertCreatable(cli);
   if (isRemote(cli)) return res.status(400).json({ error: 'a remote agent has to be created by the operator — it needs its prompt pasted onto another machine. Message an existing one instead.' });
   const cat = cliCatalog().find((c) => c.id === cli);
-  if (!cat.available) return res.status(400).json({ error: `${def.label} is not installed here` });
+  assertCliAvailable(cli);
   const prompt = bodyText(req, 'prompt');
   if (!prompt) return res.status(400).json({ error: 'a spawned agent needs a task — send the prompt as the request body' });
   // …and into the caller's own group, by the same reasoning: a peer spawned to
   // work alongside you belongs beside you in the sidebar, not loose at the top
   // of it. ?group= overrides (id or display name); ?group=none opts out.
-  const g = groups.resolveSpawnGroup(q.group, from.session.id);
+  const g = spawnPlace(q, from.session);
   if (g.error) return res.status(400).json({ error: g.error });
-  // Default to the caller's own folder: peers usually work on the same thing.
-  // When a root-level caller (path: '') spawns into a group with a non-empty
-  // effectivePath, inherit the group's folder instead of the workspaces root.
-  const callerPath = from.session.path ?? from.session.id;
-  const groupFolder = g.groupId ? groups.effectivePath(g.groupId) : undefined;
-  const where = typeof q.path === 'string' && q.path.trim()
-    ? q.path
-    : (callerPath === '' && groupFolder ? groupFolder : callerPath);
+  const where = g.path;
   const creation = {
     name: typeof q.name === 'string' ? q.name : '',
     cli,
@@ -3854,11 +3901,9 @@ api.get('/api/next-name', (req, res) => {
   res.json({ cli, name: nextName(cli) });
 });
 
-// Create a session and (optionally) start it on an initial prompt. Shared by
-// the UI's POST /api/sessions and the agent API's spawn — one creation path, so
-// quickstart behaves identically whoever asked. Returns null for a bad path.
-function createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal = true, id, spawnedBy,
-  from = null, onLaunchError = (e) => console.error('[quickstart]', e && e.message) }) {
+// Everything createSession refuses, before anything is stored: a spawn asks first, so a refusal reserves nothing.
+// Returns null for a bad path, { error }, or what createSession goes on with.
+function checkCreation({ name, cli, path: reqPath, model, effort }) {
   assertLegacyCodexCreationAllowed(cli);
   assertCreatable(cli);
   // Checked before anything is created: a refused model leaves no session.
@@ -3881,6 +3926,22 @@ function createSession({ name, cli, groupId, path: reqPath, prompt, model, effor
   if (!remoteSlug && (chosen === remote.REMOTE_FOLDER || chosen.startsWith(`${remote.REMOTE_FOLDER}/`))) {
     return { error: `${remote.REMOTE_FOLDER}/ holds remote agents' message logs — pick another folder` };
   }
+  return { launch, finalName, remoteSlug, chosen };
+}
+
+// A CLI this machine cannot start. createSession leaves it to its callers: a cron answers it differently.
+function assertCliAvailable(cli) {
+  if (!cliCatalog().find((c) => c.id === cli)?.available) throw new ApiError(400, 'bad-request', `${cliById(cli).label} is not installed here`);
+}
+
+// Create a session and (optionally) start it on an initial prompt. Shared by
+// the UI's POST /api/sessions and the agent API's spawn — one creation path, so
+// quickstart behaves identically whoever asked. Returns null for a bad path.
+function createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal = true, id, spawnedBy,
+  from = null, onLaunchError = (e) => console.error('[quickstart]', e && e.message) }) {
+  const checked = checkCreation({ name, cli, path: reqPath, model, effort });
+  if (!checked || checked.error) return checked;
+  const { launch, finalName, remoteSlug, chosen } = checked;
   const s = store.create({ name: finalName, cli, path: chosen, ...launch, id, spawnedBy });
   if (remoteSlug) {
     remote.ensureFolder(remoteSlug);

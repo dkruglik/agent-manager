@@ -107,18 +107,20 @@ const spawnError=(status,code,message,data)=>new ApiError(status,code,message,da
 /**
  * Spawn with a callback, F7 steps 2 to 7: reserve the requestId and a session id, create and start the session
  * without a prompt, wait for its empty prompt, delegate. A repeat acts on what the first attempt left.
+ * `options` is what the caller sent and makes the key; `resolve` adds the defaults, once.
  * Identical calls that overlap share one run and get the same answer.
  * Answers `{sessionId, session, delegation}`; `session` is null when it is gone.
  */
-export function makeSpawnDelegation({delegations,checkCreation,newSessionId,createSession,ensureRunning,promptReady,getSession,readyTimeoutMs=READY_TIMEOUT_MS,pollMs=READY_POLL_MS}) {
+export function makeSpawnDelegation({delegations,checkCreation,newSessionId,createSession,ensureRunning,promptReady,getSession,isDeleting=()=>false,readyTimeoutMs=READY_TIMEOUT_MS,pollMs=READY_POLL_MS}) {
   for(const port of ['checkParent','promptReady','ensureRunning'])if(!delegations[port])throw new Error(`Delegations needs the ${port} port for a spawn.`);
   const running=new Map(); // requestId -> {parentId, key, done}
   const now=()=>delegations.now();
   const move=(r,state,error)=>moveReservation(delegations.spawns,r,state,now(),error);
   const conflict=()=>spawnError(409,'delegation-conflict','This requestId belongs to different work.');
-  const sessionGone=r=>{move(r,'failed','spawn-session-gone');return spawnError(409,'spawn-session-gone','The spawned agent no longer exists.',{id:r.sessionId});};
-  const live=id=>{const s=getSession(id);return s && !s.archivedAt ? s : null;};
+  const sessionGone=r=>{if(!isDeleting(r.sessionId))move(r,'failed','spawn-session-gone');return spawnError(409,'spawn-session-gone','The spawned agent no longer exists.',{id:r.sessionId});};
+  const live=id=>{const s=getSession(id);return s && !s.archivedAt && !isDeleting(id) ? s : null;};
   const answer=(r,delegation)=>({sessionId:r.sessionId,session:getSession(r.sessionId) ?? null,delegation});
+  // A session being deleted is gone for a spawn; the reservation fails only once its record is, as a delete can be refused.
 
   async function waitForPrompt(r) {
     const until=Date.now()+readyTimeoutMs;
@@ -148,7 +150,7 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
     return answer(r,delegation);
   }
 
-  async function run({parentId,requestId,text,options},key) {
+  async function run({parentId,requestId,text,options,resolve=()=>options},key) {
     let r=delegations.spawns.rows.get(requestId);
     if(r && (r.parentId!==parentId || r.key!==key))throw conflict();
     if(r){
@@ -162,14 +164,16 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
       if(r.state==='creating' && getSession(r.sessionId))r=move(r,'created');
       if(r.state==='created')return deliver(r,parentId,requestId,text);
     }
-    // No session yet: every refusal comes before the reservation and the session.
-    await checkCreation(options);
+    // No session yet: every refusal comes before the reservation and the session. Defaults are resolved once.
+    const resolved=r?.creation ?? await resolve();
+    await checkCreation(resolved);
     delegations.precheck(parentId,{requestId,text},{ownReservation:r});
     if(!r){
-      const sessionId=newSessionId(options);
-      r=reserve(delegations.spawns,{id:requestId,parentId,key,textKey:jobKey(parentId,sessionId,text),sessionId},now());
+      const sessionId=newSessionId(resolved);
+      const {prompt,...creation}=resolved; // the text goes by delegation, never with the launch or the reservation
+      r=reserve(delegations.spawns,{id:requestId,parentId,key,textKey:jobKey(parentId,sessionId,text),sessionId,creation},now());
     }
-    const {prompt,...creation}=options; // the text goes by delegation, never with the launch
+    const {prompt,...creation}=r.creation ?? resolved;
     const session=await createSession({...creation,id:r.sessionId,spawnedBy:parentId});
     if(!session || session.error)throw spawnError(400,'invalid-launch-option',session?.error || 'The agent could not be created.');
     return deliver(move(r,'created'),parentId,requestId,text);

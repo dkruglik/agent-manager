@@ -44,9 +44,9 @@ function write(store,r) {
   return r;
 }
 
-export function reserve(store,{id,parentId,key,textKey,sessionId},now) {
+export function reserve(store,{id,parentId,key,textKey,sessionId,creation},now) {
   if(!uuid(id))throw new ApiError(400,'invalid-input','A stable UUID is required.');
-  return write(store,{version:1,id,parentId,key,textKey,sessionId,state:'creating',error:null,createdAt:now,updatedAt:now});
+  return write(store,{version:1,id,parentId,key,textKey,sessionId,creation,state:'creating',error:null,createdAt:now,updatedAt:now});
 }
 
 export const moveReservation=(store,r,state,now,error=null)=>write(store,{...r,state,error,updatedAt:now});

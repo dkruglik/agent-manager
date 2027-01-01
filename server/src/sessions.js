@@ -62,10 +62,12 @@ export function publicRecord(session) {
   return record;
 }
 
+export const newId = (name) => `${slugify((name || '').trim() || 'session')}-${crypto.randomBytes(3).toString('hex')}`;
+
 // `id` and `spawnedBy` come from the server only: a spawn names its session before it exists.
 export function create({ name, cli, path, model, effort, id: chosenId, spawnedBy }) {
   const cleanName = (name || '').trim() || 'session';
-  const id = chosenId ?? `${slugify(cleanName)}-${crypto.randomBytes(3).toString('hex')}`;
+  const id = chosenId ?? newId(cleanName);
   if (chosenId !== undefined && get(chosenId)) throw new Error(`a session '${chosenId}' already exists`);
   // `path` is the workspace-relative folder the agent runs in, chosen at
   // creation (or defaulted by the caller). It is a plain recorded value — the

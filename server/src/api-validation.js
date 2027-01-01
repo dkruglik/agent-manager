@@ -120,7 +120,7 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
     if (prompt) {
       optional(b, 'from'); optional(b, route === '/api/agents' || route === '/api/agents/adopt' ? 'prompt' : 'text', text, { empty: true });
       if(b.completion !== undefined) {
-        if(route !== '/api/agents/:id/prompt')throw invalid('completion','only supported when prompting an existing session');
+        if(route !== '/api/agents/:id/prompt' && route !== '/api/agents')throw invalid('completion','only supported when prompting or spawning an agent');
         oneOf(b.completion,'completion',['notify']);
       }
       if (route === '/api/agents') { cli(q.cli, 'cli'); optional(q, 'name', text, { empty: true }); optional(q, 'path', pathText); }

@@ -4168,6 +4168,8 @@ const DELETE_HISTORY_WAIT_MS = 10_000;
 
 const deleting = new Set();
 
+export const isDeleting = (id) => deleting.has(id);
+
 export function refuseWhileDeleting(id) {
   if (deleting.has(id)) throw new ApiError(409, 'session-deleting', 'this session is being deleted');
 }
