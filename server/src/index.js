@@ -36,6 +36,7 @@ import { cliUpdateStatus, startCliUpdate, configureCliUpdate } from './cli-updat
 import * as remote from './remote.js';
 import { deliverToSession, readyAfterRevive, bootRevive, commitPendingPrompt } from './delivery-outcome.js';
 import * as store from './sessions.js';
+import { mayArchive } from './agent-retire.js';
 import * as groups from './groups.js';
 import * as order from './order.js';
 import * as demo from './demo.js';
@@ -45,7 +46,7 @@ import { sourceKey } from './output-id.js';
 import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
-  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, isDeleting, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
+  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, isDeleting, inputInFlight, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, waitForEmptyPrompt, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
@@ -1848,6 +1849,24 @@ api.post('/api/agents/:id/stop', promptBody, (req, res) => {
   if (s.id === from.session.id) return res.status(400).json({ error: 'cannot stop yourself' });
   stop(s.id);
   res.json({ ok: true, id: s.id, name: s.name });
+});
+
+// Retire a child: archive an agent the caller spawned, once nothing is owed to or from it (F10).
+api.post('/api/agents/:id/archive', promptBody, async (req, res) => {
+  const from = sender(req);
+  if (from.error) return res.status(400).json({ error: from.error });
+  if (req.operationOrigin?.id !== from.session.id) throw new ApiError(403, 'sender-mismatch', 'The sender must match the audited origin.');
+  const verdict = await mayArchive({ callerId: from.session.id, targetId: req.params.id }, {
+    getSession: store.get, groupOf: groups.groupOf, shared: (s) => sessionRuntime.shared(s), state: delegationState, inputInFlight,
+    jobs: () => delegations?.jobs.values() ?? null, creating: () => delegations?.creating.values() ?? null,
+    outboxRows: () => outbox?.rows.values() ?? null,
+  });
+  // No await from here on: what the verdict read still holds when the child is stopped.
+  if (!verdict.ok) throw new ApiError(verdict.status, verdict.code, verdict.message);
+  const s = store.get(req.params.id);
+  refuseWhileDeleting(s.id);
+  if (!s.archivedAt || isRunning(s.id)) archiveSession(s); // a repeat on an archived child changes nothing
+  res.json({ ok: true, id: s.id, name: s.name, archived: true });
 });
 
 // ---------- remote agents (/api/remote) — docs/remote-agents.md §5 ----------
@@ -4223,9 +4242,14 @@ api.post('/api/agents/:id/spawn-guard', async (req, res) => {
 api.post('/api/sessions/:id/archive', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
+  res.json(store.publicRecord(archiveSession(s)));
+});
+
+// The one archive path, for the operator's route and an agent retiring its child. Synchronous.
+function archiveSession(s) {
   // Shared archive only changes AM visibility. Codex owns the task and its
   // clients elsewhere; keep the binding, transcript and work intact.
-  if (sessionRuntime.shared(s)) return res.json(store.publicRecord(store.setArchived(s.id, true)));
+  if (sessionRuntime.shared(s)) return store.setArchived(s.id, true);
   // Archiving a legacy session stops its agent. Putting it away while its CLI keeps
   // running is how you end up paying for work behind a row you can no longer
   // see. A remote agent has no process here — its connection is a separate
@@ -4235,8 +4259,8 @@ api.post('/api/sessions/:id/archive', (req, res) => {
   sweepLeftovers(s.id);
   // Archiving a pinned session is allowed and clears the pin: see the pin
   // routes below for why the two cannot both be true.
-  res.json(store.publicRecord(store.update(s.id, { archivedAt: new Date().toISOString(), pinnedAt: undefined, deliveryError: undefined })));
-});
+  return store.update(s.id, { archivedAt: new Date().toISOString(), pinnedAt: undefined, deliveryError: undefined });
+}
 
 // ---------- pinning ----------
 //

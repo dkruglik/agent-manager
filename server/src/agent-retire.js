@@ -23,13 +23,19 @@ export async function mayArchive({callerId,targetId},{getSession,groupOf,shared,
   const s=getSession(targetId);
   if(!s)return refuse(404,'not-found','Agent not found.');
   if(!callerId || s.spawnedBy!==callerId)return refuse(409,'not-spawned-by-caller','Only the agent that created this one can archive it.');
-  if(s.pinnedAt || groupOf(s.id)?.pinnedAt)return refuse(409,'agent-pinned','The operator pinned this agent or its group.');
+  const pinned=record=>!!(record.pinnedAt || groupOf(record.id)?.pinnedAt);
+  const pin=()=>refuse(409,'agent-pinned','The operator pinned this agent or its group.');
+  if(pinned(s))return pin();
   const now=await state(s.id);
+  // Read again: the operator may have pinned or removed it during the await.
+  const fresh=getSession(targetId);
+  if(!fresh)return refuse(404,'not-found','Agent not found.');
+  if(pinned(fresh))return pin();
   if(!RESTING.has(now) || inputInFlight(s.id)!==false)return refuse(409,'agent-busy','The agent is working, waiting for an answer or receiving input.');
   const held=jobs(),starting=creating();
   if(!held || !starting)return refuse(503,'delegation-unavailable','Delegation journal unavailable.');
   const rows=outboxRows();
   if(!rows)return refuse(503,'outbox-unavailable','Queued-prompt journal unavailable.');
   if(inDelegation(s.id,held,starting) || inOutbox(s.id,rows))return refuse(409,'delegation-active','The agent still takes part in a delegation or a queued prompt.');
-  return {ok:true,stop:!shared(s)}; // stop() refuses a shared Codex task
+  return {ok:true,stop:!shared(fresh)}; // stop() refuses a shared Codex task
 }

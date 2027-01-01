@@ -78,3 +78,11 @@ test('work that appears while the state is read is seen, and a port that throws 
   await assert.rejects(ask(ports({ state: async () => { throw new Error('x'); } })));
   await assert.rejects(ask(ports({ jobs: () => { throw new Error('x'); } })));
 });
+
+test('a pin, a group pin or a removal that lands during the state read refuses', async () => {
+  for (const [later, code] of [[{ getSession: () => ({ ...child, pinnedAt: 'x' }) }, 'agent-pinned'], [{ groupOf: () => ({ pinnedAt: 'x' }) }, 'agent-pinned'], [{ getSession: () => null }, 'not-found']]) {
+    let now = { getSession: () => child, groupOf: () => null };
+    const p = ports({ getSession: () => now.getSession(), groupOf: () => now.groupOf(), state: async () => { now = { ...now, ...later }; return 'waiting'; } });
+    assert.equal((await ask(p)).code, code);
+  }
+});

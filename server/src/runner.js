@@ -3400,6 +3400,9 @@ export function unsubmittedInput(id) {
   return verdict;
 }
 
+/** True while a prompt is being typed into the pane, or a failed one waits for its retry. */
+export const inputInFlight = (id) => !!hosts.get(id)?.sendInFlight || retryPending.has(id);
+
 /** Type a line into the session's terminal (works with no browser attached). */
 export async function sendInput(id, text, opts = {}) {
   const host = hosts.get(id);

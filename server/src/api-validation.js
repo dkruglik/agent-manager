@@ -107,7 +107,8 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
         && (!req.headers['content-length'] || req.headers['content-length'] === '0')) req.body = '';
       text(req.body, 'body', { empty: true }); return;
     }
-    const prompt = route === '/api/agents' || route === '/api/agents/adopt' || route === '/api/agents/:id/prompt' || route === '/api/agents/:id/stop' || route === '/api/remote/:name/messages';
+    const prompt = route === '/api/agents' || route === '/api/agents/adopt' || route === '/api/agents/:id/prompt' || route === '/api/agents/:id/stop' || route === '/api/agents/:id/archive'
+      || route === '/api/remote/:name/messages';
     const mediaType = (req.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
     // req.is() returns null for zero-byte bodies, even with a JSON content
     // type. Bodyless commands remain valid with or without that header.
