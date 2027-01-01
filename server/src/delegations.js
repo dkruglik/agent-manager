@@ -1,15 +1,14 @@
 // Durable opt-in follow-up. HTTP /wait remains an observation, never a callback.
-import fs from 'node:fs';
-import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ApiError} from './api-errors.js';
-import {appendAudit,deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote,stampConfidence} from './delegation-delivery.js';
+import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote} from './delegation-delivery.js';
 import {hash,inputText} from './delegation-text.js';
 import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline} from './delegation-dispatch.js';
 import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {sameIdentity} from './delegation-identity.js';
 import {pruneJobs,PRUNE_EVERY_MS} from './delegation-prune.js';
+import {loadJournal,saveJob} from './delegation-journal.js';
 import {consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence,approvalOverdue} from './delegation-scan.js';
 export {hash,inputText,consumeEvidence,traceCheckpoint,CURSOR_SCAN_BYTES,scanEvidence};
 export {delegationSupported} from './delegation-capabilities.js';
@@ -31,32 +30,13 @@ export class Delegations {
     Object.assign(this,{dir,identity,state,prepare,dispatch,notify,assertWritable,now,scan,locate,cursorChat,vibeChat,findTurn,classify,observe,claimedElsewhere,attemptingElsewhere});
     this.inflight=new Set();this.callbackInflight=new Set(); // detached re-dispatches and callback pastes
     this.lastFind=new Map();this.lastPrune=-Infinity;this.portTimeoutMs=portTimeoutMs;
-    this.jobs=new Map();this.written=new Map();this.busy=false;this.creating=new Map();
-    fs.mkdirSync(dir,{recursive:true,mode:0o700});
-    for(const name of fs.readdirSync(dir).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
-      let j;
-      try {j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));} catch(e) {throw Object.assign(new Error('Invalid delegation journal'),{file:name,code:e instanceof SyntaxError?'invalid-json':codeOf(e).toLowerCase()});}
-      if(j?.version!==1 || !uuid(j.id) || name!==j.id+'.json')throw Object.assign(new Error('Invalid delegation journal'),{file:name,code:'invalid-journal'});
-      this.jobs.set(j.id,j);this.written.set(j.id,hash(JSON.stringify({...j,updatedAt:null,audit:null})));
-    }
+    this.busy=false;this.creating=new Map();
+    Object.assign(this,loadJournal(dir));
   }
-  save(j) {
-    stampConfidence(j);
-    if(j.state!=='dispatch-pending')delete j.dispatchPayload; // the prompt text lives in the journal only while a retry needs it
-    const signature=hash(JSON.stringify({...j,updatedAt:null,audit:null}));
-    if(this.written.get(j.id)===signature)return;
-    j.updatedAt=this.now();
-    const event={at:j.updatedAt,state:j.state,outcome:j.evidence?.outcome || null,reason:reasonOf(j),attempts:deliveryOf(j).attempts};
-    appendAudit(j,event);
-    const file=path.join(this.dir,j.id+'.json'),tmp=file+'.'+randomUUID()+'.tmp';
-    let fd;
-    try {fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(j));fs.fsyncSync(fd);fs.closeSync(fd);fd=null;fs.renameSync(tmp,file);
-      fd=fs.openSync(this.dir,'r');fs.fsyncSync(fd);this.jobs.set(j.id,j);this.written.set(j.id,signature);
-    } finally {if(fd!==null && fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp)}catch{}}
-  }
+  save(j) {saveJob(this,j);}
   view(j) {return {id:j.id,parentId:j.parentId,targetId:j.targetId,state:j.state,outcome:j.evidence?.outcome || null,confidence:j.evidence?.outcome ? confidenceOf(j) : null,reason:reasonOf(j),outcomeReason:j.evidence?.reason || null,delivery:deliveryOf(j),result:j.evidence?.answer || null,createdAt:j.createdAt,updatedAt:j.updatedAt,expiresAt:j.expiresAt,notification:j.notification || null,audit:j.audit || []};}
-  /** True while this store holds the id: a job, or a create in flight. */
-  claims(id) {return this.jobs.has(id) || [...this.creating.values()].some(r=>r.id===id);}
+  /** True while this store holds the id: a job, a quarantined journal file, or a create in flight. */
+  claims(id) {return this.jobs.has(id) || this.quarantined.has(id) || [...this.creating.values()].some(r=>r.id===id);}
   hasActive(parentId,targetId) {return [...this.jobs.values()].some(j=>j.parentId===parentId && j.targetId===targetId && !terminal.has(j.state));}
   get(id,parentId) {const j=this.jobs.get(id);if(!j || j.parentId!==parentId)throw new ApiError(404,'not-found','Delegation not found.');return this.view(j);}
   // A Cursor pane's chat id (sessionUuid) changes when AM follows the turn's marker into a
@@ -70,6 +50,7 @@ export class Delegations {
     if(!uuid(requestId) || typeof text!=='string' || !text.trim() || text.length>40000)throw new ApiError(400,'invalid-input','A stable UUID and text of at most 40000 characters are required.');
     if(parentId===targetId)throw fail('delegation-self','Cannot delegate to yourself.');
     this.assertWritable();const key=hash(JSON.stringify([parentId,targetId,text]));
+    if(this.quarantined.has(requestId))throw fail('delegation-conflict','This requestId belongs to a delegation whose journal file cannot be used.');
     const existing=this.jobs.get(requestId);
     if(existing){if(existing.key!==key)throw fail('delegation-conflict','This requestId belongs to different work.');if(!this.valid(existing))throw fail('delegation-stale','Session identity changed.');return this.get(requestId,parentId);}
     if([...this.creating.values()].some(r=>r.id===requestId || r.targetId===targetId || r.targetId===parentId || r.parentId===targetId))throw fail('delegation-busy','An incompatible delegation is being created.');

@@ -82,7 +82,7 @@ import { classifyDispatchError } from './delegation-dispatch.js';
 import { AgentOutbox } from './agent-outbox.js';
 import { uuid as outboxUuid } from './agent-outbox-store.js';
 import { Delegations, traceCheckpoint } from './delegations.js';
-import { journalErrorLine, startupErrorLine } from './delegation-prune.js';
+import { startupErrorLine } from './delegation-prune.js';
 import { makePrepare, makeNotify, dispatchText } from './delegation-ports.js';
 import { findByName, filterAgentsByGroup, normalizeName } from './agent-list.js';
 import { fileLinkRoots, fileLinksRouter } from './file-links.js';
@@ -597,7 +597,7 @@ try {
     notify:makeNotify({store,shared:session=>sessionRuntime.shared(session),codexInput,deliver:(...args)=>deliver(...args),dir:path.join(DATA_DIR,'delegations')}),
   });
   delegations.start();
-} catch(e) {console.error(e?.file ? journalErrorLine(e) : startupErrorLine(e));}
+} catch(e) {console.error(startupErrorLine(e));}
 
 // The prompt outbox boots in its own block: a corrupt agent-outbox file takes down only the outbox.
 try {

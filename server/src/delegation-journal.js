@@ -1,0 +1,72 @@
+// The delegations journal: one JSON file per job, named by its requestId. delegations.js owns
+// the jobs; this module owns reading them at boot and writing them.
+import fs from 'node:fs';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {appendAudit,deliveryOf,reasonOf,stampConfidence} from './delegation-delivery.js';
+import {hash} from './delegation-text.js';
+import {TERMINAL_STATES} from './delegation-dispatch.js';
+import {codeOf} from './log-once.js';
+
+const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
+const signatureOf=j=>hash(JSON.stringify({...j,updatedAt:null,audit:null}));
+
+// Every state the code writes (a missing one would quarantine a healthy job), and the terminal set.
+const STATES=new Set(['dispatch-pending','dispatching','dispatch-uncertain','watching','ready','notifying',...TERMINAL_STATES]);
+const TMP_AGE_MS=60000;
+const isStr=v=>typeof v==='string',isNum=v=>typeof v==='number' && Number.isFinite(v);
+/** The fields every code path reads (the outbox's `validRow`, for a job). */
+const validJob=j=>STATES.has(j.state) && ['parentId','targetId','key','callbackId'].every(k=>isStr(j[k]))
+  && j.evidence!==null && typeof j.evidence==='object' && !Array.isArray(j.evidence) && isNum(j.createdAt) && isNum(j.expiresAt);
+
+/** One journal file: `{job}`, or `{code}` for why it cannot be used. Never the content or a parse message, which quotes it. */
+function readJob(dir,name) {
+  let j;
+  try {j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));} catch(e) {return {code:e instanceof SyntaxError?'invalid-json':codeOf(e).toLowerCase()};}
+  if(j?.version!==1 || !uuid(j.id) || name!==j.id+'.json')return {code:'invalid-journal'};
+  return validJob(j) ? {job:j} : {code:'invalid-shape'};
+}
+
+// Left by a write the process did not finish. A younger one may belong to a write still in flight.
+function removeOldTmp(dir,names) {
+  for(const name of names.filter(n=>n.endsWith('.tmp'))) {
+    const file=path.join(dir,name);
+    try {if(Date.now()-fs.lstatSync(file).mtimeMs>TMP_AGE_MS)fs.unlinkSync(file);}
+    catch(e) {if(e?.code!=='ENOENT')console.warn(`[delegations] could not remove ${name}: ${codeOf(e)}`);}
+  }
+}
+
+/**
+ * Every usable job on disk, with the signature of what is written for it. A file that cannot be
+ * used is left in place and its id goes into `quarantined`, so it stays reserved. A folder that
+ * cannot be listed throws.
+ */
+export function loadJournal(dir) {
+  const started=Date.now(),jobs=new Map(),written=new Map(),quarantined=new Set();
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const names=fs.readdirSync(dir);
+  for(const name of names.filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
+    const {job,code}=readJob(dir,name);
+    if(code){quarantined.add(name.slice(0,-5));console.warn(`[delegations] quarantined ${name}: ${code}`);continue;}
+    jobs.set(job.id,job);written.set(job.id,signatureOf(job));
+  }
+  removeOldTmp(dir,names);
+  console.log(`[delegations] loaded ${jobs.size} jobs (${quarantined.size} quarantined) in ${Date.now()-started} ms`);
+  return {jobs,written,quarantined};
+}
+
+/** Writes a changed job (tmp + fsync + rename, then fsync of the directory); an unchanged one is not rewritten. */
+export function saveJob({dir,jobs,written,now},j) {
+  stampConfidence(j);
+  if(j.state!=='dispatch-pending')delete j.dispatchPayload; // the prompt text lives in the journal only while a retry needs it
+  const signature=signatureOf(j);
+  if(written.get(j.id)===signature)return;
+  j.updatedAt=now();
+  const event={at:j.updatedAt,state:j.state,outcome:j.evidence?.outcome || null,reason:reasonOf(j),attempts:deliveryOf(j).attempts};
+  appendAudit(j,event);
+  const file=path.join(dir,j.id+'.json'),tmp=file+'.'+randomUUID()+'.tmp';
+  let fd;
+  try {fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(j));fs.fsyncSync(fd);fs.closeSync(fd);fd=null;fs.renameSync(tmp,file);
+    fd=fs.openSync(dir,'r');fs.fsyncSync(fd);jobs.set(j.id,j);written.set(j.id,signature);
+  } finally {if(fd!==null && fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp)}catch{}}
+}

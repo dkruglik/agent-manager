@@ -279,12 +279,12 @@ test('a hung attempt ages out after 5 min while later ticks keep expiring, pruni
  hang.release();await f.o.settled();
 });
 
-test('a corrupt agent-outbox file fails the outbox load without touching the delegation store, and the reverse',async t=>{
+test('a corrupt agent-outbox file fails the outbox load without touching the delegation store; a corrupt delegation file is only quarantined',async t=>{
  const f=fixture(t);fs.mkdirSync(f.dir,{recursive:true});fs.writeFileSync(path.join(f.dir,randomUUID()+'.json'),'garbage');
  assert.throws(()=>new AgentOutbox(f.options));
  const d=delegationsWith(f,{claims:()=>false,attempting:()=>false});assert.ok(d);
  const g=fixture(t);const bad=randomUUID();fs.mkdirSync(path.join(g.root,'delegations'),{recursive:true});fs.writeFileSync(path.join(g.root,'delegations',bad+'.json'),'garbage');
- assert.throws(()=>delegationsWith(g,g.o));
+ const q=delegationsWith(g,g.o);assert.equal(q.claims(bad),true);assert.equal(q.jobs.size,0);
  assert.equal((await g.send()).delivery.state,'delivered');
 });
 

@@ -354,7 +354,7 @@ try {
   // The journal judges a job stale when either pane's identity differs from the one it recorded.
   const saved = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'sessions.json'), 'utf8'));
   const identity = (id) => { const x = saved.find((r) => r.id === id); return JSON.stringify({ id, sessionUuid: x.sessionUuid, name: x.name, cli: x.cli, threadId: null, binding: null }); };
-  const job = (state) => ({ version: 1, id: randomUUID(), parentId: parent.id, targetId: target.id,
+  const job = (state) => ({ version: 1, id: randomUUID(), key: 'k', callbackId: randomUUID(), parentId: parent.id, targetId: target.id,
     parentIdentity: identity(parent.id), targetIdentity: identity(target.id), cli: 'test-repaint', state, createdAt: Date.now(), expiresAt: Date.now() + 86400000, evidence: {}, audit: [] });
   const active = job('watching');
   // A parent whose only job on this target has ended is not an allowed caller.
