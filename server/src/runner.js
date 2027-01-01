@@ -2324,6 +2324,55 @@ const SES_ID = /^ses_[A-Za-z0-9_-]+$/;
 // <ms>-<ns>-<16 hex>), and that set is exactly what is safe to interpolate.
 const FX_ID = /^[A-Za-z0-9._-]{1,255}$/;
 
+// The one rule for "does the next launch come back on this pane's own conversation": commandFor
+// builds its resume line from it and idle stop (F11) stops only a pane it says yes to. Null means
+// no. `test` is the shell condition the launch line puts around the resume (null: it resumes
+// without asking); `now()` answers the same question from Node.
+export function resumeDecision(session) {
+  const id = session.sessionUuid;
+  if (session.cli === 'claude') {
+    if (!id || !session.everStarted) return null;
+    const projects = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"';
+    return {
+      test: `[ -n "$(find ${projects} -name '${id}*' -print -quit 2>/dev/null)" ]`,
+      now: () => claudeConversationExists(id),
+    };
+  }
+  const decided = { test: null, now: () => true };
+  if (session.cli === 'cursor') return UUID.test(id || '') ? decided : null;
+  if (session.cli === 'vibe') return UUID.test(id || '') && fs.existsSync(vibeSessionDir(id)) ? decided : null;
+  if (session.cli === 'codex') {
+    // A shared task attaches to its server; it does not resume from a rollout.
+    if (session.codexSharedOnly || sharedBinding(session)) return null;
+    const rollout = session.codexRollout;
+    if (!session.codexSessionId || !rollout) return null;
+    return { test: `[ -f '${rollout}' ]`, now: () => path.isAbsolute(rollout) && isFile(rollout) };
+  }
+  return null;
+}
+
+const isFile = (file) => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+
+// `find <projects> -name '<id>*'` in Node: any depth, a linked folder is matched by name but not
+// entered, and an unreadable folder does not end the search.
+function claudeConversationExists(id) {
+  const base = process.env.CLAUDE_CONFIG_DIR || `${process.env.HOME || ''}/.claude`;
+  if (!path.isAbsolute(base)) return false;
+  const root = `${base}/projects`;
+  try { if (!fs.lstatSync(root).isDirectory()) return false; } catch { return false; }
+  const folders = [root];
+  while (folders.length) {
+    const folder = folders.pop();
+    let entries;
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (entry.name.startsWith(id)) return true;
+      if (entry.isDirectory()) folders.push(path.join(folder, entry.name));
+    }
+  }
+  return false;
+}
+
 export function commandFor(session) {
   assertCodexLaunchAllowed(session);
   const cli = cliById(session.cli) || cliById('shell');
@@ -2350,6 +2399,7 @@ export function commandFor(session) {
   const f = launchFlags(session);
   const run = cli.run?.(f);
   const firstCommand = () => cli.withPrompt(q0, q0Images, f);
+  const resume = resumeDecision(session);
 
   // Claude keys conversations by working directory, so grouped sessions sharing
   // a folder would all `--continue` onto the SAME most-recent conversation. Pin
@@ -2361,10 +2411,8 @@ export function commandFor(session) {
   // branch keeps `|| exec claude` as a last resort for an unsupported flag.
   if (cli.id === 'claude' && session.sessionUuid) {
     const fresh = `${run} --session-id ${session.sessionUuid}${q0 ? ` ${q0}` : ''} || exec ${run}`;
-    if (!session.everStarted) return fresh;
-    const projects = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"';
-    const hasTranscript = `[ -n "$(find ${projects} -name '${session.sessionUuid}*' -print -quit 2>/dev/null)" ]`;
-    return `if ${hasTranscript}; then exec ${cli.resume(session.sessionUuid, f)}; else ${fresh}; fi`;
+    if (!resume) return fresh;
+    return `if ${resume.test}; then exec ${cli.resume(session.sessionUuid, f)}; else ${fresh}; fi`;
   }
 
   // Cursor keys `--continue` by working directory, so grouped sessions sharing a
@@ -2380,7 +2428,7 @@ export function commandFor(session) {
   // or malformed one is not interpolated: it launches unpinned (`run`, or the
   // withPrompt line when a first prompt is queued).
   if (cli.id === 'cursor') {
-    if (!UUID.test(session.sessionUuid || '')) return `exec ${q0 ? firstCommand() : run}`;
+    if (!resume) return `exec ${q0 ? firstCommand() : run}`;
     return `exec ${cli.resume(session.sessionUuid, f)}${q0 ? ` -- ${q0}` : ''}`;
   }
 
@@ -2394,10 +2442,8 @@ export function commandFor(session) {
   // after `--` so a prompt reading `--yolo` or `--version` is sent as text,
   // not parsed as a flag. Never `--continue`.
   if (cli.id === 'vibe') {
-    const id = session.sessionUuid || '';
-    if (!UUID.test(id)) return `exec ${q0 ? firstCommand() : run}`;
-    if (!fs.existsSync(vibeSessionDir(id))) return `exec ${q0 ? firstCommand() : run}`;
-    return `exec ${cli.resume(id, f)}${q0 ? ` -- ${q0}` : ''}`;
+    if (!resume) return `exec ${q0 ? firstCommand() : run}`;
+    return `exec ${cli.resume(session.sessionUuid, f)}${q0 ? ` -- ${q0}` : ''}`;
   }
 
   if (cli.id === 'pi') {
@@ -2423,8 +2469,8 @@ export function commandFor(session) {
   // Claude, so a purged rollout starts fresh honestly and a crash ends the
   // pane instead of respawning. Unpinned sessions fall through to the generic
   // `resume --last` below (correct while the agent has its folder to itself).
-  if (cli.id === 'codex' && session.codexSessionId && session.codexRollout) {
-    return `if [ -f '${session.codexRollout}' ]; then exec ${cli.resume(session.codexSessionId, f)}; else exec ${run}; fi`;
+  if (cli.id === 'codex' && resume) {
+    return `if ${resume.test}; then exec ${cli.resume(session.codexSessionId, f)}; else exec ${run}; fi`;
   }
 
   // opencode (seen on 1.17.13): at startup it creates a DIRECTORY named
