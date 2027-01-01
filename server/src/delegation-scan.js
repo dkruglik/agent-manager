@@ -4,6 +4,9 @@ import {ApiError} from './api-errors.js';
 import {vibeUserText,vibeActionResult,vibePartText,vibeApproval,vibeNewestJournal,vibeCheckpointTurn} from './vibe-conversation.js';
 import {hash,textOf,inputText} from './delegation-text.js';
 const fail = (code, message) => new ApiError(409, code, message);
+// Claude tools that can leave an agent running after the turn ends. An Agent call counts by its
+// launch record instead: a denied or foreground one leaves nothing running.
+const AGENT_TOOLS=new Set(['SendMessage','Workflow']);
 // Only harness records can end the exact dispatched exchange. A tool output,
 // quoted marker, old answer, or pane state cannot establish completion.
 export function consumeEvidence(e, record, expectedHash, cli) {
@@ -11,7 +14,7 @@ export function consumeEvidence(e, record, expectedHash, cli) {
   const p=record.payload || {}, m=record.message || {};
   if (cli === 'codex' && record.type === 'event_msg' && p.type === 'task_started') e.recentTurn=p.turn_id;
   const vibeText=cli === 'vibe' ? vibeUserText(record) : undefined;
-  const user=cli === 'claude' ? record.type === 'user' && !record.isMeta && !record.isSidechain
+  const user=cli === 'claude' ? record.type === 'user' && !record.isMeta && !record.isSidechain && record.origin?.kind !== 'task-notification'
     : cli === 'cursor' ? record.role === 'user'
     : cli === 'vibe' ? vibeText !== null
     : record.type === 'response_item' && p.type === 'message' && p.role === 'user';
@@ -31,12 +34,18 @@ export function consumeEvidence(e, record, expectedHash, cli) {
       const text=textOf(m.content);
       if (text) e.answer=((e.answer || '')+text).slice(-16000);
       if ((m.content || []).some?.(v=>v.type==='tool_use' && v.name==='AskUserQuestion')) e.blocked=true;
+      if ((m.content || []).some?.(v=>v.type==='tool_use' && AGENT_TOOLS.has(v.name))) e.agents=true;
+      e.turnEnded=false;
       if (m.stop_reason === 'end_turn' || m.stop_reason === 'stop_sequence') {
-        if (text && e.answer) {e.outcome='completed';e.reason='harness-end-turn';}
+        // With agents used, the turn_duration record that follows says whether any still run.
+        if (text && e.answer && e.agents) e.turnEnded=true;
+        else if (text && e.answer) {e.outcome='completed';e.reason='harness-end-turn';}
       } else if (m.stop_reason && !['tool_use'].includes(m.stop_reason)) {e.outcome='failed';e.reason='harness-stop-'+m.stop_reason;}
       if (record.isApiErrorMessage) {e.outcome='failed';e.reason='harness-api-error';}
     }
     if (record.type === 'user' && Array.isArray(m.content) && m.content.some(v=>v.type==='tool_result')) e.blocked=false;
+    if (record.type === 'user' && record.toolUseResult?.status === 'async_launched') e.agents=true;
+    if (record.type === 'system' && record.subtype === 'turn_duration' && e.turnEnded && !(record.pendingBackgroundAgentCount > 0)) {e.outcome='completed';e.reason='harness-end-turn';}
     if (record.type === 'result' && record.is_error) {e.outcome='failed';e.reason='harness-error';}
   } else if (cli === 'cursor') {
     // `{type:'turn_ended'}` is the harness end of the rewritten turn. Assistant
