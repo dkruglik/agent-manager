@@ -10,7 +10,7 @@ import { freePort } from './free-port.mjs';
 
 // Loaded into the server with --import; the ports are installed on the first IPC message.
 const hook = (runnerUrl) => `
-  let fail = false, screen = 'ready', ticker = null, held = null;
+  let fail = false, screen = 'ready', ticker = null, held = null, keep = false;
   const busy = new Map(), muted = new Set(); // per pane: its own busy ticker, and no echo of what is typed
   const panes = new Map(); // session id -> { writes, emit }
   const SCREENS = {
@@ -55,8 +55,18 @@ const hook = (runnerUrl) => `
   process.on('message', async (m) => {
     if (m.install) {
       const runner = await import(${JSON.stringify(runnerUrl)});
-      // Hangs the pane up first, as the real sweep does. A held sweep keeps a delete of a running pane waiting until it is released.
-      runner.setTestPorts({ launch, sweepLaunches: (_session, _runIds, root) => { root?.hangup?.(); return held?.promise ?? Promise.resolve(); } });
+      const sessions = await import(new URL('sessions.js', ${JSON.stringify(runnerUrl)}).href);
+      // Hangs the pane up first, as the real sweep does, and like it takes the ids off the record once
+      // done. A held sweep keeps a delete of a running pane waiting until it is released.
+      runner.setTestPorts({ launch, sweepLaunches: (session, runIds, root) => {
+        root?.hangup?.();
+        const keeps = keep; // a sweep that could not finish leaves the ids
+        return (held?.promise ?? Promise.resolve()).then(() => {
+          if (keeps) return;
+          const record = sessions.get(session.id);
+          if (record?.lastRunIds) sessions.update(session.id, { lastRunIds: record.lastRunIds.filter((id) => !runIds.includes(id)) });
+        });
+      } });
     }
     if (m.procRoot) (await import(${JSON.stringify(runnerUrl)})).setTestPorts({ procRoot: m.procRoot });
     if (m.offset !== undefined) (await import(${JSON.stringify(runnerUrl)})).setTestPorts({ now: () => Date.now() + m.offset });
@@ -67,6 +77,7 @@ const hook = (runnerUrl) => `
     if (m.env) Object.assign(process.env, m.env);
     if (m.hold === true) { let release; held = { promise: new Promise((r) => { release = r; }) }; held.release = release; }
     if (m.hold === false) { held?.release(); held = null; }
+    if (m.keep !== undefined) keep = m.keep;
     if (m.mute) muted.add(m.mute);
     if (m.busy) { let n = 0; busy.set(m.busy, setInterval(() => panes.get(m.busy)?.emit('working ' + (n++) + '\\r\\n'), 50)); }
     if (m.calm) { clearInterval(busy.get(m.calm)); muted.delete(m.calm); panes.get(m.calm)?.emit(SCREENS.ready); }

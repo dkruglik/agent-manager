@@ -209,8 +209,10 @@ const tests = [
     child(panes.server, ['node', '/srv/node_modules/.bin/vite']);
     // A nohup job of an earlier launch: parent 1, its own group and session, only its marker.
     const first = panes.earlier.runId();
+    await server.tell({ keep: true }); // the stop's sweep leaves the id, as when a job of the launch survives it
     assert.equal((await server.api('POST', `/api/sessions/${panes.earlier.id}/stop`, {})).status, 200);
     await server.until(async () => (await server.api('GET', '/api/agents')).body.agents.find((a) => a.id === panes.earlier.id)?.state === 'stopped', 'the first launch to end');
+    await server.tell({ keep: false });
     const job = ++nextPid;
     processEntry(job, { argv: ['sleep', '600'], marker: first });
     panes.earlier = await launch(panes.earlier.id, ['/usr/local/bin/vibe'], attach);

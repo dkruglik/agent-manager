@@ -4101,6 +4101,9 @@ function recordRunId(id, runId) {
   update(id, { lastRunIds: ids });
 }
 
+// macOS has no /proc: there nothing can ever be listed, so no sweep could ever clear an id.
+const procListable = () => fs.existsSync(testPorts.procRoot || '/proc');
+
 const pending = new Map(); // session id -> Set of sweeps still running
 /** The sweeps of this session that have not finished; none of them rejects. */
 export function pendingSweeps(id) {
@@ -4308,8 +4311,10 @@ function forget(id) {
 
 /**
  * Stop the session, wait until nothing of it can run or write, remove its history and then let
- * `remove` drop the record. A sweep ends by its own timers; should one not, the delete is
- * refused and the record keeps its launch ids for the next try.
+ * `remove` drop the record. A sweep ends by its own timers; should one not, or should the record
+ * still hold launch ids after it (something survived, or /proc could not be listed), the delete
+ * is refused and the record keeps them for the next try, which sweeps again. Without /proc the
+ * ids can never be cleared and do not hold the delete.
  */
 export async function withDeletion(id, remove, {
   exitLimitMs = stopEscalateMs() + 1000,
@@ -4326,6 +4331,10 @@ export async function withDeletion(id, remove, {
     await within(historySettled(HISTORY_DIR, id), historyLimitMs);
     if (!await within(swept(id), sweepLimitMs)) {
       throw new ApiError(409, 'session-sweep-pending', 'processes of this session are still being ended; try the delete again');
+    }
+    // A sweep keeps the ids of what may still run; the record is the only way to find it again.
+    if (recordedRunIds(list().find((s) => s.id === id)).length && procListable()) {
+      throw new ApiError(409, 'session-sweep-pending', 'processes of this session may still be running; try the delete again');
     }
     dropHistory(id); // a file that cannot be removed must not make the session undeletable
     if (host) host.deleted = true;

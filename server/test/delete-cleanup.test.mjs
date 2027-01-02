@@ -66,7 +66,12 @@ const pane = async (name, hook = '') => {
   await until(() => fs.existsSync(history(s.id)) && fs.readFileSync(history(s.id), 'utf8').includes('"30"'), 'the rc file in the history');
   return sessions.get(s.id);
 };
-const sweepsWith = (sweep) => runner.setTestPorts({ sweepLaunches: (session, ids, root) => { root?.hangup(); return sweep(); } });
+// As the real sweep does once nothing of a launch runs: its ids leave the record.
+const ended = (id, ids) => {
+  const record = sessions.get(id);
+  if (record?.lastRunIds) sessions.update(id, { lastRunIds: record.lastRunIds.filter((each) => !ids.includes(each)) });
+};
+const sweepsWith = (sweep) => runner.setTestPorts({ sweepLaunches: (session, ids, root) => { root?.hangup(); return sweep().then(() => ended(session.id, ids)); } });
 const remove = (id) => () => sessions.remove(id);
 
 test('while a delete runs, no launch and no second delete; a failed removal clears the mark', async () => {
@@ -176,6 +181,41 @@ test('the session runtime forgets the id, also with a status check in flight', a
   assert.equal(runtime.checks.size, 0);
 });
 
+// The real sweep over a /proc that cannot be read; no pane runs, so nothing is signalled.
+async function unlistable(procRoot, body) {
+  const calls = [];
+  runner.setTestPorts({ procRoot, sweepLaunches: (session, ids, root) => { calls.push(ids); return runner.sweepLaunches(session, ids, root, { procRoot }); } });
+  const { warn } = console;
+  console.warn = () => {};
+  try { await body(calls); } finally { console.warn = warn; runner.setTestPorts({ procRoot: undefined }); }
+}
+const leftover = (name) => {
+  const s = sessions.create({ name, cli: 'shell', path: '' });
+  sessions.update(s.id, { lastRunIds: [crypto.randomUUID()] });
+  return sessions.get(s.id);
+};
+
+test('a sweep that could not list refuses the delete and keeps record and ids; a retry sweeps again', async () => {
+  const s = leftover('unlisted');
+  const notADir = path.join(TMP, 'not-a-proc');
+  fs.writeFileSync(notADir, '');
+  await unlistable(notADir, async (calls) => {
+    await assert.rejects(runner.withDeletion(s.id, remove(s.id)), { code: 'session-sweep-pending', statusCode: 409 });
+    assert.deepEqual(sessions.get(s.id)?.lastRunIds, s.lastRunIds);
+    await assert.rejects(runner.withDeletion(s.id, remove(s.id)), { code: 'session-sweep-pending' });
+    assert.equal(calls.length, 2);
+  });
+  sweepsWith(() => Promise.resolve());
+  await runner.withDeletion(s.id, remove(s.id));
+  assert.equal(sessions.get(s.id), null);
+});
+
+test('a host without /proc, where nothing can ever be listed, still deletes', async () => {
+  const s = leftover('no-proc');
+  await unlistable(path.join(TMP, 'no-proc'), () => runner.withDeletion(s.id, remove(s.id)));
+  assert.equal(sessions.get(s.id), null);
+});
+
 // ---------- the server, with an injected sweep ----------
 
 // Loaded into the server with --import: the sweep ports, and a slow history write, both steered
@@ -183,17 +223,24 @@ test('the session runtime forgets the id, also with a status check in flight', a
 const hookFile = path.join(TMP, 'hook.mjs');
 fs.writeFileSync(hookFile, `
   import fs from 'node:fs';
-  let hold = false, slowMs = 0, launchedThisBoot;
+  let hold = false, keep = false, slowMs = 0, launchedThisBoot;
   const held = [];
   // Installed on the first message, so the runner is not loaded ahead of the server's own graph:
   // libghostty's binding then aborts Node on the first terminal.
   const install = async () => {
     const runner = await import(${JSON.stringify(new URL('../src/runner.js', import.meta.url).href)});
+    const sessions = await import(${JSON.stringify(new URL('../src/sessions.js', import.meta.url).href)});
     launchedThisBoot = runner.launchedThisBoot;
+    // As the real sweep does once nothing of a launch runs: its ids leave the record.
+    const ended = (id, ids) => {
+      const record = sessions.get(id);
+      if (record?.lastRunIds) sessions.update(id, { lastRunIds: record.lastRunIds.filter((each) => !ids.includes(each)) });
+    };
     runner.setTestPorts({ sweepLaunches: (session, ids, root) => {
       root?.hangup();
-      if (!hold) return Promise.resolve();
-      return new Promise((resolve) => held.push(resolve));
+      const done = hold ? new Promise((resolve) => held.push(resolve)) : Promise.resolve();
+      const keeps = keep; // a sweep that could not finish leaves the ids
+      return done.then(() => { if (!keeps) ended(session.id, ids); });
     } });
   };
   const writeFile = fs.promises.writeFile;
@@ -204,6 +251,7 @@ fs.writeFileSync(hookFile, `
   process.on('message', async (m) => {
     if (m.install) await install();
     if (m.hold !== undefined) hold = m.hold;
+    if (m.keep !== undefined) keep = m.keep;
     if (m.slowMs !== undefined) slowMs = m.slowMs;
     if (m.release) held.splice(0).forEach((resolve) => resolve());
     process.send({ reply: m.n, held: held.length, launched: m.id ? launchedThisBoot(m.id) : undefined });
@@ -274,7 +322,7 @@ async function startServer() {
 const withServer = (fn) => async () => {
   server ||= await startServer();
   rc();
-  await server.tell({ hold: false, slowMs: 0, release: true });
+  await server.tell({ hold: false, keep: false, slowMs: 0, release: true });
   await fn(server);
 };
 const settledFlag = (promise) => {
@@ -356,8 +404,9 @@ test('during the delete a prompt, a restore, a rename, a pin and a second delete
 test('the record and its launch ids stay until the sweep is done; then the delete answers', withServer(async (s) => {
   const id = await s.create('held');
   await s.run(id);
-  await s.archive(id);
-  await s.tell({ hold: true });
+  await s.tell({ keep: true });
+  await s.archive(id); // its sweep leaves the id, so the delete has something to sweep
+  await s.tell({ hold: true, keep: false });
   const deleting = s.api('DELETE', `/api/sessions/${id}`);
   const state = settledFlag(deleting);
   await until(async () => (await s.tell({})).held === 1, 'the sweep to start');
