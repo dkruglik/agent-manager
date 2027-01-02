@@ -134,6 +134,22 @@ const tests = [
     await later(0);
   }],
 
+  ['the next prompt starts a pane that idle stop ended, on its own conversation', async () => {
+    const pane = await claude();
+    const first = pane.runId(), conversation = server.stored(pane.id).sessionUuid;
+    await later(25 * 3600_000);
+    assert.deepEqual(await swept({ pane }), ['pane']);
+    await later(0);
+    // A restarted pane first takes its saved history back, which outlasts the fake server's short readiness wait.
+    const again = await launch(pane.id, ['claude'], async (id) => {
+      const res = await server.api('POST', `/api/agents/${id}/prompt?from=${ROLLOUT.id}`, { text: 'back to work' }, ROLLOUT.id);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+    });
+    assert.notEqual(again.runId(), first, 'a new launch');
+    assert.equal(server.stored(pane.id).sessionUuid, conversation);
+    assert.ok((await server.typed(pane.id)).includes('back to work'), 'the prompt is typed into it');
+  }],
+
   ['a pin, a pinned group, a viewer, a delegation, a queued prompt, a subagent keep a pane', async () => {
     const panes = {};
     for (const name of ['control', 'pinned', 'grouped', 'mate', 'viewed', 'parent', 'target', 'sender', 'busy', 'subagent']) panes[name] = await claude();
@@ -291,7 +307,7 @@ const tests = [
 
 await runSuite(tests, {
   async before() {
-    server = await startServer({ prepare, env: { AM_VIBE_SPAWN_GUARD: '', AM_ID: '', VIBE_HOME: '', CURSOR_CONFIG_DIR: '' } });
+    server = await startServer({ prepare, env: { AM_INPUT_READY_TIMEOUT_MS: '15000', AM_VIBE_SPAWN_GUARD: '', AM_ID: '', VIBE_HOME: '', CURSOR_CONFIG_DIR: '' } });
     proc = path.join(server.tmp, 'proc');
     fs.mkdirSync(proc);
     await server.tell({ procRoot: proc });

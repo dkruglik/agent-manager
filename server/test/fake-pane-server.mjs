@@ -55,8 +55,8 @@ const hook = (runnerUrl) => `
   process.on('message', async (m) => {
     if (m.install) {
       const runner = await import(${JSON.stringify(runnerUrl)});
-      // A held sweep keeps a delete of a running pane waiting until it is released.
-      runner.setTestPorts({ launch, sweepLaunches: () => held?.promise ?? Promise.resolve() });
+      // Hangs the pane up first, as the real sweep does. A held sweep keeps a delete of a running pane waiting until it is released.
+      runner.setTestPorts({ launch, sweepLaunches: (_session, _runIds, root) => { root?.hangup?.(); return held?.promise ?? Promise.resolve(); } });
     }
     if (m.procRoot) (await import(${JSON.stringify(runnerUrl)})).setTestPorts({ procRoot: m.procRoot });
     if (m.offset !== undefined) (await import(${JSON.stringify(runnerUrl)})).setTestPorts({ now: () => Date.now() + m.offset });
