@@ -164,7 +164,7 @@ for (const [dir, code] of [['delegations', 'delegation-unavailable'], ['agent-ou
       const res = await archive(server, 'parent', 'child');
       assert.deepEqual([res.status, res.body.code], [503, code], JSON.stringify(res.body));
       assert.equal(server.stored('child').archivedAt, undefined);
-    } finally { server.stop(); }
+    } finally { await server.stop(); }
   });
 }
 
@@ -186,7 +186,7 @@ test('with the delegation store down, an id it holds on disk stays reserved', as
       assert.deepEqual([res.status, res.body.code], [409, 'delegation-conflict'], JSON.stringify(res.body));
     }
   } finally {
-    server.stop();
+    await server.stop();
   }
 });
 
@@ -209,7 +209,7 @@ test('a child that a delegation is just being created for is refused', async () 
     assert.equal(server.stored('child').archivedAt, undefined);
     await server.tell({ stall: null });
     await creating;
-  } finally { server.stop(); }
+  } finally { await server.stop(); }
 });
 
 test('a shared Codex child is archived without a stop', async () => {
@@ -250,7 +250,7 @@ test('a shared Codex child is archived without a stop', async () => {
     assert.ok(server.stored('shared-child').archivedAt);
     assert.ok(!calls.some((c) => /interrupt|archive|turn\/start/.test(c || '')), 'nothing was asked of the task');
   } finally {
-    server.stop();
+    await server.stop();
     wss.close();
     daemon.close();
     fs.rmSync(root, { recursive: true, force: true });
