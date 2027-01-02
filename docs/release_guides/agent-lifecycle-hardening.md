@@ -34,7 +34,7 @@ Expected: a number. "No such file" means there are no jobs.
 No variable is new, `.env.example` is unchanged, and no secrets are added. Two message board variables behave differently:
 
 - `AM_PERSONAL_BOARD`: `0` still switches the personal board off. Now it is also off, even with `1`, when the server's environment has `AM_ID` (it was started from inside an agent pane) and no `AM_BOARD_DATA`. The log then says `[boards] personal board is off`.
-- `AM_BOARD_DATA` (the folder of the board's live data): set, it keeps the board on for such a server. It is no longer passed on to panes.
+- `AM_BOARD_DATA` (the folder of the board's live data): set, it keeps the board on for such a server. It is no longer passed on to panes. A second server next to a live board also needs a free `AM_BOARD_PORT` (default 8787) and its own `DATA_DIR`, besides its own `AM_BOARD_DATA`.
 
 `AM_LAUNCH` is a variable Agent Manager sets inside panes; do not set it yourself. `AM_STOP_ESCALATE_MS` (default 8 s) and `AM_INPUT_READY_TIMEOUT_MS` (default 30 s) existed before; the second one now also limits the wait of a spawn with a callback.
 
@@ -74,7 +74,7 @@ Search the server log (however your installation keeps it) for lines starting wi
 
 Expected: `[delegations] loaded <n> jobs (0 quarantined) in <ms> ms`.
 
-- `[delegations] quarantined <file>: <code>` or `quarantined spawn/<file>: <code>` names a damaged file. Codes: `invalid-json`, `invalid-journal`, `invalid-shape`, `invalid-reservation`, or a read error such as `eacces`. The file stays; its id cannot be reused, and reading that job answers `409 delegation-quarantined`. Keep a copy, then fix or move it and restart.
+- `[delegations] quarantined <file>: <code>` or `quarantined spawn/<file>: <code>` names a damaged file. Codes: `invalid-json`, `invalid-journal`, `invalid-shape`, `invalid-reservation`, or a read error such as `eacces`. The file stays and its id cannot be reused. Reading a job whose job file is damaged answers `409 delegation-quarantined`. A damaged spawn reservation without a job answers `404 not-found` on a read, and a repeat of the spawn answers `409 delegation-conflict`. Keep a copy, then fix or move it and restart.
 - `[delegations] unavailable` means delegation is off. Fix the cause it names (usually the folder cannot be read) and restart.
 - A load time above 500 ms is worth reporting.
 
@@ -196,6 +196,8 @@ No data needs deleting.
 ## Known limits
 
 - The manual live checks above were not run.
+- After AM was down past a job's expiry, the last look reads at most 4 MiB of unread transcript (Claude and Codex targets). With more, the job can still end `uncertain` although the child finished: read the child.
+- In Codex, an unsent draft that ends in a blank line can read as empty, so a prompt can be typed into it or idle stop can end the pane (left open on purpose).
 - Idle stop was tested with simulated panes, not with real CLIs (live check 5). A stop shows in the server log as `[idle-stop] stopped <id> after <time> idle`.
 - A Codex pane started through the npm launcher is never stopped for idleness: Codex's own program counts as another process.
 - A Claude or Vibe pane without Agent Manager's spawn hook is never stopped for idleness, because its subagents cannot be counted.

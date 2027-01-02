@@ -412,7 +412,9 @@ See also [ADR 0001](docs/adr/0001-resource-guard.md) and the
 
 **Message board settings.** `AM_PERSONAL_BOARD=0` runs without the personal
 message board. A server started from inside an agent pane (`AM_ID` is set) also
-runs without it, unless `AM_BOARD_DATA` names a folder for its live data.
+runs without it, unless `AM_BOARD_DATA` names a folder for its live data. A
+second server next to a live board needs three things of its own:
+`AM_BOARD_DATA`, a free `AM_BOARD_PORT` (default 8787) and its own `DATA_DIR`.
 
 Shared Codex sessions are a work in progress: a draft
 [proposal](docs/proposals/codex-shared-sessions.md) describes the intended

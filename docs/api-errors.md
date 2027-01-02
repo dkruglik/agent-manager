@@ -15,8 +15,10 @@ Unexpected errors return a generic 500. Legacy local 5xx JSON replies are also
 sanitized before the audit recorder sees them. Every 5xx answer from this
 handler carries `errorId`, a random server-generated UUID, never a
 request-supplied identifier. The server logs one line per `errorId` with the
-status, the error code and type, the method and the route pattern. No message,
-exception body, stack, upstream response or request content is logged with it.
+status, the error code and type, the method and the route pattern. The logged
+code is the original error's, when it has one, so it can differ from the code in
+the answer (which may be `internal-error`). No message, exception body, stack,
+upstream response or request content is logged with it.
 
 ## Status and code contract
 
