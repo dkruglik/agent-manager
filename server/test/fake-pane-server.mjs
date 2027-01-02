@@ -127,7 +127,8 @@ export async function startServer({ prepare = () => {}, env: extra = {} } = {}) 
       ...env, PATH: `${bin}:${env.PATH}`, HOME: home, DATA_DIR: dataDir, PORT: String(port), BIND_HOST: '127.0.0.1',
       CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), XDG_CONFIG_HOME: path.join(home, 'config'),
       AM_BASHRC: '/nonexistent', AM_CLAUDE_MODEL_PROBE: '0', AM_VIBE_SPAWN_GUARD: '0', AM_CODEX_SHARED_CREATE: '0',
-      AM_INPUT_READY_TIMEOUT_MS: '1500', AM_INPUT_READY_QUIET_MS: '200', AM_PROMPT_RETRY_SCHEDULE_MS: '200', AM_ALLOW_MISSING_ORIGIN: '1', ...extra,
+      AM_INPUT_READY_TIMEOUT_MS: '1500', AM_INPUT_READY_QUIET_MS: '200', AM_PROMPT_RETRY_SCHEDULE_MS: '200', AM_ALLOW_MISSING_ORIGIN: '1',
+      AM_PERSONAL_BOARD: '0', ...extra, // a suite may clear AM_ID, and the board must stay off
     },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
