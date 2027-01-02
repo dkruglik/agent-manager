@@ -5,7 +5,7 @@ import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote}
 import path from 'node:path';
 import {hash,inputText,jobKey,checkInput} from './delegation-text.js';
 import {loadReservations} from './delegation-spawn.js';
-import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline,targetGone,latePin,setOutcome,openCallbackWindow} from './delegation-dispatch.js';
+import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline,targetGone,lastLook,latePin,setOutcome,openCallbackWindow} from './delegation-dispatch.js';
 import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {sameIdentity} from './delegation-identity.js';
@@ -45,6 +45,7 @@ export class Delegations {
     this.lastFind=new Map();this.scanPending=new Map();this.lastPrune=-Infinity;this.portTimeoutMs=portTimeoutMs;
     this.busy=false;this.creating=new Map();
     Object.assign(this,loadJournal(dir));
+    this.restored=new Set(this.jobs.keys()); // not looked at yet by this process: its transcript may be ahead of it
   }
   save(j) {saveJob(this,j);}
   view(j) {return {id:j.id,parentId:j.parentId,targetId:j.targetId,state:j.state,outcome:j.evidence?.outcome || null,confidence:j.evidence?.outcome ? confidenceOf(j) : null,reason:reasonOf(j),outcomeReason:j.evidence?.reason || null,delivery:deliveryOf(j),result:j.evidence?.answer || null,createdAt:j.createdAt,updatedAt:j.updatedAt,expiresAt:j.expiresAt,notification:j.notification || null,audit:j.audit || []};}
@@ -213,7 +214,12 @@ export class Delegations {
         if(!noteWritable(this,()=>this.assertWritable(),'delegations'))break;
         try {
           // Expiry is judged before the creating slot, so a hung re-dispatch still resolves at expiresAt.
-          if(pastExpiry(this,j)){if(expireJob(this,j))continue;}
+          // AM was down past the expiry: a turn may have ended meanwhile, so a watched transcript is read once more.
+          const past=pastExpiry(this,j),look=past && this.restored.has(j.id) && j.state==='watching' && !stateTier(j) && !j.evidence.outcome;
+          if(look && !await lastLook(this,j))continue; // still in `restored`: the next pass takes the same read
+          this.restored.delete(j.id);
+          if(look && j.evidence.outcome)this.save(j);
+          else if(past){if(expireJob(this,j))continue;}
           else if(openCallbackWindow(this,j))this.save(j); // an outcome an older version wrote without its window
           else if(this.creating.has(j.targetId) && !j.evidence.outcome)continue;
           if(this.callbackInflight.has(j.id))continue; // one paste in flight per job

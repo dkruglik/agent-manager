@@ -107,14 +107,16 @@ test('the job appears only after the empty prompt, and a repeat during the wait 
 });
 
 test('a launch that throws answers 503 launch-failed with the id, and the repeat spawn-failed', async () => {
-  await am.tell({ fail: true });
-  const body = spawnBody('task-launch');
-  const res = await post(parent, body);
-  assert.deepEqual([res.status, res.body.code], [503, 'launch-failed'], JSON.stringify(res.body));
-  await am.tell({ fail: false });
-  const again = await post(parent, body);
-  assert.deepEqual([again.status, again.body.code, again.body.id], [409, 'spawn-failed', res.body.id]);
-  assert.equal(typeof again.body.launchCode, 'string');
+  // A refusal of the start names its code, both times; any other error names none.
+  for (const [fail, launchCode] of [['decided', 'synthetic-refusal'], [true, undefined]]) {
+    await am.tell({ fail });
+    const body = spawnBody(`task-launch-${fail}`);
+    const res = await post(parent, body);
+    assert.deepEqual([res.status, res.body.code, res.body.launchCode], [503, 'launch-failed', launchCode], JSON.stringify(res.body));
+    await am.tell({ fail: false });
+    const again = await post(parent, body);
+    assert.deepEqual([again.status, again.body.code, again.body.id, again.body.launchCode], [409, 'spawn-failed', res.body.id, launchCode]);
+  }
 });
 
 test('only the sender itself subscribes a callback', async () => {

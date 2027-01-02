@@ -1480,12 +1480,64 @@ test('a target that cannot be started says launch-failed, keeps the cause and is
  const {f,id,job}=await queuedSpawn(t,{ensureRunning:()=>{starts++;if(broken)throw Error('no libghostty here');}});
  f.state.target='stopped';let at=job.dispatchRetryAt;
  assert.deepEqual(await queuedAs(f,id,at),['dispatch-pending','launch-failed']);
- assert.equal(onDisk(f,id).startError,'UNKNOWN');
+ assert.equal(onDisk(f,id).startError,undefined,'nothing reads it; the cause is in the log');
  assert.ok(warned.some(line=>line.includes('target') && line.includes('no libghostty here')),warned.join('\n'));
  await pass(f,at+=backoffMs(1));assert.equal(starts,2,'retried as before');
  assert.equal(warned.filter(line=>line.includes('no libghostty here')).length,1,'logged once');
  broken=false;await pass(f,at+=backoffMs(2));
  assert.deepEqual([f.d.get(id,'parent').reason,onDisk(f,id).startError],['input-not-ready',undefined]);
+});
+
+// The reason of a waiting job is the current one, not what an earlier attempt left.
+test('a queued job whose attempt failed says delegation-busy once the target works, also during its backoff',async t=>{
+ const typing=flaky([busy()]);const f=fixture(t,{dispatch:typing.dispatch,classify:(j,e)=>classifyDispatchError('tui',e)});
+ const id=await start(f);assert.deepEqual([f.d.jobs.get(id).state,f.d.get(id,'parent').reason],['dispatch-pending','input-line-busy']);
+ f.state.target='working';
+ assert.deepEqual(await queuedAs(f,id,1001),['dispatch-pending','delegation-busy']);
+ assert.equal(onDisk(f,id).reason,'delegation-busy');
+ assert.equal(typing.calls(),1,'nothing is typed into a working target');
+});
+test('a queued job whose re-pin finds the target busy again says delegation-busy',async t=>{
+ const f=fixture(t),answers=[{busy:true,cli:'claude'},Object.assign(Error('no'),{code:'EIO'}),{busy:true,cli:'claude'}];
+ busyThen(f,answers);f.state.target='working';const id=await start(f);f.state.target='waiting';
+ const j=f.d.jobs.get(id);assert.deepEqual(await queuedAs(f,id,j.dispatchRetryAt),['dispatch-pending','EIO']);
+ assert.deepEqual(await queuedAs(f,id,j.dispatchRetryAt),['dispatch-pending','delegation-busy']);
+ assert.equal(f.counts().dispatches,0);
+});
+test('a journal that still carries startError loads and its job goes on',async t=>{
+ const {f,id,pane}=await queuedSpawn(t),file=path.join(f.options.dir,id+'.json');
+ fs.writeFileSync(file,JSON.stringify({...onDisk(f,id),reason:'launch-failed',startError:'UNKNOWN'}));
+ f.d=f.create();assert.equal(f.d.quarantined.size,0);
+ f.state.target='waiting';pane.ready=true;await pass(f,10000);
+ assert.equal(f.counts().dispatches,1);
+});
+
+// AM was down past a job's expiry: its transcript is read once more before the job is called still running.
+const downPastExpiry=async(t,overrides)=>{
+ const f=fixture(t,overrides);const id=await start(f);f.state.parent='waiting';
+ return {f,id,restart:()=>{f.time(1000+DAY+1);f.d=f.create();return f.d;}};
+};
+const ran=async(f,id)=>{await f.d.tick();await settle(f);return f.d.get(id,'parent');};
+test('a turn that finished while AM was down past the expiry is reported completed',async t=>{
+ const {f,id,restart}=await downPastExpiry(t);f.append(answer('Done while AM was down'));restart();
+ const v=await ran(f,id);
+ assert.deepEqual([v.outcome,v.outcomeReason,v.state,f.counts().notifications],['completed','harness-end-turn','delivered',1]);
+ assert.equal(v.result,'Done while AM was down');
+ await ran(f,id);assert.equal(f.counts().notifications,1);assert.equal(f.counts().dispatches,1);
+});
+test('a turn still running after AM was down past the expiry is still-running-at-expiry',async t=>{
+ const {f,id,restart}=await downPastExpiry(t);restart();
+ const v=await ran(f,id);
+ assert.deepEqual([v.outcomeReason,v.state,f.counts().notifications],['still-running-at-expiry','delivered',1]);
+});
+test('a last look that hangs holds the expiry for one more pass only',{timeout:3000},async t=>{
+ const {f,id,restart}=await downPastExpiry(t,{portTimeoutMs:30});f.append(answer());
+ const d=restart(),held=holdScans(d,()=>true);
+ await d.tick();assert.deepEqual([d.get(id,'parent').outcome,f.counts().notifications],[null,0]);
+ await d.tick();await settle(f);
+ const v=d.get(id,'parent');
+ assert.deepEqual([v.outcomeReason,v.state,f.counts().notifications,held.calls(id)],['still-running-at-expiry','delivered',1,1]);
+ held.gate.release();await nextTurns();await d.tick();assert.equal(f.counts().notifications,1);
 });
 
 // ---- a quarantined delegation -------------------------------------------------------------

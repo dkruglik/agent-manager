@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
 import { Delegations, hash, traceCheckpoint } from '../src/delegations.js';
+import { ApiError } from '../src/api-errors.js';
 import { loadReservations, reserve, moveReservation, pruneReservations, spawnKey } from '../src/delegation-spawn.js';
 import { makePrepare, makeCheckParent, makeSpawnDelegation } from '../src/delegation-ports.js';
 import { spawnNotifyCli } from '../src/delegation-capabilities.js';
@@ -124,12 +125,28 @@ test('a pane that never shows an empty prompt gets nothing typed; a repeat resum
 });
 
 test('a failed launch fails the reservation; a repeat answers spawn-failed with the same id', async (t) => {
-  const f = fixture(t); f.launchError = Object.assign(Error('no binary at /secret'), { code: 'ENOENT' });
-  await assert.rejects(f.call(), (e) => e.code === 'launch-failed' && e.statusCode === 503 && e.data.id === 'kid-1' && !e.message.includes('/secret'));
+  const f = fixture(t); f.launchError = new ApiError(409, 'ENOENT', 'no binary at /secret');
+  await assert.rejects(f.call(), (e) => e.code === 'launch-failed' && e.statusCode === 503 && e.data.id === 'kid-1' && e.data.launchCode === 'ENOENT' && !e.message.includes('/secret'));
   assert.deepEqual([f.reservation().state, f.reservation().error], ['failed', 'ENOENT']);
   f.launchError = null;
   await assert.rejects(f.call(), (e) => e.code === 'spawn-failed' && e.statusCode === 409 && e.data.id === 'kid-1' && e.data.launchCode === 'ENOENT');
   assert.equal(f.created.length, 1);
+});
+
+for (const [name, error] of [['a plain error', Error('boom')], ['a system error', Object.assign(Error('spawn'), { code: 'EACCES' })]]) {
+  test(`a launch stopped by ${name} answers no launchCode, neither at first nor on a repeat`, async (t) => {
+    const f = fixture(t); f.launchError = error;
+    await assert.rejects(f.call(), (e) => e.code === 'launch-failed' && e.data.id === 'kid-1' && !('launchCode' in e.data));
+    f.launchError = null;
+    await assert.rejects(f.call(), (e) => e.code === 'spawn-failed' && e.data.id === 'kid-1' && !('launchCode' in e.data));
+  });
+}
+
+test('an old failed reservation with error UNKNOWN answers without launchCode; one with a code keeps it', async (t) => {
+  for (const [error, expected] of [['UNKNOWN', undefined], ['cli-unavailable', 'cli-unavailable']]) {
+    const f = fixture(t); f.seed('failed', { error }); f.boot();
+    await assert.rejects(f.call(), (e) => e.code === 'spawn-failed' && e.data.id === 'kid-9' && e.data.launchCode === expected && ('launchCode' in e.data) === !!expected);
+  }
 });
 
 test('creating without a record creates with the reserved id; with a record it goes on', async (t) => {
@@ -286,6 +303,15 @@ test('a repeat after a gone session never reports spawn-session-gone as a launch
   const f = fixture(t); f.seed('created'); f.boot();
   await assert.rejects(f.call(), code('spawn-session-gone'));
   await assert.rejects(f.call(), (e) => e.code === 'spawn-failed' && e.data.id === 'kid-9' && !('launchCode' in e.data));
+});
+
+test('a failed reservation without an error text is not accepted on load', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const f = fixture(t), dir = path.join(f.dir, 'spawn');
+  const failed = (error) => { const s = loadReservations(dir), r = reserve(s, row(), 1); moveReservation(s, r, 'failed', 2, error); return r.id; };
+  const bad = [null, '', 7].map(failed), good = ['UNKNOWN', 'ENOENT', 'spawn-session-gone'].map(failed);
+  const loaded = loadReservations(dir);
+  assert.deepEqual([[...loaded.quarantined].sort(), [...loaded.rows.keys()].sort()], [bad.sort(), good.sort()]);
 });
 
 test('a reservation whose creation options are damaged is quarantined', (t) => {

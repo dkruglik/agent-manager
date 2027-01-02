@@ -11,7 +11,8 @@ import {logOnce,codeOf} from './log-once.js';
 const STATES=new Set(['creating','created','delegated','failed']);
 const valid=(r,name)=>r?.version===1 && isUuid(r.id) && name===r.id+'.json' && STATES.has(r.state)
   && ['parentId','key','textKey','sessionId'].every(k=>typeof r[k]==='string') && Number.isFinite(r.updatedAt)
-  && (r.creation===undefined || validCreation(r.creation));
+  && (r.creation===undefined || validCreation(r.creation))
+  && (r.state!=='failed' || (typeof r.error==='string' && r.error!=='')); // every version wrote why it failed
 // A repeat creates the session from these options.
 const validCreation=c=>c!==null && typeof c==='object' && !Array.isArray(c) && typeof c.cli==='string';
 

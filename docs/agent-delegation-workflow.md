@@ -216,7 +216,7 @@ the same; anything else under that id is `409 delegation-conflict`.
 | The job exists | `201` with the job as it is now. |
 | The agent exists, the task was not delegated yet | AM starts it if needed, waits for the prompt and delegates. |
 | The agent was deleted or archived before that | `409 spawn-session-gone` with `id`. |
-| The first attempt ended in `launch-failed` or `spawn-session-gone` | `409 spawn-failed` with `id`, and `launchCode` when the start failed. A new task needs a new `requestId`. |
+| The first attempt ended in `launch-failed` or `spawn-session-gone` | `409 spawn-failed` with `id`, and the same `launchCode` as the first `503 launch-failed`, if it had one. A new task needs a new `requestId`. |
 | The job was already pruned | `201` with `delegation.state:"unknown"`. |
 
 `input-not-ready`, `delegation-busy`, `delegation-limit` and `503
@@ -232,7 +232,11 @@ and to a `completion:"notify"` prompt sent to a Claude agent that has no
 transcript yet (new, or just cleared). A job that has to wait is `dispatch-pending`; its
 `reason` says why: `delegation-busy` (the target works), `input-required` (it
 waits for an answer), `input-not-ready` (no empty prompt yet) or `launch-failed`
-(it could not be started). AM starts a stopped target for it. After 24 h without an
+(it could not be started). While the target rests, `reason` can also be the code
+of the last attempt that typed nothing, for example `input-line-busy`,
+`input-pane-view` or the error code of a failed re-prepare; once the target
+works or asks a question, the two reasons above replace it. AM starts a stopped
+target for such a job. After 24 h without an
 empty prompt the job ends `uncertain` (`dispatch-not-confirmed`) and the parent
 gets its callback. A pane that keeps exiting or failing to start is tried at most 60
 times, about an hour; then the job ends the same way. Once typed, the 5-minute match deadline
@@ -276,6 +280,10 @@ if you spawned it, or delete it with `DELETE
 once is not a launch failure: the answer is `201` and the pane shows as
 stopped.
 
+A spawn with `completion:"notify"` answers `503 launch-failed` with `id` too.
+On every route `launchCode` is present only when AM itself refused the start
+with a code; any other failure has none, and the server log names the cause.
+
 A prompt with a `requestId` to a pane goes through the outbox instead (below).
 There a failed first launch is reported as `delivery.state:"delivered"`, and the
 stored text runs the next time the agent starts. Read the agent's state.
@@ -285,9 +293,11 @@ stored text runs the next time the agent starts. Read the agent's state.
 A job or spawn reservation file that cannot be read or parsed is left in place
 and its id stays reserved (`409 delegation-conflict`). Other jobs load and work.
 The server log names the file and a code: `[delegations] quarantined
-<file>: <code>`. Reading such a job answers `409 delegation-quarantined`. The
-task may already have reached the target, so read the target before you send it
-again.
+<file>: <code>`. Reading a delegation whose job file is damaged answers
+`409 delegation-quarantined`. The task may already have reached the target, so
+read the target before you send it again. A damaged spawn reservation with no
+job answers `404 not-found` on that read, and a repeat of the spawn answers
+`409 delegation-conflict`.
 
 A timeout is not permission to send again with a new UUID. Query the saved ID and,
 if necessary, retry the exact same request with the same UUID. Never resend work
@@ -313,7 +323,9 @@ repainted within 5 minutes is `uncertain` (`target-never-started`); a target
 relaunched after the dispatch is `uncertain` (`target-restarted`); a stopped
 process is `failed`. A confirmed job of either tier with no outcome at its 24 h
 expiry resolves `uncertain` (`still-running-at-expiry`) and still gets its
-callback.
+callback. If AM was down when a transcript-tier job passed its expiry, it reads
+the transcript once more first, so a turn that ended meanwhile is reported as it
+ended; a read that hangs delays this by one tick at most.
 
 ### Dispatch states and callback window
 

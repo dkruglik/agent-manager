@@ -99,22 +99,29 @@ export async function observeStateTier(d,j) {
 const SCANNABLE=new Set(['watching','dispatching','dispatch-uncertain']);
 
 /**
+ * One more look at the transcript before AM decides without it. False when the job ended meanwhile, or while a hung
+ * read is pending: it is awaited in one more pass, then decided without.
+ */
+export async function lastLook(d,j) {
+  if(j.cursor?.chat && !j.cursor.file){ // pinned by id: the file may be there by now
+    try {j.cursor.file=await d.bounded(()=>d.locate(j.cli,j.cursor.chat)) || null;}
+    catch(e) {logOnce('delegation-locate:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
+    if(TERMINAL_STATES.has(j.state))return false;
+  }
+  if(j.cursor?.file || j.vibe?.session){
+    const waited=d.scanPending.has(j.id);
+    if(!await d.scanBounded(j) && !waited)return false;
+  }
+  return !TERMINAL_STATES.has(j.state);
+}
+
+/**
  * F5: the target's identity is gone and the parent's holds. Records it, which releases the lock (F4), and gives a job
  * without an outcome one after a last look at its transcript. False while that read is pending or when the job ended.
  */
 export async function targetGone(d,j) {
   if(j.targetGone)return true;
-  const readable=()=>!j.evidence.outcome && SCANNABLE.has(j.state);
-  if(readable() && j.cursor?.chat && !j.cursor.file){ // pinned by id: the file may be there by now
-    try {j.cursor.file=await d.bounded(()=>d.locate(j.cli,j.cursor.chat)) || null;}
-    catch(e) {logOnce('delegation-locate:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
-    if(TERMINAL_STATES.has(j.state))return false;
-  }
-  if(readable() && (j.cursor?.file || j.vibe?.session)){
-    const waited=d.scanPending.has(j.id); // a hung read is awaited in one more pass, then decided without
-    if(!await d.scanBounded(j) && !waited)return false;
-    if(TERMINAL_STATES.has(j.state))return false;
-  }
+  if(!j.evidence.outcome && SCANNABLE.has(j.state) && !await lastLook(d,j))return false;
   setOutcome(d,j,'uncertain','target-gone');
   if(j.state==='dispatch-pending' || j.state==='dispatching'){j.state='watching';delete j.reason;}
   delete j.dispatchPayload;delete j.dispatchRetryAt;
@@ -183,8 +190,7 @@ export function logStartFailure(key,e,ctx) {
   if(logOnce(key,e,ctx))console.warn(`[delegations] could not start ${ctx.targetId}: ${e?.message}`);
 }
 
-// Why a queued job waits, when the target is not simply working. A change is written at once.
-const GATE_REASONS=new Set(['input-required','input-not-ready','launch-failed']);
+// Why a queued job waits now: what an earlier attempt left is replaced. A change is written at once.
 function waitsFor(d,j,reason) {
   if(j.state!=='dispatch-pending' || j.reason===reason)return;
   j.reason=reason;d.save(j);
@@ -199,20 +205,21 @@ async function startGated(d,j) {
   try {await d.ensureRunning(j.targetId);}
   catch(e) {
     logStartFailure('delegation-start:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id,targetId:j.targetId});
-    j.startError=codeOf(e);waitsFor(d,j,'launch-failed');return;
+    waitsFor(d,j,'launch-failed');return;
   }
-  delete j.startError;waitsFor(d,j,'input-not-ready');
+  waitsFor(d,j,'input-not-ready');
 }
 
 /** The tick's re-dispatch of a `dispatch-pending` job. Never types after expiry or when the target is not resting. */
 export async function redispatch(d,j) {
-  if(d.now()>=j.expiresAt || d.now()<(j.dispatchRetryAt||0) || d.attemptingElsewhere(j.targetId))return;
+  if(d.now()>=j.expiresAt)return;
   const state=await d.state(j.targetId);
   if(!['waiting','idle','stopped','unloaded'].includes(state)){
     if(state==='input-required' || state==='needs-input')waitsFor(d,j,'input-required');
-    else if(state==='working' && GATE_REASONS.has(j.reason))waitsFor(d,j,'delegation-busy');
+    else if(state==='working')waitsFor(d,j,'delegation-busy');
     return;
   }
+  if(d.now()<(j.dispatchRetryAt||0))return; // the backoff holds the typing, not the reason above
   if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || d.creating.has(j.targetId) || d.attemptingElsewhere(j.targetId) || !d.valid(j))return;
   if(promptMissing(d,j)){ // without both ports nothing can show the prompt: the job waits for its expiry
     if((state==='stopped' || state==='unloaded') && d.promptReady && d.ensureRunning)await startGated(d,j);
@@ -266,7 +273,7 @@ async function repin(d,j,payload) {
     return repinFailed(d,j,e);
   }
   if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false;
-  if(r?.busy){j.dispatchRetryAt=d.now()+backoffMs(1);d.save(j);return false;} // still working: no attempt is counted
+  if(r?.busy){j.reason='delegation-busy';j.dispatchRetryAt=d.now()+backoffMs(1);d.save(j);return false;} // still working: no attempt is counted
   j.expectedHash=hash(r.expectedText.trim());j.cursor=r.cursor;
   if(r.cli)j.cli=r.cli;
   if(latePin({cli:j.cli,cursor:j.cursor}))j.promptGated=true;else delete j.promptGated;

@@ -15,6 +15,8 @@ const BYTES=/[\x00-\x1f\x7f\[\]]/g;
 const IDLE=['waiting','idle','stopped','unloaded'];
 const CONTROL=/[\x00-\x1f\x7f-\x9f\[\]]/g;
 const ID=/^[\w.:-]{1,128}$/;
+// Errors of a failed reservation that are not a launch code.
+const NO_LAUNCH_CODE=new Set(['UNKNOWN','spawn-session-gone']);
 const isId=v=>typeof v==='string' && ID.test(v);
 
 /**
@@ -143,8 +145,10 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
     try {await ensureRunning(r.sessionId);}
     catch(e) {
       logStartFailure('delegation-spawn-launch:'+r.id+':'+codeOf(e),e,{scope:'delegations',id:r.id,targetId:r.sessionId});
-      record(r,'failed',codeOf(e));
-      throw new ApiError(503,'launch-failed','The agent could not be started.',{id:r.sessionId});
+      // The plain spawn's rule: only a refusal of ours names its code; anything else is kept as UNKNOWN and answers none.
+      const launchCode=e instanceof ApiError ? e.code : undefined;
+      record(r,'failed',launchCode ?? 'UNKNOWN');
+      throw new ApiError(503,'launch-failed','The agent could not be started.',{id:r.sessionId,...(launchCode ? {launchCode} : {})});
     }
     await waitForPrompt(r);
     let delegation;
@@ -162,7 +166,7 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
       return answer(r,delegations.get(requestId,parentId));
     }
     // `launchCode` says why a start failed; a session that went away had started.
-    if(r.state==='failed')throw new ApiError(409,'spawn-failed','The first attempt failed; a new task needs a new requestId.',{id:r.sessionId,...(r.error!=='spawn-session-gone' ? {launchCode:r.error} : {})});
+    if(r.state==='failed')throw new ApiError(409,'spawn-failed','The first attempt failed; a new task needs a new requestId.',{id:r.sessionId,...(!NO_LAUNCH_CODE.has(r.error) ? {launchCode:r.error} : {})});
     if(r.state==='delegated')return answer(r,{id:requestId,state:'unknown'});
     if(r.state==='creating' && getSession(r.sessionId))r=move(r,'created');
     return r.state==='created' ? deliver(r,parentId,requestId,text) : null;
