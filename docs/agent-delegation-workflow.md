@@ -46,6 +46,12 @@ callback is `notification-uncertain`, like any failure after typing began
 (see `notifyClaudeOnce` in `server/src/delegations.js`). It does **not** use `/api/notify` or send a phone/device push. The child should
 answer normally in its own conversation, without messaging the parent back.
 
+Claude completion is the child's final answer at the end of its turn. When the
+task started or messaged background agents, the turn counts as the end only when
+the `turn_duration` record after it reports none still running
+(`pendingBackgroundAgentCount`); their reports are not new input. Background
+shell commands and monitors are not waited for.
+
 Cursor completion is the child's transcript line `{"type":"turn_ended"}`
 after the matched user turn. `status:"success"`, or the marker with no status,
 counts only when that turn has assistant text. Any other status is failed. The
