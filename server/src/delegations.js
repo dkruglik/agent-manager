@@ -5,7 +5,7 @@ import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote}
 import path from 'node:path';
 import {hash,inputText,jobKey,checkInput} from './delegation-text.js';
 import {loadReservations} from './delegation-spawn.js';
-import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline,targetGone,latePin} from './delegation-dispatch.js';
+import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline,targetGone,latePin,setOutcome,openCallbackWindow} from './delegation-dispatch.js';
 import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {sameIdentity} from './delegation-identity.js';
@@ -140,6 +140,7 @@ export class Delegations {
     if(p.pin!==pinOf(j))return this.scanBounded(j); // read for a file the job has left
     adoptScan(j,p.copy);
     if(result.error)this.scanFailed(j,result.error);
+    openCallbackWindow(this,j);
     return true;
   }
   // One callback to a parent at a time (F4): a second paste would be refused at its pane and cost an attempt. A job
@@ -157,6 +158,7 @@ export class Delegations {
         try {
           // Expiry is judged before the creating slot, so a hung re-dispatch still resolves at expiresAt.
           if(pastExpiry(this,j)){if(expireJob(this,j))continue;}
+          else if(openCallbackWindow(this,j))this.save(j); // an outcome an older version wrote without its window
           else if(this.creating.has(j.targetId) && !j.evidence.outcome)continue;
           if(this.callbackInflight.has(j.id))continue; // one paste in flight per job
           if(!this.parentValid(j)){j.state='stale';this.save(j);continue;}
@@ -172,7 +174,7 @@ export class Delegations {
             const c=(j.cli==='cursor' || j.cli==='claude') && j.cursor?.chat ? j.cursor
               : j.cli==='vibe' && j.vibe?.session ? j.vibe : null;
             const moved=async()=>{let now=null;try{now=await this.bounded(()=>j.cli==='vibe' ? this.vibeChat(j.targetId) : this.cursorChat(j.targetId));}catch{}return !!now && now!==c.chat;};
-            const chatChanged=()=>{j.evidence.outcome='uncertain';j.evidence.reason='target-chat-changed';};
+            const chatChanged=()=>setOutcome(this,j,'uncertain','target-chat-changed');
             // A fresh Cursor chat has no transcript until its first message: wait for it,
             // unless the target has already moved on to another chat.
             if(c && !c.file){
@@ -200,8 +202,8 @@ export class Delegations {
               const state=await this.state(j.targetId);
               if(terminal.has(j.state))continue;
               // Vibe's pane shows a request at once; its delegation waits for an answer first (approvalOverdue).
-              if((state==='input-required' && j.cli!=='vibe') || state==='needs-input' || j.evidence.blocked || approvalOverdue(j.evidence,this.now())){j.evidence.outcome='blocked';j.evidence.reason='input-required';}
-              else if(state==='stopped'){j.evidence.outcome='failed';j.evidence.reason='process-stopped-without-result';}
+              if((state==='input-required' && j.cli!=='vibe') || state==='needs-input' || j.evidence.blocked || approvalOverdue(j.evidence,this.now()))setOutcome(this,j,'blocked','input-required');
+              else if(state==='stopped')setOutcome(this,j,'failed','process-stopped-without-result');
             }
             // A restored dispatch-in-flight is observed, never replayed to a PTY.
             if(j.evidence.matched && !j.evidence.outcome)j.state='watching';

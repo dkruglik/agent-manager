@@ -31,11 +31,17 @@ export const pastExpiry=(d,j)=>j.state==='dispatch-pending' ? d.now()>=j.expires
 export const stateTier=j=>j.tier==='state';
 export const backoffMs=attempt=>BACKOFF_MS[Math.min(Math.max(attempt,1),BACKOFF_MS.length)-1];
 
-/** Set the outcome once and open its 24 h callback window; a second call changes nothing. */
+/** Open the 24 h callback window of an outcome, once. True when this call opened it. */
+export function openCallbackWindow(d,j) {
+  if(!j.evidence.outcome || j.evidence.outcomeAt!==undefined)return false;
+  const at=d.now();
+  j.evidence.outcomeAt=at;j.expiresAt=at+CALLBACK_WINDOW_MS;
+  return true;
+}
+/** Set the outcome once and open its callback window; a second call changes nothing. */
 export function setOutcome(d,j,outcome,reason) {
   if(j.evidence.outcome)return;
-  const at=d.now();
-  Object.assign(j.evidence,{outcome,reason,outcomeAt:at});j.expiresAt=at+CALLBACK_WINDOW_MS;
+  Object.assign(j.evidence,{outcome,reason});openCallbackWindow(d,j);
 }
 function resolveUnconfirmed(d,j) {
   setOutcome(d,j,'uncertain','dispatch-not-confirmed');
@@ -51,7 +57,7 @@ export function expireJob(d,j) {
   if(!j.evidence.outcome && UNCONFIRMED.has(j.state)){resolveUnconfirmed(d,j);return false;}
   // A confirmed job still running at its 24 h expiry keeps its state and gets its callback.
   if(!j.evidence.outcome && j.state==='watching'){setOutcome(d,j,'uncertain','still-running-at-expiry');d.save(j);return false;}
-  j.state='expired';if(j.evidence.outcomeAt)j.reason='callback-undelivered';
+  j.state='expired';if(j.evidence.outcome)j.reason='callback-undelivered';
   d.save(j);return true;
 }
 
