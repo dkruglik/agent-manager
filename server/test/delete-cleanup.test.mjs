@@ -322,7 +322,13 @@ async function startServer() {
         try { return fs.readFileSync(historyFile(dataDir, id), 'utf8').split('ran-42').length; } catch { return 1; }
       };
       const before = ran();
-      await ok('POST', `/api/sessions/${id}/input`, { text: 'echo ran-$((40+2)); seq 60' });
+      // An archived pane may still be closing: until it has exited, a prompt is refused and nothing is typed.
+      await until(async () => {
+        const res = await api('POST', `/api/sessions/${id}/input`, { text: 'echo ran-$((40+2)); seq 60' });
+        if (res.status === 409 && res.body?.error === 'session is not running') return false;
+        assert.ok(res.status < 300, `${res.status} ${JSON.stringify(res.body)}`);
+        return true;
+      }, 'the pane to take the command');
       await until(() => ran() > before, 'the command in the history file');
     },
     archive: async (id) => {
