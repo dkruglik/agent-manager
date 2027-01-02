@@ -1,3 +1,121 @@
+# Review — docs/plans/agent_lifecycle_hardening.plan.md (:check)
+
+Verdict: fail
+
+Reason: no REQ is violated outright and no Blocker or Critical finding is confirmed, but one Important finding is (R1, idle stop never stops a Codex pane from the npm install, against REQ-9), several REQs are only partly met, and the live checks with real CLIs were not run. R1 fails safe and is named in the release guide; an operator may accept it as a documented limit.
+
+Checked: branch `feature/agent-lifecycle-hardening` at `c669f85`, base `origin/main`. The plan was validated before the build (earlier review below), so this round is A4, spec to code; A1 to A3 were not repeated. Method: one independent requirements evaluator, three independent sonnet skeptics (default-to-reject, no shared output), and the main checker's own reading and probes. Paths are under `server/src/` unless they start with another folder.
+
+Test results: 24 server suites run on `c669f85` by the checker, one at a time, all exit 0 (delegations, delegation-journal, -spawn, -ports, -delivery, -state-tier, -scan-skip, -module-size, -target-gone-http, -late-pin-http, stop-escalation, delete-cleanup, history-store, agent-retire, agent-archive-http, idle-stop, idle-stop-http, launch-failure, spawn-callback-http, codex-input, api-errors, resume-decision, audit-instructions, api-boundary). Web suites and the rest of the full verify come from the log of `b27b054` (only small changes since): 2 of 349 failed, trace-images and removed-gemini-cli, known on main too.
+
+Not applicable: roadmap file, GitLab work items, database.
+
+REQ-2 and REQ-9 (partial in an earlier evaluation): the gaps that `3b3e7c4` and `5192e1e` were written for are closed and tested. Both stay PARTIAL for other reasons.
+
+## Confirmed findings (>=2/3, or 1/3 and verified by the main checker where stated)
+
+### Blocker, Critical
+
+None.
+
+### Important
+
+- **R1 Codex from the npm install is never stopped for idleness** (3/3; severity Important 2, Minor 1). REQ-9. Evidence: `idle-stop.js:32` (`isCliProcess` needs a `bash` or `sh -lc` root), `runner.js:1441-1447` ("the npm launcher replaces the pane root and starts Codex's native binary as its direct child"), `Dockerfile:78-82` (Codex is installed with `npm install -g`). The native child counts as another process. Quote (REQ-9): "its launch's processes are only its root, the CLI and helpers, THEN the system shall stop it". Named in `docs/release_guides/agent-lifecycle-hardening.md:202`. Read from the code; Codex was not run.
+
+### Minor
+
+- **R2 target archived during a tick** (3/3; one vote Important). REQ-3. `delegations.js:183-188`: after the identity check, the state read answers `stopped` and the matched job gets `failed` / `process-stopped-without-result`; the callback goes out in the same pass, so `target-gone` is never set. Same pattern in the state tier (`delegation-dispatch.js:82-90`). Reproduced with fake ports. Fix direction: check the target's identity again before applying an outcome read from its state.
+- **R3 expiry is judged before the identity** (3/3). REQ-3. `delegations.js` `tick` runs `expireJob` before `targetValid`: a job past expiry with a gone target ends `still-running-at-expiry` or `dispatch-not-confirmed`, not `target-gone`. Needs downtime past expiry, or both in one pass. Reproduced.
+- **R4 a per-id entry survives the delete** (3/3). REQ-7: "the in-memory entries keyed by its id". `index.js:1192-1197`, `inputTouched` is set and never deleted. F9 step 4 does not list it, and no test covers it.
+- **R5 idle stop ignores an incomplete process listing** (2/2 asked; severity Important 1, Minor 1; also the evaluator and the checker). REQ-9 and plan section 3 ("Idle stop never stops a pane that ... runs a background process"). `idle-stop.js:43` reads only `{members,keepGroup}`, not `unsure` (`proc-launch.js:142`). Reproduced: `unsure: true` and the verdict still allows the stop. The trigger (an unusual `/proc` read error) is rare.
+- **R6 a changed field is not written when the state port fails** (2/2 asked). REQ-4. `delegations.js:183-197`: a rejected `state()` skips the save, so `evidence.matched` stays in memory until a later good tick. Reproduced.
+- **R7 a restored target keeps the lock exemption** (2/3: found by one skeptic, reproduced by another). REQ-1: "whose target, still holding its identity, is the new parent". `targetGone` is never cleared (`delegation-dispatch.js:122-135`): after archive, one tick and unarchive, the agent may delegate although its old parent is still owed the callback.
+- **R8 a shared view of a legacy Codex session is not swept** (2/2 asked; also the evaluator). REQ-6. `index.js:4377` returns before `sweepLeftovers`; with a binding, delete is refused by `stop()` before any sweep (that refusal predates the branch). Narrow.
+- **R9 logic added to index.js** (3/3). NFR-4: `stackFrames`, `firstPromptFailed`, the refusal branch of `markDeliveryFailed`. The NFR-4 test covers only the module size half.
+- **R10 behaviour no REQ asks for, some against the plan** (3/3). Every 5xx body carries `errorId` where it carried `requestId` (`api-errors.js`). Archive and delete can answer 409 `session-sweep-pending`, while plan section 8 says DELETE answers as before and F9 step "the record is removed anyway". Documented in `docs/api-errors.md`; the plan is not updated.
+- **R11 a REQ-6 clause has no test** (1/3; verified by mutation). "shall not signal a process ... for which no rule that found it still holds". With `stillMember` (`proc-launch.js:163`) changed to accept any process with the same start time and owner, `stop-escalation.test.mjs` still passes (run on a scratch copy). The behaviour itself is in the code.
+- **R12 server shutdown does not sweep** (2/3). `stopAll` (`runner.js`) only hangs up the pane roots. F8 does not list it as a caller; the ids stay recorded for a later archive or delete.
+
+## Unconfirmed (1/3, FYI)
+
+- A hung transcript read holds a pool thread; with as many hung reads as pool threads, healthy jobs are not scanned (evaluator probe; recorded as open in the plan's it-2/it-3 notes). Each hung read also delays the jobs after it by the timeout on every tick, as F3 describes.
+- A first prompt of a cron whose launch fails is now cleared instead of kept for the next open (`index.js:1134`; verified: main kept it). The cron records the failure.
+- Vibe journal rotations are written at once, so NFR-1 could be exceeded by 100 rotating Vibe jobs (recorded as open in the plan).
+- Test gaps: the lost-target isolation has single-job tests only; no test loses the target in `dispatch-uncertain`; no write-rate or restart test for Vibe or Cursor jobs.
+- Rejected as a REQ breach: a pane with an MCP server, or a Claude or Vibe pane without the spawn hook, is kept by idle stop. This is the fail-safe direction and is documented. The helper list that it-0 was to record before it-11 was never recorded beyond Vibe (a process deviation).
+
+## REQ conformance table
+
+Evaluator verdict, then the verdict after the skeptics. Match = PASS, Partial = PARTIAL.
+
+| REQ | Criterion | Evaluator | Final | Mapped | Evidence | Test result |
+|---|---|---|---|---|---|---|
+| REQ-1 | Lock release | PASS | PARTIAL | Partial | `delegations.js:29-31`, `precheck`; R7 | delegations pass: "a gone target takes new work...", "an agent owed a callback is not a target..." |
+| REQ-2 | Spawn with callback; a repeat creates nothing | PARTIAL | PARTIAL | Partial | `delegation-ports.js:116-200`, `index.js:1793`; no live run with a real Claude pane; Claude only, as the plan gates Cursor on its live check | delegation-spawn 31/31; spawn-callback-http pass: "the same requestId for another model or CLI is a conflict and returns no session" |
+| REQ-3 | Lost target gives `uncertain` / `target-gone` on any path | PARTIAL | PARTIAL | Partial | `delegation-dispatch.js:122`; R2, R3 | delegations, delegation-target-gone-http, delegation-state-tier, codex-input pass |
+| REQ-4 | Progress written at most every 30 s, other changes in the same tick | PARTIAL | PARTIAL | Partial | `delegation-journal.js:76`; R6 | delegation-journal 45/45: "a transcript that only grows is written once per 30 s..." |
+| REQ-5 | Damaged journal quarantined | PASS | PASS | Match | `delegation-journal.js:42-70` | delegation-journal: "a file that cannot be read is quarantined" and the three sibling cases, pass |
+| REQ-6 | Stop, archive and delete end the launch set | PARTIAL | PARTIAL | Partial | `runner.js:4050-4072`, `:4164`; R8, R11, R12; markers of CLIs other than Claude not checked live | stop-escalation pass: "a descendant that traps SIGHUP and SIGTERM is gone after the escalation time..." |
+| REQ-7 | Delete blocks relaunch, removes history and per-id entries | PARTIAL | PARTIAL | Partial | `runner.js:4432` (`withDeletion`); R4 | delete-cleanup and history-store pass: "during the delete a prompt, a restore, a rename, a pin and a second delete are refused" |
+| REQ-8 | A launch that throws answers 503 `launch-failed` with the id | PASS | PASS | Match | `index.js:4132`, `api-errors.js:44` | launch-failure pass: "a claude launch that throws answers 503 with the id..." |
+| REQ-9 | Idle stop | PARTIAL | PARTIAL | Partial | `idle-stop.js`; R1, R5; no stop and resume of a real CLI | idle-stop 37/37; idle-stop-http pass: "the next prompt starts a pane that idle stop ended, on its own conversation" |
+| REQ-10 | An agent archives its child | PASS | PASS | Match | `agent-retire.js`, `index.js:1903` | agent-retire 11/11; agent-archive-http pass: "only the spawner, speaking for itself, may archive" |
+| REQ-11 | Boot log and `.tmp` cleanup | PASS | PASS | Match | `delegation-journal.js:57-70` | delegation-journal: "the boot line names the jobs loaded...", "a .tmp file older than 60 s is removed..." |
+| REQ-12 | Async, bounded reads; a hung read affects only its job | PARTIAL | PASS (with limit) | Match | `delegation-scan-io.js`, `scanBounded`; holds for one hung read; pool exhaustion under Unconfirmed | delegation-scan-skip, delegations pass: "a state port that never settles...", "cancellation during target observation or scan stays terminal across restart" |
+| NFR-1 | At most 100 writes per 30 s for 100 jobs | PASS | PASS | Match | `delegation-journal.js`; Claude jobs only | "100 watched jobs whose transcripts grow on every tick write at most 100 files per 30 s", pass |
+| NFR-2 | One damaged file, hung read or lost target stays isolated | PASS | PASS | Match | REQ-5 and REQ-12 tests | pass; lost target only tested with one job |
+| NFR-3 | Restart after a skipped write reaches the same outcome | PASS | PASS | Match | `delegation-journal.js` | "a store rebuilt after a skipped write reaches the same outcome...", pass |
+| NFR-4 | Delegation modules under 300 lines; only wiring and handlers in `index.js` | PARTIAL | PARTIAL | Partial | R9 | delegation-module-size pass |
+| NFR-5 | New mutating routes audited and origin-checked | PASS | PASS | Match | `index.js:1903` | agent-archive-http: "the call is audited with its sender and target", pass |
+| NFR-6 | Old journals, records and settings load unchanged | PASS | PASS | Match | `delegation-journal.js:28-40` | "an old journal without the optional fields loads unchanged", pass |
+
+### Extra (in the diff, no REQ specifies it)
+
+- `errorId` in place of `requestId` in 5xx bodies, and a log line for every 5xx.
+- 409 `session-sweep-pending` on archive and delete.
+- A failed first prompt after a 201 sets `deliveryError` on the session.
+- Idle stop blockers beyond F11: recent input, a held or unreadable input line, a missing spawn hook.
+- Shift or Ctrl+Enter and a line feed now count as a draft, not a submit.
+- Every late-pinned Claude delegation waits for an empty prompt, not only spawned ones.
+- New job reasons and `launchCode`; 409 `delegation-quarantined`.
+- Personal board changes: off when `AM_ID` is set without `AM_BOARD_DATA`, which panes no longer inherit.
+
+## Validation artifacts (mockups) for stakeholder sign-off
+
+Draft validation aid, drawn from the plan text, not from the running system.
+
+```
+spawn with completion "notify"
+  refused (model, folder, limit, parent cannot get a callback) -> no session
+  201  -> session + delegation; the task is typed only into an empty prompt
+  same request again -> same session, nothing new
+
+delete of an agent
+  [Delete] -> "Deleting..." (Delete and Restore disabled) -> gone
+```
+
+## Assumptions · Open questions · Blockers
+
+### Assumptions
+
+- The test logs of `b27b054` still hold for the suites not run again.
+- The claim in `runner.js:1441-1447` about the npm Codex launcher is right.
+
+### Open questions
+
+- Accept R1 as a documented limit, or recognise the npm launcher layer in idle stop?
+- Should the plan be updated for `errorId` and `session-sweep-pending`, or the behaviour changed?
+
+### Blockers
+
+None in the code. Open before the feature counts as verified (plan it-0 and it-12 are still `in_progress`): the live checks with real CLIs, which nobody ran here: a spawn with callback on a real Claude pane, Cursor's late pin, marker inheritance for Codex, Cursor, OpenCode and Vibe background commands, helper processes of idle panes, and a real stop and resume by idle stop.
+
+Note: draft requiring expert validation.
+
+---
+
+## Earlier review of the plan (before the build)
+
 # Review — docs/plans/agent_lifecycle_hardening.plan.md (:check, recheck of J1, J2 and K1-K8)
 
 Verdict: pass
