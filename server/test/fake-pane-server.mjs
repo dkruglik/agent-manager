@@ -39,7 +39,7 @@ const hook = (runnerUrl) => `
   };
   const launch = (session) => {
     if (fail === 'decided') throw new ApiError(409, 'synthetic-refusal', 'synthetic refusal');
-    if (fail) throw new Error('synthetic launch failure');
+    if (fail) throw new Error('synthetic launch failure at /private/example');
     let data = null, typed = '';
     const exits = [];
     const pane = { writes: [], emit: (text) => data?.(text) };

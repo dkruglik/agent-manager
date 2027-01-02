@@ -4209,26 +4209,32 @@ export function sweepLaunches(session, runIds, root = null, {
     failed('processes still run after SIGKILL, keeping the launch ids');
     return false;
   };
+  // Waits until `at` ms after the start. True when every process ended before that.
+  const endedBefore = async (at) => {
+    for (;;) {
+      await clock.sleep(Math.max(0, Math.min(SWEEP_POLL_MS, started + at - clock.now())));
+      if (clock.now() - started >= at) return false;
+      if (anyAlive()) continue;
+      // Before finishing: a shutdown handler may have started something new.
+      const listing = tryList();
+      if (!listing) continue;
+      terminate(merge(listing));
+      if (!listing.members.length) return true;
+    }
+  };
+  // Without a listing the members already known are still killed; the group as a whole is not,
+  // since nothing says who is in it now.
+  const killDue = () => {
+    const listing = tryList() || { root: first.root, members: [], spared: new Set(), keepGroup: true };
+    merge(listing);
+    forceKill(listing, clock.now() - started < detached);
+  };
   // True once nothing of the launches can still run.
   const run = async () => {
     if (!known.size && !(first.root && groupAlive(first.root))) return true;
-    for (let due = 0; due < killTimes.length;) {
-      await clock.sleep(Math.max(0, Math.min(SWEEP_POLL_MS, started + killTimes[due] - clock.now())));
-      const elapsed = clock.now() - started;
-      if (elapsed >= killTimes[due]) {
-        // Without a listing the members already known are still killed; the group as a whole is
-        // not, since nothing says who is in it now.
-        const listing = tryList() || { root: first.root, members: [], spared: new Set(), keepGroup: true };
-        merge(listing);
-        forceKill(listing, elapsed < detached);
-        due++;
-      } else if (!anyAlive()) {
-        // Before finishing: a shutdown handler may have started something new.
-        const listing = tryList();
-        if (!listing) continue;
-        terminate(merge(listing));
-        if (!listing.members.length) return true;
-      }
+    for (const at of killTimes) {
+      if (await endedBefore(at)) return true;
+      killDue();
     }
     return confirm();
   };

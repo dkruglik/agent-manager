@@ -8,111 +8,20 @@
 import './kill-guard.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { nativeFetch } from './native-client.mjs';
-import { freePort } from './free-port.mjs';
+import { runSuite, sleep, startServer } from './fake-pane-server.mjs';
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'am-launch-failure-'));
-const dataDir = path.join(TMP, 'data');
-const bin = path.join(TMP, 'bin');
-const home = path.join(TMP, 'home');
-for (const dir of [bin, home]) fs.mkdirSync(dir);
-// Installed as far as the routes can tell; the fake pane never runs them.
-for (const name of ['claude', 'hermes', 'openclaw', 'codex']) fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-
-// Loaded into the server with --import; the ports are installed on the first IPC message.
-const hookFile = path.join(TMP, 'hook.mjs');
-fs.writeFileSync(hookFile, `
-  import { ApiError } from ${JSON.stringify(new URL('../src/api-errors.js', import.meta.url).href)};
-  let fail = false, screen = 'ready', ticker = null;
-  const panes = new Map(); // session id -> { writes, emit }
-  const SCREENS = {
-    ready: '\\x1b[2J\\x1b[H\\u276f ',
-    dialog: '\\x1b[2J\\x1b[HDo you trust this folder?\\r\\n\\u276f 1. Yes\\r\\n  2. No\\r\\nEnter to confirm \\u00b7 Esc to cancel\\r\\n',
-  };
-  const launch = (session) => {
-    if (fail === 'decided') throw new ApiError(409, 'synthetic-refusal', 'synthetic refusal');
-    if (fail) throw new Error('synthetic launch failure at /private/example');
-    let data = null;
-    const exits = [];
-    const pane = { writes: [], emit: (text) => data?.(text) };
-    panes.set(session.id, pane);
-    setImmediate(() => { if (SCREENS[screen]) pane.emit(SCREENS[screen]); });
-    return {
-      write: (text) => pane.writes.push(String(text)),
-      resize: () => {},
-      kill: () => setImmediate(() => exits.splice(0).forEach((f) => f({ exitCode: 0 }))),
-      onData: (f) => { data = f; },
-      onExit: (f) => exits.push(f),
-    };
-  };
-  process.on('message', async (m) => {
-    if (m.install) {
-      const runner = await import(${JSON.stringify(new URL('../src/runner.js', import.meta.url).href)});
-      runner.setTestPorts({ launch });
-    }
-    if (m.fail !== undefined) fail = m.fail;
-    if (m.screen !== undefined) {
-      screen = m.screen;
-      clearInterval(ticker);
-      let n = 0;
-      if (SCREENS[screen]) for (const p of panes.values()) p.emit(SCREENS[screen]);
-      if (screen === 'busy') ticker = setInterval(() => { for (const p of panes.values()) p.emit('working ' + (n++) + '\\r\\n'); }, 50);
-    }
-    process.send({ reply: m.n, writes: m.id ? (panes.get(m.id)?.writes.join('') ?? null) : undefined });
-  });
-`);
-
-const port = await freePort();
-const { SPACE_ID, AM_DISTRIBUTE_SKILLS, ...env } = process.env;
-const child = spawn(process.execPath, ['--import', new URL('./kill-guard.mjs', import.meta.url).href, '--import', hookFile, 'src/index.js'], {
-  cwd: new URL('..', import.meta.url),
-  env: {
-    ...env, PATH: `${bin}:${env.PATH}`, HOME: home, DATA_DIR: dataDir, PORT: String(port), BIND_HOST: '127.0.0.1',
-    CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), XDG_CONFIG_HOME: path.join(home, 'config'),
-    AM_BASHRC: '/nonexistent', AM_ALLOW_MISSING_ORIGIN: '1', AM_CLAUDE_MODEL_PROBE: '0', AM_VIBE_SPAWN_GUARD: '0',
-    AM_CODEX_SHARED_CREATE: '0', AM_INPUT_READY_TIMEOUT_MS: '1200', AM_INPUT_READY_QUIET_MS: '200', AM_PROMPT_RETRY_SCHEDULE_MS: '200',
-  },
-  stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-});
-let log = '';
-child.stdout.on('data', (d) => { log += d; });
-child.stderr.on('data', (d) => { log += d; });
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(cond, what, ms = 10_000) {
-  for (const end = Date.now() + ms; !(await cond());) {
-    assert.ok(Date.now() < end, `timed out waiting for ${what}`);
-    await sleep(30);
-  }
-}
-let seq = 0;
-const tell = (message) => new Promise((resolve) => {
-  const n = ++seq;
-  const onReply = (m) => { if (m.reply === n) { child.off('message', onReply); resolve(m); } };
-  child.on('message', onReply);
-  child.send({ ...message, n });
-});
-const typed = async (id) => (await tell({ id })).writes ?? '';
-const api = async (method, route, body, headers = {}) => {
-  const res = await nativeFetch(`http://127.0.0.1:${port}${route}`, {
-    method, headers: { 'x-am-request': '1', ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
-    body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(20_000),
-  });
-  return { status: res.status, body: await res.json().catch(() => null) };
-};
-const created = async (route, body, headers) => {
-  const res = await api('POST', route, body, headers);
-  assert.equal(res.status, 201, `${route}: ${res.status} ${JSON.stringify(res.body)}\n${log.slice(-1500)}`);
-  return res.body;
-};
-const stored = (id) => JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')).find((s) => s.id === id);
+let server, parent;
+const tell = (message) => server.tell(message);
+const typed = (id) => server.typed(id);
+const api = (...args) => server.api(...args);
+const created = (...args) => server.created(...args);
+const stored = (id) => server.stored(id);
+const until = (cond, what, ms = 10_000) => server.until(cond, what, ms);
 const spawnAs = (from, cli, prompt = 'do X', extra = '') => api('POST', `/api/agents?from=${from}&cli=${cli}${extra}`, { prompt });
 const failedLaunch = (res) => {
-  assert.equal(res.status, 503, `${res.status} ${JSON.stringify(res.body)}\n${log.slice(-1500)}`);
+  assert.equal(res.status, 503, `${res.status} ${JSON.stringify(res.body)}\n${server.log().slice(-1500)}`);
   const { errorId, id, ...rest } = res.body;
   assert.deepEqual(rest, { error: 'The agent could not be started.', code: 'launch-failed' });
   assert.ok(id, 'the answer names the session');
@@ -120,8 +29,7 @@ const failedLaunch = (res) => {
 };
 
 const tests = [];
-const test = (name, fn) => tests.push({ name, fn });
-let parent;
+const test = (name, fn) => tests.push([name, async () => { await tell({ fail: false, screen: 'ready' }); await fn(); }]);
 
 for (const cli of ['claude', 'hermes']) {
   test(`a ${cli} launch that throws answers 503 with the id, keeps no prompt, and can be deleted`, async () => {
@@ -165,7 +73,7 @@ test('a launch refused with a reason answers launch-failed with the id and that 
     const { id, errorId, ...rest } = res.body;
     assert.deepEqual(rest, { error: 'The agent could not be started.', code: 'launch-failed', launchCode: 'synthetic-refusal' });
     assert.ok(stored(id), 'the id names the session that stays');
-    await until(() => log.includes(`[launch] ${id}: synthetic-refusal synthetic refusal`), 'the cause in the log', 2000);
+    await until(() => server.log().includes(`[launch] ${id}: synthetic-refusal synthetic refusal`), 'the cause in the log', 2000);
   }
 });
 
@@ -177,12 +85,12 @@ test('spawnedBy is the verified sender only, never a body, the operator or an ad
   const ui = await created('/api/sessions', { cli: 'claude', spawnedBy: parent, id: 'chosen-by-the-caller' });
   assert.equal(stored(ui.id).spawnedBy, undefined);
   assert.notEqual(ui.id, 'chosen-by-the-caller');
-  const claimed = await created(`/api/agents?cli=claude`, { from: parent, prompt: 'do X' }, { 'x-am-origin': 'operator' });
+  const claimed = await created(`/api/agents?cli=claude`, { from: parent, prompt: 'do X' }, 'operator');
   assert.equal(stored(claimed.id).spawnedBy, undefined, 'the audited origin is not that agent');
   // An adopt needs the conversation's transcript, recorded for the workspaces root.
   const uuid = randomUUID();
-  const cwd = fs.realpathSync(path.join(dataDir, 'workspaces'));
-  const project = path.join(home, 'claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+  const cwd = fs.realpathSync(path.join(server.dataDir, 'workspaces'));
+  const project = path.join(server.home, 'claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(project, { recursive: true });
   fs.writeFileSync(path.join(project, `${uuid}.jsonl`), `${JSON.stringify({ type: 'user', cwd, sessionId: uuid, timestamp: new Date().toISOString(), message: { role: 'user', content: 'hi' } })}\n`);
   const adopted = await created(`/api/agents/adopt?from=${parent}&cli=claude&adoptSessionUuid=${uuid}&path=.`, {});
@@ -221,49 +129,27 @@ test('a pane that stays busy gets nothing typed and a delivery error', async () 
   assert.ok(!(await typed(res.body.id)).includes('never typed either'));
 });
 
-// ---------- run ----------
+// The store accepts an id the server chose (a spawn reservation), never a second time.
+test('sessions.create takes a server-chosen id, and shared Codex creation records spawnedBy', async () => {
+  process.env.DATA_DIR = path.join(server.tmp, 'unit');
+  const config = await import('../src/config.js');
+  const sessions = await import('../src/sessions.js');
+  config.ensureDirs();
+  sessions.init();
+  const made = sessions.create({ name: 'reserved', cli: 'claude', id: 'reserved-abc123', spawnedBy: 'p-1' });
+  assert.deepEqual([made.id, made.spawnedBy], ['reserved-abc123', 'p-1']);
+  assert.throws(() => sessions.create({ name: 'again', cli: 'claude', id: 'reserved-abc123' }), /exists/);
+  assert.equal(sessions.createCodexReference({ name: 'c', path: '', threadId: randomUUID(), spawnedBy: 'p-1' }).spawnedBy, 'p-1');
+});
 
-let failed = 0;
-try {
-  let up = false;
-  for (let i = 0; i < 300 && !up; i++) {
-    up = await nativeFetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.ok).catch(() => false);
-    if (!up) await sleep(100);
-  }
-  assert.ok(up, `the server did not start:\n${log}`);
-  await tell({ install: true });
-  parent = (await created('/api/sessions', { name: 'parent', cli: 'claude' })).id;
-
-  // The store accepts an id the server chose (a spawn reservation), never a second time.
-  test('sessions.create takes a server-chosen id, and shared Codex creation records spawnedBy', async () => {
-    process.env.DATA_DIR = path.join(TMP, 'unit');
-    const config = await import('../src/config.js');
-    const sessions = await import('../src/sessions.js');
-    config.ensureDirs();
-    sessions.init();
-    const made = sessions.create({ name: 'reserved', cli: 'claude', id: 'reserved-abc123', spawnedBy: 'p-1' });
-    assert.deepEqual([made.id, made.spawnedBy], ['reserved-abc123', 'p-1']);
-    assert.throws(() => sessions.create({ name: 'again', cli: 'claude', id: 'reserved-abc123' }), /exists/);
-    assert.equal(sessions.createCodexReference({ name: 'c', path: '', threadId: randomUUID(), spawnedBy: 'p-1' }).spawnedBy, 'p-1');
-  });
-
-  const only = process.argv[2];
-  for (const { name, fn } of tests.filter((t) => !only || t.name.includes(only))) {
-    try {
-      await tell({ fail: false, screen: 'ready' });
-      await fn();
-      console.log(`PASS ${name}`);
-    } catch (e) {
-      failed++;
-      console.log(`FAIL ${name}\n     ${String(e.message || e).split('\n').slice(0, 4).join('\n     ')}`);
-    }
-  }
-} catch (e) {
-  failed++;
-  console.log(`FAIL setup\n     ${e.stack}`);
-} finally {
-  child.kill('SIGKILL');
-  fs.rmSync(TMP, { recursive: true, force: true });
-}
-console.log(failed ? `${failed} FAILED` : 'all passed');
-process.exit(failed ? 1 : 0);
+await runSuite(tests, {
+  async before() {
+    // Installed as far as the routes can tell; the fake pane never runs it (the others are the helper's).
+    server = await startServer({
+      prepare: ({ bin }) => fs.writeFileSync(path.join(bin, 'openclaw'), '#!/bin/sh\nexit 1\n', { mode: 0o755 }),
+      env: { AM_INPUT_READY_TIMEOUT_MS: '1200' },
+    });
+    parent = (await created('/api/sessions', { name: 'parent', cli: 'claude' })).id;
+  },
+  after: () => server?.stop(),
+});
