@@ -205,13 +205,18 @@ const tests = [
   }],
 
   ['a draft on the input line, and a prompt AM could not confirm, keep a pane', async () => {
-    const control = await claude(), draft = await claude(), unconfirmed = await claude(), sender = await claude();
+    const control = await claude(), draft = await claude(), newline = await claude(), unconfirmed = await claude(), sender = await claude();
     const viewer = await attach(draft.id, { keep: true });
     viewer.send(JSON.stringify({ t: 'i', d: 'half a thought' }));
     await server.until(async () => (await server.typed(draft.id)).includes('half a thought'), 'the typing');
     // Shift+Enter, as the web terminal sends it (terminalKeys.ts): a new line in the draft, no submit.
     viewer.send(JSON.stringify({ t: 'i', d: '\x1b\r' }));
     await server.until(async () => (await server.typed(draft.id)).endsWith('\x1b\r'), 'the new line');
+    // Ctrl+J sends a line feed: a new line too.
+    const ctrlJ = await attach(newline.id, { keep: true });
+    for (const d of ['half a thought', '\n']) ctrlJ.send(JSON.stringify({ t: 'i', d }));
+    await server.until(async () => (await server.typed(newline.id)).endsWith('\n'), 'the Ctrl+J');
+    ctrlJ.close();
     viewer.close();
     // Nothing of what AM types shows, so the line reads empty; the text may still be painted later.
     await server.tell({ mute: unconfirmed.id });
@@ -219,7 +224,7 @@ const tests = [
     assert.equal(res.body.code, 'input-not-confirmed', JSON.stringify(res.body));
     await sleep(400);
     await later(25 * 3600_000);
-    assert.deepEqual(await swept({ control, draft, unconfirmed }), ['control']);
+    assert.deepEqual(await swept({ control, draft, newline, unconfirmed }), ['control']);
     const before = await server.typed(draft.id);
     const prompt = await agentPost(`/api/agents/${draft.id}/prompt`, sender.id, { text: 'hello' });
     assert.equal(prompt.body.code, 'input-line-busy', JSON.stringify(prompt.body));

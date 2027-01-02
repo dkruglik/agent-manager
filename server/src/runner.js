@@ -3293,9 +3293,10 @@ function notePaneInput(host, data) {
   }
   // A submit empties the line again, whoever pressed it — but only if nothing
   // was typed after it in the same chunk. Esc+Enter is no submit: it is what the
-  // web terminal sends for Shift/Ctrl+Enter, a new line in the draft.
-  const lastBreak = Math.max(text.lastIndexOf('\r'), text.lastIndexOf('\n'));
-  if (lastBreak === text.length - 1 && !text.endsWith('\x1b\r')) lineTouched.delete(id);
+  // web terminal sends for Shift/Ctrl+Enter, a new line in the draft. So is a
+  // line feed (Ctrl+J, or the end of a paste), except in a shell, which runs the line.
+  const submitted = text.endsWith('\r') ? !text.endsWith('\x1b\r') : text.endsWith('\n') && host.cli === 'shell';
+  if (submitted) lineTouched.delete(id);
 }
 
 /** Forget the line: it was submitted by us, or the pane is gone. */
