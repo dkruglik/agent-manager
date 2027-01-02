@@ -56,7 +56,9 @@ test('a wrong-version file, a wrong id and a file that is not an object are quar
 test('a file that fails the shape check is quarantined',async t=>{
   const bad={'no evidence':{evidence:undefined},'null evidence':{evidence:null},'array evidence':{evidence:[]},
     'unknown state':{state:'SECRET'},'no state':{state:undefined},'no parentId':{parentId:undefined},'numeric targetId':{targetId:7},
-    'no key':{key:undefined},'no callbackId':{callbackId:undefined},'no createdAt':{createdAt:undefined},'text expiresAt':{expiresAt:'SECRET'}};
+    'no key':{key:undefined},'no parentIdentity':{parentIdentity:undefined},'object parentIdentity':{parentIdentity:{id:'p'}},
+    'no targetIdentity':{targetIdentity:undefined},'null targetIdentity':{targetIdentity:null},'no cli':{cli:undefined},'numeric cli':{cli:1},
+    'queued without its prompt':{state:'dispatch-pending'},'queued with a numeric prompt':{state:'dispatch-pending',dispatchPayload:5},'no callbackId':{callbackId:undefined},'no createdAt':{createdAt:undefined},'text expiresAt':{expiresAt:'SECRET'}};
   for(const [what,over] of Object.entries(bad)) {
     await t.test(what,async t=>{
       const f=fixture(t),j=job(over);f.put(j);
@@ -87,7 +89,7 @@ test('a folder that cannot be listed still fails the load',t=>{
 });
 
 test('a job in every state the code can write loads',t=>{
-  const f=fixture(t),jobs=STATES.map(state=>job({state}));for(const j of jobs)f.put(j);
+  const f=fixture(t),jobs=STATES.map(state=>job({state,...(state==='dispatch-pending'?{dispatchPayload:'x'}:{})}));for(const j of jobs)f.put(j);
   const d=f.open();
   for(const j of jobs)assert.equal(d.jobs.get(j.id)?.state,j.state,j.state);
 });

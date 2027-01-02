@@ -22,8 +22,12 @@ const writtenAs=(j,at)=>({full:signatureOf(j),stable:stableSignatureOf(j),at});
 const STATES=new Set(['dispatch-pending','dispatching','dispatch-uncertain','watching','ready','notifying',...TERMINAL_STATES]);
 const TMP_AGE_MS=60000;
 const isStr=v=>typeof v==='string',isNum=v=>typeof v==='number' && Number.isFinite(v);
-/** The fields every code path reads (the outbox's `validRow`, for a job). */
-const validJob=j=>STATES.has(j.state) && ['parentId','targetId','key','callbackId'].every(k=>isStr(j[k]))
+/**
+ * The fields every code path reads (the outbox's `validRow`, for a job). Every version has written the identities and
+ * `cli`, and a queued job's prompt: without one, a live target would be judged gone or nothing could be typed.
+ */
+const validJob=j=>STATES.has(j.state) && ['parentId','targetId','parentIdentity','targetIdentity','cli','key','callbackId'].every(k=>isStr(j[k]))
+  && (j.state!=='dispatch-pending' || isStr(j.dispatchPayload))
   && j.evidence!==null && typeof j.evidence==='object' && !Array.isArray(j.evidence) && isNum(j.createdAt) && isNum(j.expiresAt);
 
 /** One journal file: `{job}`, or `{code}` for why it cannot be used. Never the content or a parse message, which quotes it. */

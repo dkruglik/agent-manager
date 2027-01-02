@@ -14,7 +14,7 @@ function fixture(t, assertWritable = () => {}) {
   const dir = path.join(root, 'journal'); fs.mkdirSync(path.join(dir, 'notify'), { recursive: true });
   const clock = { now: NOW };
   const job = (state, updatedAt) => { const id = randomUUID(), callbackId = randomUUID();
-    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ version: 1, id, parentId: 'p', targetId: 't', key: 'k', state, createdAt: 1, expiresAt: 2, updatedAt, callbackId, evidence: {} }));
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ version: 1, id, parentId: 'p', targetId: 't', parentIdentity: 'p', targetIdentity: 't', cli: 'claude', key: 'k', state, createdAt: 1, expiresAt: 2, updatedAt, callbackId, evidence: {} }));
     fs.writeFileSync(path.join(dir, 'notify', callbackId + '.json'), '{}');
     return { id, callbackId }; };
   const has = (id) => fs.existsSync(path.join(dir, id + '.json')), hasReceipt = (c) => fs.existsSync(path.join(dir, 'notify', c + '.json'));
