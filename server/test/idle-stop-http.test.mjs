@@ -227,6 +227,22 @@ const tests = [
     await later(0);
   }],
 
+  ['a line that cannot be read keeps the pane, though nothing was seen on it', async () => {
+    const control = await claude(), hidden = await claude();
+    const viewer = await attach(hidden.id, { keep: true });
+    viewer.send(JSON.stringify({ t: 'i', d: 'x' }));
+    await server.until(async () => (await server.typed(hidden.id)).includes('x'), 'the typing');
+    viewer.close();
+    await server.tell({ calm: hidden.id }); // the line reads empty again
+    await sleep(400);
+    await server.tell({ unreadable: hidden.id });
+    await later(25 * 3600_000);
+    assert.deepEqual(await swept({ control, hidden }), ['control']);
+    await server.tell({ unreadable: null });
+    assert.deepEqual(await swept({ hidden }), ['hidden'], 'the failing read was the reason');
+    await later(0);
+  }],
+
   ['a pane with an open question is kept, though its screen is at rest', async () => {
     const control = await claude(), asking = await claude();
     const marker = path.join(questions, `${asking.id}.json`);

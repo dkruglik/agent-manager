@@ -36,7 +36,7 @@ No variable is new, `.env.example` is unchanged, and no secrets are added. Two m
 - `AM_PERSONAL_BOARD`: `0` still switches the personal board off. Now it is also off, even with `1`, when the server's environment has `AM_ID` (it was started from inside an agent pane) and no `AM_BOARD_DATA`. The log then says `[boards] personal board is off`.
 - `AM_BOARD_DATA` (the folder of the board's live data): set, it keeps the board on for such a server. It is no longer passed on to panes.
 
- `AM_LAUNCH` is a variable Agent Manager sets inside panes; do not set it yourself. `AM_STOP_ESCALATE_MS` (default 8 s) and `AM_INPUT_READY_TIMEOUT_MS` (default 30 s) existed before; the second one now also limits the wait of a spawn with a callback.
+`AM_LAUNCH` is a variable Agent Manager sets inside panes; do not set it yourself. `AM_STOP_ESCALATE_MS` (default 8 s) and `AM_INPUT_READY_TIMEOUT_MS` (default 30 s) existed before; the second one now also limits the wait of a spawn with a callback.
 
 ### Other requirements
 
@@ -205,6 +205,7 @@ No data needs deleting.
 - Processes of shared Codex tasks run on the shared server and are not ended.
 - If Agent Manager exits during the up to 12 seconds a stop waits, the kill is not sent. A later archive or delete of the session tries again. Starting the session again does not end what an earlier launch left; stopping it afterwards does.
 - Without `/proc`, stop ends only the pane.
+- A process that survives its kill and does not carry `AM_LAUNCH` is remembered for the next stop only until Agent Manager restarts.
 - A running MCP server usually counts as another process, so its agent is not stopped for idleness.
 - Idle stop ends a timer or wake-up that the CLI keeps inside itself.
 - A prompt with a `requestId` to an agent that never started, whose CLI then fails to launch, is reported `delivered`, and the text runs at the next start.

@@ -20,6 +20,12 @@ const hook = (runnerUrl) => `
     if (stall && String(file).includes(stall)) await new Promise((resolve) => stalled.push(resolve));
     return realOpen(file, ...rest);
   };
+  // A folder holding \`.unlistable\` cannot be listed, also for root, which a mode does not stop.
+  const realReaddir = fs.readdirSync;
+  fs.readdirSync = (dir, ...rest) => {
+    if (fs.existsSync(String(dir) + '/.unlistable')) throw Object.assign(new Error('synthetic EACCES'), { code: 'EACCES' });
+    return realReaddir(dir, ...rest);
+  };
   const busy = new Map(), muted = new Set(); // per pane: its own busy ticker, and no echo of what is typed
   const panes = new Map(); // session id -> { writes, emit }
   const SCREENS = {
@@ -93,6 +99,11 @@ const hook = (runnerUrl) => `
     if (m.stubborn) stubborn.add(m.stubborn);
     if (m.yielding) stubborn.delete(m.yielding);
     if (m.stall !== undefined) { stall = m.stall; if (!stall) stalled.splice(0).forEach((resolve) => resolve()); }
+    if (m.unreadable !== undefined) { // the terminal snapshot of that pane fails
+      (await import(${JSON.stringify(runnerUrl)})).setTestPorts({ beforeSnapshot: (id) => { if (id === m.unreadable) throw new Error('synthetic snapshot failure'); } });
+    }
+    // One pane comes to rest with text on its line, in one step.
+    if (m.draft) { clearInterval(ticker); panes.get(m.draft)?.emit(SCREENS.ready + 'half a thought'); }
     if (m.mute) muted.add(m.mute);
     if (m.busy) { let n = 0; busy.set(m.busy, setInterval(() => panes.get(m.busy)?.emit('working ' + (n++) + '\\r\\n'), 50)); }
     if (m.calm) { clearInterval(busy.get(m.calm)); muted.delete(m.calm); panes.get(m.calm)?.emit(SCREENS.ready); }

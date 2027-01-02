@@ -3255,7 +3255,10 @@ const VIEW_TEXT = {
 };
 const viewText = (view) => VIEW_TEXT[view] || `the CLI's ${view}`;
 const shapeNow = (host) => {
-  try { return composerShape(host.vt.snapshot({ includeCells: false })); } catch { return null; }
+  try {
+    testPorts.beforeSnapshot?.(host.id);
+    return composerShape(host.vt.snapshot({ includeCells: false }));
+  } catch { return null; }
 };
 
 /**
@@ -4328,6 +4331,9 @@ export function noteInput(id) {
 // nothing until the operator has worked it (unsubmittedInput).
 const heldLine = (id) => (lineTouched.has(id) && lineEmpty.get(id) === UNSENT_LINE && !unsentSeen.has(id) ? { code: 'input-line-busy' } : null);
 
+// Input was seen and the line cannot be read now: nothing shows that it is empty.
+const unreadLine = (host) => (lineTouched.has(host.id) && !shapeNow(host) ? { code: 'input-line-busy' } : null);
+
 /** What idle stop reads of a pane, all held by this process: null when none runs or its session is being deleted. */
 export function idlePane(session) {
   const id = session.id;
@@ -4341,7 +4347,7 @@ export function idlePane(session) {
     inputRequired: !!host.inputRequired.get(),
     viewers: host.subs.size,
     inputInFlight: inputInFlight(id),
-    busyLine: busyLine(id) || heldLine(id),
+    busyLine: busyLine(id) || heldLine(id) || unreadLine(host),
     rootPid: paneRootPid(id),
     rootStart: host.rootStart,
     runId: host.runId,

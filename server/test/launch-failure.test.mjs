@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import WebSocket from 'ws';
 import { runSuite, sleep, startServer } from './fake-pane-server.mjs';
 
 let server, parent;
@@ -127,6 +128,24 @@ test('a pane that stays busy gets nothing typed and a delivery error', async () 
   assert.equal(stored(res.body.id).deliveryError.code, 'input-not-ready');
   assert.equal(stored(res.body.id).deliveryError.from, 'parent');
   assert.ok(!(await typed(res.body.id)).includes('never typed either'));
+});
+
+test('a first prompt refused after the 201 is a delivery error on the session, without its text', async () => {
+  await tell({ screen: 'busy' }); // not ready, so the prompt waits. OpenClaw: a quiet screen is enough, whatever it shows
+  const { id } = await created('/api/sessions', { cli: 'openclaw', prompt: 'first task not-to-be-logged' });
+  const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws?session=${id}`, { headers: { 'x-am-request': '1' } });
+  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+  ws.send(JSON.stringify({ t: 'i', d: 'half a thought' }));
+  await until(async () => (await typed(id)).includes('half a thought'), 'the typing');
+  await tell({ draft: id });
+  ws.close();
+  const error = await until(() => stored(id).deliveryError, 'the delivery error');
+  assert.equal(error.code, 'input-line-busy', JSON.stringify(error));
+  assert.equal(error.typed, false);
+  assert.match(error.summary, /not delivered \(input-line-busy\): nothing was typed/);
+  assert.match(server.log(), new RegExp(`${id}: .*input-line-busy`));
+  assert.doesNotMatch(JSON.stringify(error) + server.log(), /not-to-be-logged|half a thought/);
+  assert.ok(!(await typed(id)).includes('first task'), 'nothing of it is typed');
 });
 
 // The store accepts an id the server chose (a spawn reservation), never a second time.

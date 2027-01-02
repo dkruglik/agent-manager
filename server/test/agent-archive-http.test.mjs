@@ -177,7 +177,7 @@ test('with the delegation store down, an id it holds on disk stays reserved', as
     fs.mkdirSync(path.join(dir, 'spawn'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'spawn', `${reserved}.json`), '{}');
     fs.writeFileSync(path.join(dir, `${job}.json`), '{}');
-    fs.chmodSync(dir, 0o300); // cannot be listed, so the store does not load; its files can still be seen
+    fs.writeFileSync(path.join(dir, '.unlistable'), ''); // so the store does not load; its files can still be seen
   } });
   try {
     assert.equal((await server.api('GET', `/api/delegations/${job}?from=parent`, undefined, 'parent')).status, 503, 'the store is down');
@@ -186,7 +186,6 @@ test('with the delegation store down, an id it holds on disk stays reserved', as
       assert.deepEqual([res.status, res.body.code], [409, 'delegation-conflict'], JSON.stringify(res.body));
     }
   } finally {
-    fs.chmodSync(dir, 0o700);
     server.stop();
   }
 });

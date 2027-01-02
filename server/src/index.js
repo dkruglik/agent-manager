@@ -1036,7 +1036,8 @@ async function deliverOnce(session, { text, attachments = [] }, from, { signal =
  * in its pane, by stopping or archiving it, or by dismissing it
  * (POST /api/sessions/:id/delivery-error/dismiss). Only failures that leave the
  * prompt undelivered count; a refusal (input-line-busy) answers its caller at
- * once and changes nothing on the session.
+ * once and changes nothing on the session. A first prompt is the exception: its
+ * caller already has the 201 (firstPromptFailed).
  */
 const DELIVERY_FAILURES = {
   'input-not-confirmed': 'the text may be on its input line, unsent',
@@ -1046,7 +1047,7 @@ const DELIVERY_FAILURES = {
 // The same codes after the text was already typed (error.data.typed): a
 // restart during the re-check, or an OpenCode echo that never came.
 const TYPED_FAILURE = 'the text was typed but never confirmed; check its input line';
-function markDeliveryFailed(id, from, error) {
+function markDeliveryFailed(id, from, error, refusal = null) {
   if (!store.get(id)) return;
   const retries = Number.isInteger(error?.data?.retries) ? error.data.retries : 0;
   const sender = from || 'the operator';
@@ -1055,12 +1056,25 @@ function markDeliveryFailed(id, from, error) {
     from: sender,
     at: new Date().toISOString(),
     retries,
-    typed: !!error?.data?.typed || error.code !== 'input-not-ready',
-    summary: `Prompt from ${sender} not delivered (${error.code}${retries ? `, ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''}): ${error?.data?.typed ? TYPED_FAILURE : DELIVERY_FAILURES[error.code]}`,
-    message: String(error.message || ''),
+    typed: refusal ? refusal.typed : !!error?.data?.typed || error.code !== 'input-not-ready',
+    summary: `Prompt from ${sender} not delivered (${error.code}${retries ? `, ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''}): ${refusal ? refusal.summary : error?.data?.typed ? TYPED_FAILURE : DELIVERY_FAILURES[error.code]}`,
+    // A refusal's own message can quote the operator's unsent text.
+    message: refusal ? refusal.message : String(error.message || ''),
   };
   console.warn(`[input] ${id}: delivery failed — ${deliveryError.summary}`);
   store.update(id, { deliveryError });
+}
+// The refusals that leave a first prompt undelivered with nobody left to answer. The pane-view one
+// is raised before the first byte and before the Enter, so the text may be on the line.
+const FIRST_PROMPT_REFUSALS = {
+  'input-line-busy': { typed: false, summary: 'nothing was typed', message: 'The first prompt was refused: the input line held unsent text.' },
+  'input-pane-view': { typed: true, summary: 'it may be on its input line, unsent', message: 'The first prompt was not sent: the terminal was not showing the conversation.' },
+};
+/** A first prompt typed after the 201 that did not arrive. Only ids and codes are logged. */
+function firstPromptFailed(id, from, error) {
+  console.error(`[quickstart] ${id}: first prompt not delivered (${error?.code || error?.name || 'unknown'})`);
+  const refusal = FIRST_PROMPT_REFUSALS[error?.code];
+  if (refusal) markDeliveryFailed(id, from, error, refusal); // the other failures are marked by deliverOnce
 }
 function clearDeliveryError(id) {
   if (store.get(id)?.deliveryError) store.update(id, { deliveryError: undefined });
@@ -4089,7 +4103,7 @@ function createSession({ name, cli, groupId, path: reqPath, prompt, model, effor
       }
       // Only the typing is detached. A lock meanwhile drops the prompt (deliver()).
       if (launched && !onCommand && !PASSIVE_CLIS.includes(cli)) {
-        deliver(s, { text }, from, { afterStart: true }).catch((e) => console.error('[quickstart]', e && e.message));
+        deliver(s, { text }, from, { afterStart: true }).catch((e) => firstPromptFailed(s.id, from, e));
       }
     }
   }
