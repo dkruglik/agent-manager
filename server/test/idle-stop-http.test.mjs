@@ -209,6 +209,9 @@ const tests = [
     const viewer = await attach(draft.id, { keep: true });
     viewer.send(JSON.stringify({ t: 'i', d: 'half a thought' }));
     await server.until(async () => (await server.typed(draft.id)).includes('half a thought'), 'the typing');
+    // Shift+Enter, as the web terminal sends it (terminalKeys.ts): a new line in the draft, no submit.
+    viewer.send(JSON.stringify({ t: 'i', d: '\x1b\r' }));
+    await server.until(async () => (await server.typed(draft.id)).endsWith('\x1b\r'), 'the new line');
     viewer.close();
     // Nothing of what AM types shows, so the line reads empty; the text may still be painted later.
     await server.tell({ mute: unconfirmed.id });
@@ -217,6 +220,10 @@ const tests = [
     await sleep(400);
     await later(25 * 3600_000);
     assert.deepEqual(await swept({ control, draft, unconfirmed }), ['control']);
+    const before = await server.typed(draft.id);
+    const prompt = await agentPost(`/api/agents/${draft.id}/prompt`, sender.id, { text: 'hello' });
+    assert.equal(prompt.body.code, 'input-line-busy', JSON.stringify(prompt.body));
+    assert.equal(await server.typed(draft.id), before, 'nothing of the prompt is typed');
     await later(0);
   }],
 

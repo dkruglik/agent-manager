@@ -50,10 +50,11 @@ const hook = (runnerUrl) => `
     return {
       pid,
       // Typed text shows behind the prompt marker, and Enter clears it, as a CLI's composer does.
+      // Esc+Enter (what the web terminal sends for Shift+Enter) starts a new line of the draft.
       write: (chunk) => {
         const text = String(chunk);
         pane.writes.push(text);
-        typed = text === '\\r' ? '' : typed + text.replace(/\\x1b\\[20[01]~/g, '');
+        typed = text === '\\r' ? '' : typed + text.replace(/\\x1b\\[20[01]~/g, '').replace(/\\x1b\\r/g, '\\r\\n  ');
         if (!muted.has(session.id)) setImmediate(() => pane.emit(SCREENS.ready + typed));
       },
       resize: () => {},
