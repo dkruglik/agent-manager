@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ApiError} from './api-errors.js';
-const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
+import {isUuid} from './delegation-text.js';
 const fail = (code, message) => new ApiError(409, code, message);
 
 /**
@@ -78,7 +78,7 @@ export function confidenceNote(j) {
 // receipt is never deleted.
 const notifyPath = (dir, id) => path.join(dir, 'notify', id + '.json');
 export function readNotifyReceipt(dir, id) {
-  if(!uuid(id))return {status:'sending'};
+  if(!isUuid(id))return {status:'sending'};
   let fd;
   try {
     fd=fs.openSync(notifyPath(dir,id),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
@@ -89,7 +89,7 @@ export function readNotifyReceipt(dir, id) {
   finally {if(fd!==undefined)fs.closeSync(fd);}
 }
 export function writeNotifyReceipt(dir, id, record) {
-  if(!uuid(id))throw fail('delegation-notify-uncertain','Callback id is not durable.');
+  if(!isUuid(id))throw fail('delegation-notify-uncertain','Callback id is not durable.');
   const folder=path.join(dir,'notify');
   fs.mkdirSync(folder,{recursive:true,mode:0o700});
   const dest=notifyPath(dir,id),tmp=dest+'.'+randomUUID()+'.tmp';
@@ -107,7 +107,7 @@ export function writeNotifyReceipt(dir, id, record) {
  * await sits between the existence check and the commit. @returns {boolean} true when this caller created it
  */
 export function createExclusive(dir, id, record) {
-  if(!uuid(id))throw fail('delegation-notify-uncertain','Callback id is not durable.');
+  if(!isUuid(id))throw fail('delegation-notify-uncertain','Callback id is not durable.');
   const folder=path.join(dir,'notify');
   fs.mkdirSync(folder,{recursive:true,mode:0o700});
   const dest=notifyPath(dir,id),tmp=dest+'.'+randomUUID()+'.tmp',body=JSON.stringify(record);
@@ -129,7 +129,7 @@ export function createExclusive(dir, id, record) {
   } finally {if(fd!==null)try{fs.closeSync(fd);}catch{}try{fs.unlinkSync(tmp);}catch{}}
 }
 export function clearNotifyReceipt(dir, id) {
-  if(!uuid(id))return;
+  if(!isUuid(id))return;
   try{fs.unlinkSync(notifyPath(dir,id));}catch{}
 }
 export async function notifyOnce(dir, callbackId, send, write=writeNotifyReceipt) {

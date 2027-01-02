@@ -4,11 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {appendAudit,deliveryOf,reasonOf,stampConfidence} from './delegation-delivery.js';
-import {hash} from './delegation-text.js';
+import {hash,isUuid} from './delegation-text.js';
 import {TERMINAL_STATES} from './delegation-dispatch.js';
 import {codeOf} from './log-once.js';
 
-const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
 const signatureOf=j=>hash(JSON.stringify({...j,updatedAt:null,audit:null}));
 // Without what a scan moves on nearly every pass (F2): a change only there waits PROGRESS_SAVE_MS for its write.
 const PROGRESS_SAVE_MS=30000;
@@ -37,7 +36,7 @@ const validJob=j=>STATES.has(j.state) && ['parentId','targetId','parentIdentity'
 function readJob(dir,name) {
   let j;
   try {j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));} catch(e) {return {code:e instanceof SyntaxError?'invalid-json':codeOf(e).toLowerCase()};}
-  if(j?.version!==1 || !uuid(j.id) || name!==j.id+'.json')return {code:'invalid-journal'};
+  if(j?.version!==1 || !isUuid(j.id) || name!==j.id+'.json')return {code:'invalid-journal'};
   return validJob(j) ? {job:j} : {code:'invalid-shape',parentId:isStr(j.parentId) ? j.parentId : null};
 }
 

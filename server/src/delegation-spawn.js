@@ -4,13 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ApiError} from './api-errors.js';
-import {hash} from './delegation-text.js';
+import {hash,isUuid} from './delegation-text.js';
 import {removeOldTmp} from './delegation-journal.js';
 import {logOnce,codeOf} from './log-once.js';
 
-const uuid=s=>typeof s==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
 const STATES=new Set(['creating','created','delegated','failed']);
-const valid=(r,name)=>r?.version===1 && uuid(r.id) && name===r.id+'.json' && STATES.has(r.state)
+const valid=(r,name)=>r?.version===1 && isUuid(r.id) && name===r.id+'.json' && STATES.has(r.state)
   && ['parentId','key','textKey','sessionId'].every(k=>typeof r[k]==='string') && Number.isFinite(r.updatedAt)
   && (r.creation===undefined || validCreation(r.creation));
 // A repeat creates the session from these options.
@@ -48,7 +47,7 @@ function write(store,r) {
 }
 
 export function reserve(store,{id,parentId,key,textKey,sessionId,creation},now) {
-  if(!uuid(id))throw new ApiError(400,'invalid-input','A stable UUID is required.');
+  if(!isUuid(id))throw new ApiError(400,'invalid-input','A stable UUID is required.');
   return write(store,{version:1,id,parentId,key,textKey,sessionId,creation,state:'creating',error:null,createdAt:now,updatedAt:now});
 }
 

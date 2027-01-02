@@ -103,7 +103,6 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const READY_TIMEOUT_MS=30000,READY_POLL_MS=250;
 // An ApiError of a later step carries the session id, so the caller can act on the agent that now exists.
 const withId=(e,id)=>e instanceof ApiError ? new ApiError(e.statusCode,e.code,e.message,{...e.data,id}) : e;
-const spawnError=(status,code,message,data)=>new ApiError(status,code,message,data);
 
 /**
  * Spawn with a callback, F7 steps 2 to 7: reserve the requestId and a session id, create and start the session
@@ -122,8 +121,8 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
     try {return move(r,state,error);}
     catch(e) {logOnce('delegation-spawn-save:'+r.id+':'+codeOf(e),e,{scope:'delegations',id:r.id});return r;}
   };
-  const conflict=()=>spawnError(409,'delegation-conflict','This requestId belongs to different work.');
-  const sessionGone=r=>{if(!isDeleting(r.sessionId))record(r,'failed','spawn-session-gone');return spawnError(409,'spawn-session-gone','The spawned agent no longer exists.',{id:r.sessionId});};
+  const conflict=()=>new ApiError(409,'delegation-conflict','This requestId belongs to different work.');
+  const sessionGone=r=>{if(!isDeleting(r.sessionId))record(r,'failed','spawn-session-gone');return new ApiError(409,'spawn-session-gone','The spawned agent no longer exists.',{id:r.sessionId});};
   const live=id=>{const s=getSession(id);return s && !s.archivedAt && !isDeleting(id) ? s : null;};
   const answer=(r,delegation)=>({sessionId:r.sessionId,session:getSession(r.sessionId) ?? null,delegation});
   // A session being deleted is gone for a spawn; the reservation fails only once its record is, as a delete can be refused.
@@ -133,7 +132,7 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
     for(;;){
       if(!live(r.sessionId))throw sessionGone(r);
       if(promptReady(r.sessionId)===true)return;
-      if(Date.now()>=until)throw spawnError(409,'input-not-ready','The new agent did not show an empty prompt in time; nothing was typed. Repeat the request to resume.',{id:r.sessionId});
+      if(Date.now()>=until)throw new ApiError(409,'input-not-ready','The new agent did not show an empty prompt in time; nothing was typed. Repeat the request to resume.',{id:r.sessionId});
       await sleep(pollMs);
     }
   }
@@ -145,7 +144,7 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
     catch(e) {
       logStartFailure('delegation-spawn-launch:'+r.id+':'+codeOf(e),e,{scope:'delegations',id:r.id,targetId:r.sessionId});
       record(r,'failed',codeOf(e));
-      throw spawnError(503,'launch-failed','The agent could not be started.',{id:r.sessionId});
+      throw new ApiError(503,'launch-failed','The agent could not be started.',{id:r.sessionId});
     }
     await waitForPrompt(r);
     let delegation;
@@ -155,35 +154,38 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
     return answer(r,delegation);
   }
 
+  // What an earlier attempt left: its answer, or null when no session exists yet and the spawn starts over.
+  function repeated(r,parentId,requestId,text) {
+    const job=delegations.jobs.get(requestId);
+    if(job?.targetId===r.sessionId && job.parentId===parentId){
+      if(r.state!=='delegated')r=record(r,'delegated');
+      return answer(r,delegations.get(requestId,parentId));
+    }
+    // `launchCode` says why a start failed; a session that went away had started.
+    if(r.state==='failed')throw new ApiError(409,'spawn-failed','The first attempt failed; a new task needs a new requestId.',{id:r.sessionId,...(r.error!=='spawn-session-gone' ? {launchCode:r.error} : {})});
+    if(r.state==='delegated')return answer(r,{id:requestId,state:'unknown'});
+    if(r.state==='creating' && getSession(r.sessionId))r=move(r,'created');
+    return r.state==='created' ? deliver(r,parentId,requestId,text) : null;
+  }
+
   async function run({parentId,requestId,text,options,resolve=()=>options},key) {
     let r=delegations.spawns.rows.get(requestId);
     if(r && (r.parentId!==parentId || r.key!==key))throw conflict();
     // After the conflict: a repeat that names another CLI is different work, whatever that CLI can do.
-    if(!spawnNotifyCli(options?.cli))throw spawnError(400,'completion-unsupported-cli','A callback on spawn is not offered for this CLI.');
-    if(r){
-      const job=delegations.jobs.get(requestId);
-      if(job?.targetId===r.sessionId && job.parentId===parentId){
-        if(r.state!=='delegated')r=record(r,'delegated');
-        return answer(r,delegations.get(requestId,parentId));
-      }
-      // `launchCode` says why a start failed; a session that went away had started.
-      if(r.state==='failed')throw spawnError(409,'spawn-failed','The first attempt failed; a new task needs a new requestId.',{id:r.sessionId,...(r.error!=='spawn-session-gone' ? {launchCode:r.error} : {})});
-      if(r.state==='delegated')return answer(r,{id:requestId,state:'unknown'});
-      if(r.state==='creating' && getSession(r.sessionId))r=move(r,'created');
-      if(r.state==='created')return deliver(r,parentId,requestId,text);
-    }
+    if(!spawnNotifyCli(options?.cli))throw new ApiError(400,'completion-unsupported-cli','A callback on spawn is not offered for this CLI.');
+    const done=r && repeated(r,parentId,requestId,text);
+    if(done)return done;
     // No session yet: every refusal comes before the reservation and the session. Defaults are resolved once.
     const resolved=r?.creation ?? await resolve();
     await checkCreation(resolved);
     delegations.precheck(parentId,{requestId,text},{ownReservation:r});
+    const {prompt,...creation}=resolved; // the text goes by delegation, never with the launch or the reservation
     if(!r){
       const sessionId=newSessionId(resolved);
-      const {prompt,...creation}=resolved; // the text goes by delegation, never with the launch or the reservation
       r=reserve(delegations.spawns,{id:requestId,parentId,key,textKey:jobKey(parentId,sessionId,text),sessionId,creation},now());
     }
-    const {prompt,...creation}=r.creation ?? resolved;
     const session=await createSession({...creation,id:r.sessionId,spawnedBy:parentId});
-    if(!session || session.error)throw spawnError(400,'invalid-launch-option',session?.error || 'The agent could not be created.');
+    if(!session || session.error)throw new ApiError(400,'invalid-launch-option',session?.error || 'The agent could not be created.');
     return deliver(move(r,'created'),parentId,requestId,text);
   }
 

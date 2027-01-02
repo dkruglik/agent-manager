@@ -104,12 +104,13 @@ const SCANNABLE=new Set(['watching','dispatching','dispatch-uncertain']);
  */
 export async function targetGone(d,j) {
   if(j.targetGone)return true;
-  if(!j.evidence.outcome && SCANNABLE.has(j.state) && j.cursor?.chat && !j.cursor.file){ // pinned by id: the file may be there by now
+  const readable=()=>!j.evidence.outcome && SCANNABLE.has(j.state);
+  if(readable() && j.cursor?.chat && !j.cursor.file){ // pinned by id: the file may be there by now
     try {j.cursor.file=await d.bounded(()=>d.locate(j.cli,j.cursor.chat)) || null;}
     catch(e) {logOnce('delegation-locate:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
     if(TERMINAL_STATES.has(j.state))return false;
   }
-  if(!j.evidence.outcome && SCANNABLE.has(j.state) && (j.cursor?.file || j.vibe?.session)){
+  if(readable() && (j.cursor?.file || j.vibe?.session)){
     const waited=d.scanPending.has(j.id); // a hung read is awaited in one more pass, then decided without
     if(!await d.scanBounded(j) && !waited)return false;
     if(TERMINAL_STATES.has(j.state))return false;

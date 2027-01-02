@@ -155,6 +155,53 @@ export class Delegations {
   // One callback to a parent at a time (F4): a second paste would be refused at its pane and cost an attempt. A job
   // that ended while its paste hung no longer holds the others.
   pasting(parentId){return [...this.callbackInflight].some(id=>{const j=this.jobs.get(id);return !!j && !terminal.has(j.state) && j.parentId===parentId;});}
+  /**
+   * One tick's look at the transcript of a job that has no outcome yet. False when this pass does nothing more with
+   * the job: it ended, its transcript is not there yet, or a read is still pending.
+   */
+  async observeTranscript(j) {
+    // For vibe, job.vibe carries {session, chat, file} with chat===session
+    // (set in prepare), so the reference is the job's own object and the
+    // marker-move below mutates it like the cursor branch does.
+    const c=(j.cli==='cursor' || j.cli==='claude') && j.cursor?.chat ? j.cursor
+      : j.cli==='vibe' && j.vibe?.session ? j.vibe : null;
+    const moved=async()=>{let now=null;try{now=await this.bounded(()=>j.cli==='vibe' ? this.vibeChat(j.targetId) : this.cursorChat(j.targetId));}catch{}return !!now && now!==c.chat;};
+    const chatChanged=()=>setOutcome(this,j,'uncertain','target-chat-changed');
+    // A fresh Cursor chat has no transcript until its first message: wait for it,
+    // unless the target has already moved on to another chat.
+    if(c && !c.file){
+      let p=null;try{p=await this.bounded(()=>this.locate(j.cli,c.chat));}catch{}
+      if(p){c.file=p;this.save(j);}
+      else if(await moved()){chatChanged();this.save(j);}
+      else {matchDeadline(this,j);return false;}
+    }
+    // While a read is pending nothing is judged: the evidence is behind the transcript.
+    if(!j.evidence.outcome && !await this.scanBounded(j)){this.save(j);return false;}
+    // The pane may be on a chat AM cannot see (cursor-agent's fds are not
+    // readable): look for the turn's own marker elsewhere until it matches.
+    if(c && j.cli!=='claude' && !j.evidence.outcome && !j.evidence.matched && !terminal.has(j.state) && this.dueFind(j)){
+      let hit=null;try{hit=await this.bounded(()=>this.findTurn(j));}catch{}
+      if(hit?.file && hit.file!==c.file && !terminal.has(j.state)){
+        Object.assign(c,{file:hit.file,chat:hit.chat||c.chat});
+        if(!await this.scanBounded(j)){this.save(j);return false;}
+      }
+    }
+    // Scan first: a turn that ended in the old chat still counts as completed.
+    if(c && !j.evidence.outcome && !terminal.has(j.state) && await moved())chatChanged();
+    if(terminal.has(j.state))return false;
+    matchDeadline(this,j);
+    if(!j.evidence.outcome && j.evidence.matched && j.evidence.caughtUp) {
+      const state=await this.state(j.targetId);
+      if(terminal.has(j.state))return false;
+      // Vibe's pane shows a request at once; its delegation waits for an answer first (approvalOverdue).
+      if((state==='input-required' && j.cli!=='vibe') || state==='needs-input' || j.evidence.blocked || approvalOverdue(j.evidence,this.now()))setOutcome(this,j,'blocked','input-required');
+      else if(state==='stopped')setOutcome(this,j,'failed','process-stopped-without-result');
+    }
+    // A restored dispatch-in-flight is observed, never replayed to a PTY.
+    if(j.evidence.matched && !j.evidence.outcome)j.state='watching';
+    this.save(j);
+    return true;
+  }
   async tick() {
     if(this.busy)return;this.busy=true;
     try {
@@ -176,48 +223,7 @@ export class Delegations {
           else if(j.state==='dispatch-pending'){await redispatch(this,j);continue;}
           else resolveRestored(this,j);
           if(!gone && stateTier(j)){await observeStateTier(this,j);if(terminal.has(j.state))continue;}
-          else if(!gone && !j.evidence.outcome) {
-            // For vibe, job.vibe carries {session, chat, file} with chat===session
-            // (set in prepare), so the reference is the job's own object and the
-            // marker-move below mutates it like the cursor branch does.
-            const c=(j.cli==='cursor' || j.cli==='claude') && j.cursor?.chat ? j.cursor
-              : j.cli==='vibe' && j.vibe?.session ? j.vibe : null;
-            const moved=async()=>{let now=null;try{now=await this.bounded(()=>j.cli==='vibe' ? this.vibeChat(j.targetId) : this.cursorChat(j.targetId));}catch{}return !!now && now!==c.chat;};
-            const chatChanged=()=>setOutcome(this,j,'uncertain','target-chat-changed');
-            // A fresh Cursor chat has no transcript until its first message: wait for it,
-            // unless the target has already moved on to another chat.
-            if(c && !c.file){
-              let p=null;try{p=await this.bounded(()=>this.locate(j.cli,c.chat));}catch{}
-              if(p){c.file=p;this.save(j);}
-              else if(await moved()){chatChanged();this.save(j);}
-              else {matchDeadline(this,j);continue;}
-            }
-            // While a read is pending nothing is judged: the evidence is behind the transcript.
-            if(!j.evidence.outcome && !await this.scanBounded(j)){this.save(j);continue;}
-            // The pane may be on a chat AM cannot see (cursor-agent's fds are not
-            // readable): look for the turn's own marker elsewhere until it matches.
-            if(c && j.cli!=='claude' && !j.evidence.outcome && !j.evidence.matched && !terminal.has(j.state) && this.dueFind(j)){
-              let hit=null;try{hit=await this.bounded(()=>this.findTurn(j));}catch{}
-              if(hit?.file && hit.file!==c.file && !terminal.has(j.state)){
-                Object.assign(c,{file:hit.file,chat:hit.chat||c.chat});
-                if(!await this.scanBounded(j)){this.save(j);continue;}
-              }
-            }
-            // Scan first: a turn that ended in the old chat still counts as completed.
-            if(c && !j.evidence.outcome && !terminal.has(j.state) && await moved())chatChanged();
-            if(terminal.has(j.state))continue;
-            matchDeadline(this,j);
-            if(!j.evidence.outcome && j.evidence.matched && j.evidence.caughtUp) {
-              const state=await this.state(j.targetId);
-              if(terminal.has(j.state))continue;
-              // Vibe's pane shows a request at once; its delegation waits for an answer first (approvalOverdue).
-              if((state==='input-required' && j.cli!=='vibe') || state==='needs-input' || j.evidence.blocked || approvalOverdue(j.evidence,this.now()))setOutcome(this,j,'blocked','input-required');
-              else if(state==='stopped')setOutcome(this,j,'failed','process-stopped-without-result');
-            }
-            // A restored dispatch-in-flight is observed, never replayed to a PTY.
-            if(j.evidence.matched && !j.evidence.outcome)j.state='watching';
-            this.save(j);
-          }
+          else if(!gone && !j.evidence.outcome && !await this.observeTranscript(j))continue;
           if(terminal.has(j.state) || !j.evidence.outcome)continue;
           if(j.callbackRetryAt && this.now()<j.callbackRetryAt)continue; // backoff after a paste that failed before typing
           if(pasted.has(j.parentId) || this.pasting(j.parentId))continue;

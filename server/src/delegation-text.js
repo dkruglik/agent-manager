@@ -26,8 +26,9 @@ export function inputText(text, cli) {
 /** The key of a job: the same requestId for another parent, target or text is other work. */
 export const jobKey=(parentId,targetId,text)=>hash(JSON.stringify([parentId,targetId,text]));
 
-const uuid=v=>typeof v==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v);
+/** A requestId, job id or callback id: they name files. */
+export const isUuid=v=>typeof v==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v);
 /** The input rules of a delegation, and of a spawn before its requestId names a file. */
 export function checkInput(requestId,text) {
-  if(!uuid(requestId) || typeof text!=='string' || !text.trim() || text.length>40000)throw new ApiError(400,'invalid-input','A stable UUID and text of at most 40000 characters are required.');
+  if(!isUuid(requestId) || typeof text!=='string' || !text.trim() || text.length>40000)throw new ApiError(400,'invalid-input','A stable UUID and text of at most 40000 characters are required.');
 }
