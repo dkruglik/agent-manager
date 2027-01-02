@@ -47,7 +47,7 @@ import { sourceKey } from './output-id.js';
 import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
-  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, refuseWhileSurvivors, isDeleting, inputInFlight, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
+  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, refuseWhileSurvivors, pendingSweeps, isDeleting, inputInFlight, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, waitForEmptyPrompt, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, idlePane, paneResumes, paneNow, paneProcRoot, noteInput, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
@@ -3279,7 +3279,10 @@ process it started, and archives it (a shared Codex agent is archived without a
 stop). Delete stays with the operator. \`409
 not-spawned-by-caller\` (not yours), \`agent-pinned\` (the operator pinned it:
 leave it), \`agent-busy\` (still working or waiting for an answer),
-\`delegation-active\` (a callback or queued prompt is still open: wait).
+\`delegation-active\` (a callback or queued prompt is still open: wait),
+\`session-sweep-pending\` (a process it started could not be ended: the agent is
+stopped but not archived; the server log's \`[sweep]\` line names the process;
+try again in some seconds).
 
 ### Stop an agent
 \`\`\`sh
@@ -4367,9 +4370,15 @@ function archiveSession(s) {
   // running is how you end up paying for work behind a row you can no longer
   // see. A remote agent has no process here — its connection is a separate
   // control that stays where it is, so archiving one only files it away.
-  // Not while a process an earlier sweep gave up on still runs; it is swept again.
-  try { refuseWhileSurvivors(s.id, 'archive'); } catch (e) { sweepLeftovers(s.id); throw e; }
-  if (!isRemote(s.cli) && !PASSIVE_CLIS.includes(s.cli)) stop(s.id);
+  const local = !isRemote(s.cli) && !PASSIVE_CLIS.includes(s.cli);
+  // Not while a process an earlier sweep gave up on still runs. The refused call still stops a running
+  // pane, whose sweep takes the survivors along; without one they are swept again, one sweep at a time.
+  try { refuseWhileSurvivors(s.id, 'archive'); } catch (e) {
+    if (local && isRunning(s.id)) stop(s.id);
+    else if (!pendingSweeps(s.id).length) sweepLeftovers(s.id);
+    throw e;
+  }
+  if (local) stop(s.id);
   // A CLI that already exited may have left processes behind.
   sweepLeftovers(s.id);
   // Archiving a pinned session is allowed and clears the pin: see the pin

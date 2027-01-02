@@ -59,6 +59,7 @@ test('a board that AM_ID alone switched off says so at start, and how to keep it
   const lines = await started({ AM_LOCAL: '/x/local', AM_ID: 'agent-1' });
   assert.equal(lines.length, 1, lines.join('\n'));
   assert.match(lines[0], /personal board is off.*AM_ID.*AM_BOARD_DATA.*AM_BOARD_PORT/);
+  assert.match(lines[0], /\bPORT\b.*\bDATA_DIR\b/); // a second server needs its own of both
   assert.doesNotMatch(lines[0], /agent-1|\/x\/local/);
   assert.deepEqual(await started({ AM_LOCAL: '/x/local', AM_ID: 'agent-1', AM_PERSONAL_BOARD: '0' }), [], 'switched off on request');
 });

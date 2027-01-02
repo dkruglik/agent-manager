@@ -4131,10 +4131,14 @@ function keepSurvivors(id, known, procRoot) {
   if (alive.size) survivors.set(id, alive); else survivors.delete(id);
 }
 const sweptClean = new Map(); // session id -> launch ids found ended while another sweep was pending
+// A delete and a refused archive have stopped the session by the time this is answered.
+const sweepPending = (state, what) => new ApiError(409, 'session-sweep-pending',
+  `processes of this session ${state}; the session is stopped but not ${what}d. The server log's [sweep] line names the process or the cause; try the ${what} again in some seconds`);
+const STILL_RUNNING = 'may still be running';
 /** Refuses while a process a sweep gave up on still runs; one that has ended no longer counts. */
 export function refuseWhileSurvivors(id, what) {
   keepSurvivors(id, [], testPorts.procRoot);
-  if (survivors.has(id)) throw new ApiError(409, 'session-sweep-pending', `processes of this session may still be running; try the ${what} again`);
+  if (survivors.has(id)) throw sweepPending(STILL_RUNNING, what);
 }
 /** The sweeps of this session that have not finished; none of them rejects. */
 export function pendingSweeps(id) {
@@ -4438,11 +4442,11 @@ export async function withDeletion(id, remove, {
     if (host) await within(host.exitPromise, exitLimitMs);
     await within(historySettled(HISTORY_DIR, id), historyLimitMs);
     if (!await within(swept(id), sweepLimitMs)) {
-      throw new ApiError(409, 'session-sweep-pending', 'processes of this session are still being ended; try the delete again');
+      throw sweepPending('are still being ended', 'delete');
     }
     // A sweep keeps the ids of what may still run; the record is the only way to find it again.
     if (recordedRunIds(list().find((s) => s.id === id)).length && procListable()) {
-      throw new ApiError(409, 'session-sweep-pending', 'processes of this session may still be running; try the delete again');
+      throw sweepPending(STILL_RUNNING, 'delete');
     }
     refuseWhileSurvivors(id, 'delete');
     dropHistory(id); // a file that cannot be removed must not make the session undeletable

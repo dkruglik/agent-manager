@@ -165,7 +165,10 @@ Limits:
 **Delete waits.** A delete returns once those processes have ended. The session
 shows **Deleting…** meanwhile. This takes up to about 12 seconds. Delete also
 removes the saved terminal history. While a process of the session could not be
-ended, the delete is refused (`session-sweep-pending`); you can repeat it.
+ended, the delete is refused (`session-sweep-pending`); archive is refused the
+same way while a process that survived an earlier stop still runs. The session is
+then stopped, but not archived or deleted. The server log's `[sweep]` line names
+the process; try again in some seconds.
 
 **A launch that fails says so.** If a CLI cannot be started, you get an error
 instead of a session that silently does nothing. The session stays, stopped,
@@ -413,8 +416,9 @@ See also [ADR 0001](docs/adr/0001-resource-guard.md) and the
 **Message board settings.** `AM_PERSONAL_BOARD=0` runs without the personal
 message board. A server started from inside an agent pane (`AM_ID` is set) also
 runs without it, unless `AM_BOARD_DATA` names a folder for its live data. A
-second server next to a live board needs three things of its own:
-`AM_BOARD_DATA`, a free `AM_BOARD_PORT` (default 8787) and its own `DATA_DIR`.
+second server next to a live board needs four things of its own:
+`AM_BOARD_DATA`, a free `AM_BOARD_PORT` (default 8787), a free `PORT` (default
+7860) and its own `DATA_DIR`.
 
 Shared Codex sessions are a work in progress: a draft
 [proposal](docs/proposals/codex-shared-sessions.md) describes the intended

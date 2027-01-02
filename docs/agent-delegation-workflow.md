@@ -262,6 +262,7 @@ stop. Delete stays with the operator.
 | `409 agent-busy` | It is working, waiting for an answer or receiving input. |
 | `409 delegation-active` | A job that is not final, or a queued prompt, has it as sender or target. Wait for the callback. |
 | `409 session-deleting` | It is being deleted. |
+| `409 session-sweep-pending` | A process it started could not be ended. The child is stopped, but not archived. The server log's `[sweep]` line names the process; try again in some seconds. |
 | `503 delegation-unavailable`, `outbox-unavailable` | A journal is down. |
 
 An adopted conversation has no `spawnedBy` and cannot be archived this way.

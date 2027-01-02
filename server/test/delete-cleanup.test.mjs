@@ -288,7 +288,7 @@ test('a delete refuses a survivor whose launch id left the record, until it has 
 const hookFile = path.join(TMP, 'hook.mjs');
 fs.writeFileSync(hookFile, `
   import fs from 'node:fs';
-  let hold = false, keep = false, slowMs = 0, fake, launchedThisBoot;
+  let hold = false, keep = false, slowMs = 0, sweeps = 0, fake, launchedThisBoot;
   const held = [];
   // Installed on the first message, so the runner is not loaded ahead of the server's own graph:
   // libghostty's binding then aborts Node on the first terminal.
@@ -302,11 +302,15 @@ fs.writeFileSync(hookFile, `
       if (record?.lastRunIds) sessions.update(id, { lastRunIds: record.lastRunIds.filter((each) => !ids.includes(each)) });
     };
     runner.setTestPorts({ sweepLaunches: (session, ids, root) => {
+      sweeps++;
       root?.hangup();
       // The real sweep over a made-up /proc, with no signal sent and no real waiting.
       if (fake) {
         let now = 0;
-        return runner.sweepLaunches(session, ids, root, { procRoot: fake, kill: () => {}, clock: { now: () => now, sleep: async (ms) => { now += ms; } } });
+        return runner.sweepLaunches(session, ids, root, { procRoot: fake, kill: () => {}, clock: { now: () => now, sleep: async (ms) => {
+          if (hold) await new Promise((resolve) => held.push(resolve)); // a held sweep stays pending
+          now += ms;
+        } } });
       }
       const done = hold ? new Promise((resolve) => held.push(resolve)) : Promise.resolve();
       const keeps = keep; // a sweep that could not finish leaves the ids
@@ -328,7 +332,7 @@ fs.writeFileSync(hookFile, `
     if (m.keep !== undefined) keep = m.keep;
     if (m.slowMs !== undefined) slowMs = m.slowMs;
     if (m.release) held.splice(0).forEach((resolve) => resolve());
-    process.send({ reply: m.n, held: held.length, launched: m.id ? launchedThisBoot(m.id) : undefined });
+    process.send({ reply: m.n, held: held.length, sweeps, launched: m.id ? launchedThisBoot(m.id) : undefined });
   });
 `);
 
@@ -537,6 +541,95 @@ test('archive and delete refuse while a process a sweep gave up on still runs, a
   await s.ok('POST', `/api/sessions/${id}/archive`);
   await s.ok('DELETE', `/api/sessions/${id}`);
 }));
+
+// A session whose archive left a process that no sweep can end, with that process in a made-up /proc.
+const GAVE_UP = 'processes still run after SIGKILL, keeping the launch ids: 100002';
+const REFUSED = /the session is stopped but not archived\. The server log's \[sweep\] line names the process.*try the archive again in some seconds/;
+const gaveUps = (s) => s.log().split(GAVE_UP).length - 1;
+async function withSurvivor(s, name) {
+  const id = await s.create(name);
+  await s.run(id);
+  const [runId] = s.stored(id).lastRunIds;
+  const procRoot = fs.mkdtempSync(path.join(TMP, 'proc-'));
+  const dir = path.join(procRoot, '100002');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'stat'), `100002 (job) S 1 100002 100002 ${'0 '.repeat(15)}500 0\n`);
+  fs.writeFileSync(path.join(dir, 'environ'), `AM_LAUNCH=${runId}\0`);
+  fs.writeFileSync(path.join(dir, 'cmdline'), 'job\0');
+  await s.tell({ fake: procRoot });
+  const before = gaveUps(s);
+  await s.archive(id);
+  await until(() => gaveUps(s) > before, 'the sweep to give up');
+  await s.ok('POST', `/api/sessions/${id}/unarchive`);
+  return { id, dir };
+}
+async function refusedArchive(s, id) {
+  const res = await s.api('POST', `/api/sessions/${id}/archive`);
+  assert.deepEqual([res.status, res.body.code], [409, 'session-sweep-pending'], JSON.stringify(res.body));
+  assert.match(res.body.error, REFUSED);
+  assert.equal(s.stored(id).archivedAt, undefined, 'not archived');
+}
+
+test('a refused archive stops the pane that was started again, and the repeat succeeds once the survivor ended', withServer(async (s) => {
+  const { id, dir } = await withSurvivor(s, 'restarted-survivor');
+  await s.run(id);
+  assert.equal((await s.row(id)).terminalRunning, true);
+  const before = (await s.tell({})).sweeps;
+  const gone = gaveUps(s);
+  await refusedArchive(s, id);
+  await until(async () => !(await s.row(id)).terminalRunning, 'the pane to be stopped');
+  await until(() => gaveUps(s) > gone, 'the new sweep');
+  assert.equal((await s.tell({})).sweeps - before, 1, 'the sweep of that stop');
+  fs.rmSync(dir, { recursive: true });
+  await s.ok('POST', `/api/sessions/${id}/archive`);
+  assert.ok(s.stored(id).archivedAt);
+}));
+
+test('repeated refused archives start one sweep while it is pending, and still stop a pane started meanwhile', withServer(async (s) => {
+  const { id, dir } = await withSurvivor(s, 'clicked-often');
+  const before = (await s.tell({})).sweeps;
+  await s.tell({ hold: true });
+  for (let i = 0; i < 4; i++) await refusedArchive(s, id);
+  assert.equal((await s.tell({})).sweeps - before, 1);
+  await s.run(id);
+  await refusedArchive(s, id);
+  await until(async () => !(await s.row(id)).terminalRunning, 'the pane to be stopped');
+  assert.equal((await s.tell({})).sweeps - before, 2);
+  fs.rmSync(dir, { recursive: true });
+  await s.tell({ hold: false, release: true });
+  await s.ok('POST', `/api/sessions/${id}/archive`);
+}));
+
+test('a survivor is swept again also when its launch id left the record', async () => {
+  const procRoot = fs.mkdtempSync(path.join(TMP, 'proc-'));
+  const s = leftover('swept-again');
+  const dir = path.join(procRoot, '100002');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'stat'), `100002 (job) S 1 100002 100002 ${'0 '.repeat(15)}500 0\n`);
+  fs.writeFileSync(path.join(dir, 'environ'), `AM_LAUNCH=${s.lastRunIds[0]}\0`);
+  fs.writeFileSync(path.join(dir, 'cmdline'), 'job\0');
+  let now = 0;
+  const clock = { now: () => now, sleep: async (ms) => { now += ms; } };
+  const settled = () => Promise.all(runner.pendingSweeps(s.id));
+  const { warn } = console;
+  console.warn = () => {};
+  runner.setTestPorts({ procRoot, sweepLaunches: (session, ids, root) => runner.sweepLaunches(session, ids, root, { procRoot, clock, kill: () => {} }) });
+  try {
+    runner.sweepLeftovers(s.id);
+    await settled();
+    sessions.update(s.id, { lastRunIds: [] });
+    runner.sweepLeftovers(s.id);
+    assert.equal(runner.pendingSweeps(s.id).length, 1);
+    await settled();
+    fs.rmSync(dir, { recursive: true });
+    runner.refuseWhileSurvivors(s.id, 'delete'); // an ended one no longer counts
+    runner.sweepLeftovers(s.id);
+    assert.equal(runner.pendingSweeps(s.id).length, 0);
+  } finally {
+    console.warn = warn;
+    runner.setTestPorts({ procRoot: undefined });
+  }
+});
 
 // ---------- run ----------
 

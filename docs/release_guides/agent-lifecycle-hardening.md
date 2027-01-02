@@ -7,7 +7,7 @@ Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopb
 ## What changes for users
 
 - Stop, restart, archive and delete now end every process of the session, including background work an agent left running.
-- Delete returns only after those processes ended, up to about 12 seconds. The session shows "Deleting…" meanwhile. The saved terminal history is removed with it. While a process of the session could not be ended, the delete is refused (`409 session-sweep-pending`) and can be repeated. Archive is refused the same way while a process that survived an earlier stop still runs.
+- Delete returns only after those processes ended, up to about 12 seconds. The session shows "Deleting…" meanwhile. The saved terminal history is removed with it. While a process of the session could not be ended, the delete is refused (`409 session-sweep-pending`). Archive is refused the same way while a process that survived an earlier stop still runs. The session is then stopped, but not archived or deleted; the server log's `[sweep]` line names the process; try again in some seconds.
 - Stop does nothing when the CLI has already exited (archive and delete still end what it left). Starting the session again does not end what an earlier launch left; stopping it afterwards does. Shared Codex tasks are not stopped.
 - On a host without `/proc` (macOS), stop ends only the pane, not the other processes it started.
 - A CLI that cannot be started gives an error (`503 launch-failed`) instead of a session that silently does nothing. The task is not run later.
@@ -34,7 +34,7 @@ Expected: a number. "No such file" means there are no jobs.
 No variable is new, `.env.example` is unchanged, and no secrets are added. Two message board variables behave differently:
 
 - `AM_PERSONAL_BOARD`: `0` still switches the personal board off. Now it is also off, even with `1`, when the server's environment has `AM_ID` (it was started from inside an agent pane) and no `AM_BOARD_DATA`. The log then says `[boards] personal board is off`.
-- `AM_BOARD_DATA` (the folder of the board's live data): set, it keeps the board on for such a server. It is no longer passed on to panes. A second server next to a live board also needs a free `AM_BOARD_PORT` (default 8787) and its own `DATA_DIR`, besides its own `AM_BOARD_DATA`.
+- `AM_BOARD_DATA` (the folder of the board's live data): set, it keeps the board on for such a server. It is no longer passed on to panes. A second server next to a live board also needs a free `AM_BOARD_PORT` (default 8787), a free `PORT` (default 7860) and its own `DATA_DIR`, besides its own `AM_BOARD_DATA`.
 
 `AM_LAUNCH` is a variable Agent Manager sets inside panes; do not set it yourself. `AM_STOP_ESCALATE_MS` (default 8 s) and `AM_INPUT_READY_TIMEOUT_MS` (default 30 s) existed before; the second one now also limits the wait of a spawn with a callback.
 
@@ -111,7 +111,7 @@ export CHILD_ID=<CHILD_ID>
 curl -sS --fail-with-body -X POST -H 'X-AM-Request: 1' "$AM_URL/api/agents/$CHILD_ID/archive?from=$TEST_AGENT_ID"
 ```
 
-Expected: `{"ok":true,...,"archived":true}`. `409 agent-busy` means the child is still working; `409 delegation-active` means the callback has not landed yet. In both cases wait and repeat.
+Expected: `{"ok":true,...,"archived":true}`. `409 agent-busy` means the child is still working; `409 delegation-active` means the callback has not landed yet. In both cases wait and repeat. `409 session-sweep-pending` means a process could not be ended: the child is stopped but not archived; the server log's `[sweep]` line names the process; run the command again in some seconds.
 
 ### 4. Delete the archived child
 
@@ -121,7 +121,7 @@ Action: deletes only the test agent, for good.
 curl -sS --fail-with-body -X DELETE -H 'X-AM-Request: 1' "$AM_URL/api/sessions/$CHILD_ID?from=$TEST_AGENT_ID"
 ```
 
-Expected: `{"ok":true}` within about 12 seconds. `409 session-sweep-pending` means a process could not be ended yet; run the command again.
+Expected: `{"ok":true}` within about 12 seconds. `409 session-sweep-pending` means a process could not be ended yet: the session is stopped but not deleted; the server log's `[sweep]` line names the process; run the command again in some seconds.
 
 ### 5. Idle stop is off
 
