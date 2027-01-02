@@ -431,6 +431,16 @@ test('a sweep that cannot list is logged, keeps the ids, and still hangs up the 
   assert.deepEqual(idsOf(s), [ID]);
 });
 
+test('AM itself, its parent and their ancestors are spared without being named, and their other children are not', async () => {
+  const { launchProcesses } = await import('../src/proc-launch.js');
+  // As when AM was started by hand from one of its own panes: all of it carries the pane's marker.
+  const above = 100001, other = 100002;
+  const proc = fakeProc({ [above]: marked, [process.ppid]: { ...marked, ppid: above }, [process.pid]: { ...marked, ppid: process.ppid }, [other]: { ...marked, ppid: above } });
+  const { members, spared } = launchProcesses({ runIds: [ID], procRoot: proc.dir });
+  assert.deepEqual(members.map((m) => m.pid), [other]);
+  for (const pid of [process.pid, process.ppid, above]) assert.ok(spared.has(pid), `spared ${pid}`);
+});
+
 // ---------- after the last SIGKILL (I-01) ----------
 
 async function warnings(body) {

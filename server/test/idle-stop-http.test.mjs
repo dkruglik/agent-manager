@@ -5,6 +5,7 @@
 import './kill-guard.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocket } from 'ws';
@@ -12,6 +13,7 @@ import { runSuite, sleep, startServer } from './fake-pane-server.mjs';
 
 const DAY = 24 * 3600_000;
 const ROLLOUT = { id: 'codex-with', bare: 'codex-without' };
+const questions = fs.mkdtempSync(path.join(os.tmpdir(), 'am-idle-questions-')); // the CLIs' input-required markers
 let server, proc, nextPid = 5_000_000; // above pid_max: no such process can exist
 
 const seeded = (id, extra) => ({ id, name: id, cli: 'codex', path: id, sessionUuid: crypto.randomUUID(), codexSessionId: crypto.randomUUID(), everStarted: true, createdAt: new Date().toISOString(), ...extra });
@@ -218,6 +220,17 @@ const tests = [
     await later(0);
   }],
 
+  ['a pane with an open question is kept, though its screen is at rest', async () => {
+    const control = await claude(), asking = await claude();
+    const marker = path.join(questions, `${asking.id}.json`);
+    fs.writeFileSync(marker, JSON.stringify({ amId: asking.id, runId: asking.runId(), cli: 'claude', kind: 'question', source: 'claude-notification', at: Date.now() }));
+    await later(25 * 3600_000);
+    assert.deepEqual(await swept({ control, asking }), ['control']);
+    fs.rmSync(marker);
+    assert.deepEqual(await swept({ asking }), ['asking'], 'the question was the reason');
+    await later(0);
+  }],
+
   ['a resting Vibe pane with its app server is stopped; another process of the launch keeps it', async () => {
     const panes = {};
     for (const name of ['resting', 'server', 'folderless', 'earlier']) panes[name] = await create('vibe', ['/usr/local/bin/vibe', '--trust']);
@@ -328,10 +341,10 @@ const tests = [
 
 await runSuite(tests, {
   async before() {
-    server = await startServer({ prepare, env: { AM_INPUT_READY_TIMEOUT_MS: '15000', AM_PASTE_SHOWN_TIMEOUT_MS: '500', AM_VIBE_SPAWN_GUARD: '', AM_ID: '', VIBE_HOME: '', CURSOR_CONFIG_DIR: '' } });
+    server = await startServer({ prepare, env: { AM_INPUT_READY_TIMEOUT_MS: '15000', AM_PASTE_SHOWN_TIMEOUT_MS: '500', AM_INPUT_REQUIRED_DIR: questions, AM_VIBE_SPAWN_GUARD: '', AM_ID: '', VIBE_HOME: '', CURSOR_CONFIG_DIR: '' } });
     proc = path.join(server.tmp, 'proc');
     fs.mkdirSync(proc);
     await server.tell({ procRoot: proc });
   },
-  after: () => server?.stop(),
+  after: () => { server?.stop(); fs.rmSync(questions, { recursive: true, force: true }); },
 });
