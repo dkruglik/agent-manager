@@ -60,8 +60,11 @@ const hook = (runnerUrl) => `
       write: (chunk) => {
         const text = String(chunk);
         // A system error says what failed; any other error may quote what was being written.
-        if (writeFail === 'system') throw Object.assign(new Error('synthetic write failure'), { code: 'EIO', syscall: 'write' });
-        if (writeFail) throw new Error('cannot write ' + text);
+        const system = (message) => Object.assign(new Error(message), { code: 'EIO', syscall: 'write' });
+        if (writeFail === 'system') throw system('synthetic write failure');
+        if (writeFail === 'multiline') throw system('synthetic write failure\\nforged line');
+        if (writeFail === 'enter' && text === '\\r') throw system('synthetic write failure'); // the text is already in
+        if (writeFail === 'quoting') throw new Error('cannot write ' + text);
         pane.writes.push(text);
         typed = text === '\\r' ? '' : typed + text.replace(/\\x1b\\[20[01]~/g, '').replace(/\\x1b\\r/g, '\\r\\n  ');
         if (!muted.has(session.id)) setImmediate(() => pane.emit(SCREENS.ready + typed));

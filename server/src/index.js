@@ -966,7 +966,7 @@ async function deliver(session, { text, attachments = [] }, from, { signal = nul
     const seen = recentDeliveries.get(key);
     if (seen) {
       const state = seen.deliveredAt ? 'delivered' : 'pending';
-      console.warn(`[input] ${session.id}: duplicate prompt from ${from || 'the operator'} (${state}); not typed again`);
+      console.warn(`[input] ${session.id}: duplicate prompt from ${oneLine(from || 'the operator')} (${state}); not typed again`);
       if (outcome) outcome.duplicate = state;
       return seen.promise;
     }
@@ -1056,7 +1056,7 @@ function markDeliveryFailed(id, from, error, refusal = null) {
     from: sender,
     at: new Date().toISOString(),
     retries,
-    typed: refusal ? refusal.typed : !!error?.data?.typed || error.code !== 'input-not-ready',
+    typed: refusal ? refusal.typed ?? (error?.typed === true || !!error?.data?.typed) : !!error?.data?.typed || error.code !== 'input-not-ready',
     summary: `Prompt from ${sender} not delivered (${error?.code || 'first-prompt-failed'}${retries ? `, ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''}): ${refusal ? refusal.summary : error?.data?.typed ? TYPED_FAILURE : DELIVERY_FAILURES[error.code]}`,
     // A refusal's own message can quote the operator's unsent text.
     message: refusal ? refusal.message : String(error.message || ''),
@@ -1067,11 +1067,19 @@ function markDeliveryFailed(id, from, error, refusal = null) {
 // A first prompt typed after the 201 has nobody left to answer, so every failure that deliverOnce did
 // not mark is marked too, with fixed text. A busy input line is known to have taken nothing.
 const FIRST_PROMPT_BUSY = { typed: false, summary: 'nothing was typed', message: 'The first prompt was refused: the input line held unsent text.' };
-const FIRST_PROMPT_FAILED = { typed: true, summary: 'it may be on its input line; check before sending it again', message: 'The first prompt could not be delivered. The server log names the cause.' };
-/** The message of any other error may quote the prompt: only ids, codes and a system error's message are logged. */
+// Its `typed` is the error's own.
+const FIRST_PROMPT_FAILED = { summary: 'it may be on its input line; check before sending it again', message: 'The first prompt could not be delivered. The server log names the cause.' };
+// The frames of a stack without its message, which may quote the prompt; none when the two cannot be told apart.
+function stackFrames(error) {
+  const stack = String(error?.stack ?? ''), message = String(error?.message ?? '');
+  const at = stack.indexOf(message);
+  return at < 0 ? [] : stack.slice(at + message.length).split('\n').filter((line) => line.trimStart().startsWith('at '));
+}
+/** The message of any other error may quote the prompt: only ids, codes, a system error's message and stack frames are logged. */
 function firstPromptFailed(id, from, error) {
   const cause = error?.code || error?.name || 'unknown';
-  console.error(`[quickstart] ${id}: first prompt not delivered (${cause}${error?.syscall ? `: ${oneLine(error.message, 200)}` : ''})`);
+  const frames = error?.code || error?.syscall ? [] : stackFrames(error);
+  console.error([`[quickstart] ${id}: first prompt not delivered (${cause}${error?.syscall ? `: ${oneLine(error.message, 200)}` : ''})`, ...frames].join('\n'));
   // Dropped by the privacy lock on purpose; the others here are marked by deliverOnce.
   if (error?.code === 'locked' || DELIVERY_FAILURES[error?.code]) return;
   markDeliveryFailed(id, from, error, error?.code === 'input-line-busy' ? FIRST_PROMPT_BUSY : FIRST_PROMPT_FAILED);

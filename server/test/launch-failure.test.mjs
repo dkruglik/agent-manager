@@ -126,7 +126,11 @@ test('a dialog on the screen gets nothing typed, and the session says the delive
   const res = await spawnAs(parent, 'hermes', 'never typed');
   assert.equal(res.status, 201);
   await until(() => stored(res.body.id).deliveryError, 'the delivery error');
-  assert.equal(stored(res.body.id).deliveryError.code, 'input-not-ready');
+  // The mark of the delivery itself stays: the first-prompt handler does not write its cautious one over it.
+  await until(() => server.log().includes(`[quickstart] ${res.body.id}: first prompt not delivered (input-not-ready)`), 'the first-prompt handler');
+  const { code, typed: wasTyped, summary } = stored(res.body.id).deliveryError;
+  assert.deepEqual([code, wasTyped], ['input-not-ready', false]);
+  assert.match(summary, /: nothing was typed$/);
   assert.ok(!(await typed(res.body.id)).includes('never typed'));
 });
 
@@ -166,16 +170,26 @@ test('a first prompt refused after the 201 is a delivery error on the session, w
 // ---------- a first prompt that fails after the 201 without a refusal of its own (S3-03) ----------
 
 const FAILED_FIRST = 'The first prompt could not be delivered. The server log names the cause.';
-for (const [how, cause] of [['system', 'EIO: synthetic write failure'], ['quoting', 'Error']]) {
+// `typed` says whether a write of the prompt went through before the failure.
+for (const [how, cause, typed] of [['system', 'EIO: synthetic write failure', false], ['quoting', 'Error', false],
+  ['enter', 'EIO: synthetic write failure', true], ['multiline', 'EIO: synthetic write failure forged line', false]]) {
   test(`a first prompt that fails with a ${how} error is a delivery error with fixed text, and the log names the cause`, async () => {
+    const patient = await startPatient();
+    try {
+    const { tell, created, stored, until } = bound(patient);
     await tell({ screen: 'busy', writeFail: how });
-    const { id } = await created('/api/sessions', { cli: 'openclaw', prompt: 'first task not-to-be-logged' });
+    // A line of the prompt that reads like a stack frame.
+    const { id } = await created('/api/sessions', { cli: 'openclaw', prompt: 'first task not-to-be-logged\n    at not-to-be-logged' });
     await tell({ screen: 'ready' });
     const error = await until(() => stored(id).deliveryError, 'the delivery error');
-    assert.deepEqual([error.message, error.typed, error.code], [FAILED_FIRST, true, how === 'system' ? 'EIO' : 'first-prompt-failed']);
+    assert.deepEqual([error.message, error.typed, error.code], [FAILED_FIRST, typed, how === 'quoting' ? 'first-prompt-failed' : 'EIO']);
     assert.match(error.summary, /not delivered \(.*\): it may be on its input line; check before sending it again/);
-    assert.ok(server.log().includes(`[quickstart] ${id}: first prompt not delivered (${cause})\n`), server.log().slice(-1500));
-    assert.doesNotMatch(JSON.stringify(error) + server.log(), /not-to-be-logged/);
+    assert.ok(patient.log().includes(`[quickstart] ${id}: first prompt not delivered (${cause})\n`), patient.log().slice(-1500));
+    // Without a code the cause alone says nothing, so the stack frames follow it.
+    const after = patient.log().split(`[quickstart] ${id}: first prompt not delivered (${cause})\n`)[1];
+    assert.equal(/^\s+at .*runner\.js/m.test(after.split('\n[')[0]), how === 'quoting', after.slice(0, 600));
+    assert.doesNotMatch(JSON.stringify(error) + patient.log(), /not-to-be-logged/);
+    } finally { await patient.stop(); }
   });
 }
 
@@ -187,6 +201,22 @@ test('line breaks in a sender name cannot start a line of their own in the deliv
   const line = await until(() => server.log().split('\n').find((l) => l.startsWith(`[input] ${id}: delivery failed`)), 'the log line');
   assert.match(line, /evil \[input\] forged line not delivered/);
   assert.ok(!line.includes('\r'));
+});
+
+test('line breaks in a sender name cannot start a line of their own in the duplicate-prompt log', async () => {
+  const { id: forger } = await created('/api/sessions', { cli: 'claude', name: 'twice\n[input] forged\rline' });
+  const { id } = await created('/api/sessions', { cli: 'claude' });
+  assert.equal((await api('POST', `/api/sessions/${id}/input`, { text: 'start' })).status, 200);
+  await tell({ mute: id }); // the first copy stays pending
+  const send = () => server.api('POST', `/api/agents/${id}/prompt?from=${forger}`, { text: 'same words' }, forger);
+  const first = send();
+  await until(async () => (await typed(id)).includes('same words'), 'the first copy');
+  const second = send();
+  const line = await until(() => server.log().split('\n').find((l) => l.startsWith(`[input] ${id}: duplicate prompt from`)), 'the log line');
+  assert.match(line, /from twice \[input\] forged line \(pending\)/);
+  assert.ok(!line.includes('\r'));
+  await tell({ calm: id });
+  await Promise.all([first, second]);
 });
 
 test('a first prompt the privacy lock drops is not marked as a delivery error', async () => {

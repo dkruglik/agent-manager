@@ -124,9 +124,18 @@ answers its caller at once and does not set the mark.
 The first prompt of a new agent is the exception, when it is typed into the pane
 rather than passed on the launch command. The `201` has already answered, so
 nobody is left to answer: every failure of it sets the mark, `input-line-busy`
-included, with fixed text of AM's own and never the error's message. A first
-prompt dropped because the space was locked meanwhile is the only one that sets
-no mark.
+included. A first prompt dropped because the space was locked meanwhile is the
+only one that sets no mark.
+
+Which `message` the mark of a first prompt stores:
+
+- `input-not-confirmed`, `input-not-submitted` and `input-not-ready`: AM's own
+  message of that error, as for any other prompt.
+- Every other failure: a fixed text, never the error's message, which could
+  quote the prompt or unsent text. `code` is then the error's code, which can be
+  a system code such as `EIO`, or `first-prompt-failed` when the error has none.
+  Except after `input-line-busy` (nothing was typed), the `summary` says the text
+  may be on the input line, also when `typed` is `false`.
 
 In the UI it reuses the red `blocked` frame that a pending dialog already uses:
 the sidebar row (it outranks a stopped agent here), the Overview card and tile,
