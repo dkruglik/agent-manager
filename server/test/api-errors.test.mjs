@@ -25,15 +25,17 @@ const server = app.listen(0, '127.0.0.1');
 await new Promise((resolve) => server.once('listening', resolve));
 const get = async (name) => {
   const res = await nativeFetch(`http://127.0.0.1:${server.address().port}/api/${name}`);
-  const { requestId, ...body } = await res.json();
-  return { status: res.status, body, requestId };
+  // The random id: `errorId` on an allow-listed failure, `requestId` on a hidden one.
+  const { errorId, requestId, ...body } = await res.json();
+  return { status: res.status, body, errorId, requestId };
 };
 const hidden = { error: 'The request could not be completed. Please try again.', code: 'internal-error' };
 
 try {
   const launch = await get('launch');
   assert.deepEqual([launch.status, launch.body], [503, { error: 'The agent could not be started.', code: 'launch-failed', id: 's-1' }]);
-  assert.ok(launch.requestId, 'the failure can still be found in the log');
+  assert.ok(launch.errorId, 'the failure can still be found in the log'); // not `requestId`: a caller sends its own
+  assert.equal(launch.requestId, undefined, 'an allow-listed failure must not answer with a requestId');
   assert.deepEqual((await get('delegation')).body, { error: 'Delegation journal unavailable.', code: 'delegation-unavailable' });
   assert.deepEqual((await get('outbox')).body, { error: 'Queued-prompt journal unavailable.', code: 'outbox-unavailable' });
   assert.deepEqual((await get('prepare')).body, { error: 'The target could not be inspected in time.', code: 'prepare-timeout', id: 's-3' });

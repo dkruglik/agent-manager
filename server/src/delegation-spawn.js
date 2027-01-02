@@ -11,7 +11,10 @@ import {logOnce,codeOf} from './log-once.js';
 const uuid=s=>typeof s==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
 const STATES=new Set(['creating','created','delegated','failed']);
 const valid=(r,name)=>r?.version===1 && uuid(r.id) && name===r.id+'.json' && STATES.has(r.state)
-  && ['parentId','key','textKey','sessionId'].every(k=>typeof r[k]==='string') && Number.isFinite(r.updatedAt);
+  && ['parentId','key','textKey','sessionId'].every(k=>typeof r[k]==='string') && Number.isFinite(r.updatedAt)
+  && (r.creation===undefined || validCreation(r.creation));
+// A repeat creates the session from these options.
+const validCreation=c=>c!==null && typeof c==='object' && !Array.isArray(c) && typeof c.cli==='string';
 
 /** The text with every creation option, in a fixed order: a repeat that asks for another agent is other work. */
 export const spawnKey=(text,options)=>hash(JSON.stringify([text,Object.keys(options).sort()

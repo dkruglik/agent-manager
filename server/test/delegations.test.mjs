@@ -1456,3 +1456,51 @@ test('a parent replaced after notify began is refused by the check inside the pa
  await pass(f,2000);
  assert.deepEqual([typed,refusal,f.d.jobs.get(id).state],[0,'delegation-stale','ready']);
 });
+
+// ---- why a queued job waits ---------------------------------------------------------------
+const queuedAs=async(f,id,at)=>{await pass(f,at);return [f.d.jobs.get(id).state,f.d.get(id,'parent').reason];};
+test('a queued job whose target shows a question says input-required, and delegation-busy once it works again',async t=>{
+ const {f,id}=await queuedSpawn(t);
+ f.state.target='input-required';assert.deepEqual(await queuedAs(f,id,10000),['dispatch-pending','input-required']);
+ f.state.target='working';assert.deepEqual(await queuedAs(f,id,20000),['dispatch-pending','delegation-busy']);
+ f.state.target='needs-input';assert.deepEqual(await queuedAs(f,id,30000),['dispatch-pending','input-required']);
+});
+test('a resting target without an empty prompt says input-not-ready, and is typed once it shows one',async t=>{
+ const {f,id,pane}=await queuedSpawn(t);f.state.target='waiting';
+ assert.deepEqual(await queuedAs(f,id,10000),['dispatch-pending','input-not-ready']);
+ assert.equal(onDisk(f,id).reason,'input-not-ready');
+ pane.ready=true;await pass(f,20000);assert.equal(f.counts().dispatches,1);
+});
+test('a job queued for a prompt that is not there yet does not claim the target is busy',async t=>{
+ const {f}=latePane(t);const id=await start(f);
+ assert.deepEqual([f.d.get(id,'parent').state,f.d.get(id,'parent').reason],['dispatch-pending','input-not-ready']);
+});
+test('a target that cannot be started says launch-failed, keeps the cause and is started again',async t=>{
+ const warned=capture(t);let starts=0,broken=true;
+ const {f,id,job}=await queuedSpawn(t,{ensureRunning:()=>{starts++;if(broken)throw Error('no libghostty here');}});
+ f.state.target='stopped';let at=job.dispatchRetryAt;
+ assert.deepEqual(await queuedAs(f,id,at),['dispatch-pending','launch-failed']);
+ assert.equal(onDisk(f,id).startError,'UNKNOWN');
+ assert.ok(warned.some(line=>line.includes('target') && line.includes('no libghostty here')),warned.join('\n'));
+ await pass(f,at+=backoffMs(1));assert.equal(starts,2,'retried as before');
+ assert.equal(warned.filter(line=>line.includes('no libghostty here')).length,1,'logged once');
+ broken=false;await pass(f,at+=backoffMs(2));
+ assert.deepEqual([f.d.get(id,'parent').reason,onDisk(f,id).startError],['input-not-ready',undefined]);
+});
+
+// ---- a quarantined delegation -------------------------------------------------------------
+test('a quarantined delegation answers its parent delegation-quarantined, another agent 404',async t=>{
+ const warned=capture(t);const f=fixture(t),id=await start(f),file=path.join(f.options.dir,id+'.json');
+ fs.writeFileSync(file,JSON.stringify({...JSON.parse(fs.readFileSync(file,'utf8')),targetIdentity:undefined}));
+ const d=f.create();
+ assert.throws(()=>d.get(id,'parent'),e=>e.code==='delegation-quarantined' && e.statusCode===409 && /read the target/.test(e.message));
+ assert.throws(()=>d.cancel(id,'parent'),{code:'delegation-quarantined'});
+ assert.throws(()=>d.get(id,'other'),{code:'not-found'});
+ assert.ok(warned.some(line=>line.includes('invalid-shape')));
+});
+test('a quarantined file whose parent cannot be known answers the code without detail',async t=>{
+ capture(t);const f=fixture(t),id=randomUUID();
+ fs.mkdirSync(f.options.dir,{recursive:true});fs.writeFileSync(path.join(f.options.dir,id+'.json'),'{not json');
+ const d=f.create();
+ assert.throws(()=>d.get(id,'parent'),e=>e.code==='delegation-quarantined' && e.message==='This delegation cannot be read.');
+});

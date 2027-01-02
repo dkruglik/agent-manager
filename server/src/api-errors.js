@@ -49,8 +49,9 @@ const hidden5xx = (body) => {
   return { error: 'The request could not be completed. Please try again.', code: 'internal-error', requestId: randomUUID(),
     ...(details ? { details } : {}) };
 };
+// `errorId`, not `requestId`: a caller sends a `requestId` of its own and reuses it to repeat a request.
 const public5xx = (body) => ({
-  error: body.error, code: body.code, requestId: randomUUID(),
+  error: body.error, code: body.code, errorId: randomUUID(),
   ...Object.fromEntries(PUBLIC_5XX_DATA.filter((key) => typeof body[key] === 'string').map((key) => [key, body[key]])),
 });
 

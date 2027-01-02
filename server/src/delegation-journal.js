@@ -30,12 +30,15 @@ const validJob=j=>STATES.has(j.state) && ['parentId','targetId','parentIdentity'
   && (j.state!=='dispatch-pending' || isStr(j.dispatchPayload))
   && j.evidence!==null && typeof j.evidence==='object' && !Array.isArray(j.evidence) && isNum(j.createdAt) && isNum(j.expiresAt);
 
-/** One journal file: `{job}`, or `{code}` for why it cannot be used. Never the content or a parse message, which quotes it. */
+/**
+ * One journal file: `{job}`, or `{code}` for why it cannot be used. Never the content or a parse message, which quotes it.
+ * `parentId` names the owner of a file that is this id's journal and only fails the shape check.
+ */
 function readJob(dir,name) {
   let j;
   try {j=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));} catch(e) {return {code:e instanceof SyntaxError?'invalid-json':codeOf(e).toLowerCase()};}
   if(j?.version!==1 || !uuid(j.id) || name!==j.id+'.json')return {code:'invalid-journal'};
-  return validJob(j) ? {job:j} : {code:'invalid-shape'};
+  return validJob(j) ? {job:j} : {code:'invalid-shape',parentId:isStr(j.parentId) ? j.parentId : null};
 }
 
 // Left by a write the process did not finish. A younger one may belong to a write still in flight.
@@ -49,16 +52,16 @@ export function removeOldTmp(dir,names) {
 
 /**
  * Every usable job on disk, with the signature of what is written for it. A file that cannot be
- * used is left in place and its id goes into `quarantined`, so it stays reserved. A folder that
+ * used is left in place and its id goes into `quarantined` (id to owner, or null), so it stays reserved. A folder that
  * cannot be listed throws.
  */
 export function loadJournal(dir) {
-  const started=Date.now(),jobs=new Map(),written=new Map(),quarantined=new Set();
+  const started=Date.now(),jobs=new Map(),written=new Map(),quarantined=new Map();
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   const names=fs.readdirSync(dir);
   for(const name of names.filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))) {
-    const {job,code}=readJob(dir,name);
-    if(code){quarantined.add(name.slice(0,-5));console.warn(`[delegations] quarantined ${name}: ${code}`);continue;}
+    const {job,code,parentId=null}=readJob(dir,name);
+    if(code){quarantined.set(name.slice(0,-5),parentId);console.warn(`[delegations] quarantined ${name}: ${code}`);continue;}
     jobs.set(job.id,job);written.set(job.id,writtenAs(job));
   }
   removeOldTmp(dir,names);

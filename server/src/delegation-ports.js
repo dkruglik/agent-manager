@@ -8,6 +8,7 @@ import {delegationResultText} from './delegations.js';
 import {reserve,moveReservation,spawnKey} from './delegation-spawn.js';
 import {jobKey,checkInput} from './delegation-text.js';
 import {logOnce,codeOf} from './log-once.js';
+import {logStartFailure} from './delegation-dispatch.js';
 import {notifyOnce} from './delegation-delivery.js';
 
 const BYTES=/[\x00-\x1f\x7f\[\]]/g;
@@ -116,8 +117,13 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
   const running=new Map(); // requestId -> {parentId, key, done}
   const now=()=>delegations.now();
   const move=(r,state,error)=>moveReservation(delegations.spawns,r,state,now(),error);
+  // A note on a reservation that has its answer already: a lost write is logged and never replaces that answer.
+  const record=(r,state,error)=>{
+    try {return move(r,state,error);}
+    catch(e) {logOnce('delegation-spawn-save:'+r.id+':'+codeOf(e),e,{scope:'delegations',id:r.id});return r;}
+  };
   const conflict=()=>spawnError(409,'delegation-conflict','This requestId belongs to different work.');
-  const sessionGone=r=>{if(!isDeleting(r.sessionId))move(r,'failed','spawn-session-gone');return spawnError(409,'spawn-session-gone','The spawned agent no longer exists.',{id:r.sessionId});};
+  const sessionGone=r=>{if(!isDeleting(r.sessionId))record(r,'failed','spawn-session-gone');return spawnError(409,'spawn-session-gone','The spawned agent no longer exists.',{id:r.sessionId});};
   const live=id=>{const s=getSession(id);return s && !s.archivedAt && !isDeleting(id) ? s : null;};
   const answer=(r,delegation)=>({sessionId:r.sessionId,session:getSession(r.sessionId) ?? null,delegation});
   // A session being deleted is gone for a spawn; the reservation fails only once its record is, as a delete can be refused.
@@ -137,16 +143,15 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
     if(!live(r.sessionId))throw sessionGone(r);
     try {await ensureRunning(r.sessionId);}
     catch(e) {
-      move(r,'failed',codeOf(e));
-      logOnce('delegation-spawn-launch:'+r.id+':'+codeOf(e),e,{scope:'delegations',id:r.id,targetId:r.sessionId});
+      logStartFailure('delegation-spawn-launch:'+r.id+':'+codeOf(e),e,{scope:'delegations',id:r.id,targetId:r.sessionId});
+      record(r,'failed',codeOf(e));
       throw spawnError(503,'launch-failed','The agent could not be started.',{id:r.sessionId});
     }
     await waitForPrompt(r);
     let delegation;
     try {delegation=await delegations.create(parentId,r.sessionId,{requestId,text});}
     catch(e) {throw withId(e,r.sessionId);}
-    // The job exists: a lost write here is repaired by the next repeat.
-    try {move(r,'delegated');} catch(e) {logOnce('delegation-spawn-save:'+r.id+':'+codeOf(e),e,{scope:'delegations',id:r.id});}
+    record(r,'delegated'); // the job exists: a lost write is repaired by the next repeat
     return answer(r,delegation);
   }
 
@@ -158,10 +163,11 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
     if(r){
       const job=delegations.jobs.get(requestId);
       if(job?.targetId===r.sessionId && job.parentId===parentId){
-        if(r.state!=='delegated')r=move(r,'delegated');
+        if(r.state!=='delegated')r=record(r,'delegated');
         return answer(r,delegations.get(requestId,parentId));
       }
-      if(r.state==='failed')throw spawnError(409,'spawn-failed','The first attempt failed; a new task needs a new requestId.',{id:r.sessionId,launchCode:r.error});
+      // `launchCode` says why a start failed; a session that went away had started.
+      if(r.state==='failed')throw spawnError(409,'spawn-failed','The first attempt failed; a new task needs a new requestId.',{id:r.sessionId,...(r.error!=='spawn-session-gone' ? {launchCode:r.error} : {})});
       if(r.state==='delegated')return answer(r,{id:requestId,state:'unknown'});
       if(r.state==='creating' && getSession(r.sessionId))r=move(r,'created');
       if(r.state==='created')return deliver(r,parentId,requestId,text);

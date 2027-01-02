@@ -69,7 +69,16 @@ export class Delegations {
     if(this.claimedElsewhere(requestId))throw fail('delegation-conflict','This requestId belongs to a queued prompt.');
   }
   hasActive(parentId,targetId) {return [...this.jobs.values()].some(j=>j.parentId===parentId && j.targetId===targetId && !terminal.has(j.state));}
-  get(id,parentId) {const j=this.jobs.get(id);if(!j || j.parentId!==parentId)throw new ApiError(404,'not-found','Delegation not found.');return this.view(j);}
+  get(id,parentId) {
+    const j=this.jobs.get(id);
+    if(j?.parentId===parentId)return this.view(j);
+    // A damaged journal is no proof that nothing was sent: its parent must not be told there is no such job.
+    const owner=this.quarantined.get(id);
+    if(!j && this.quarantined.has(id) && (owner===null || owner===parentId))
+      throw fail('delegation-quarantined',owner===null ? 'This delegation cannot be read.'
+        : 'The journal file of this delegation cannot be used. The task may already have reached the target: read the target before sending it again.');
+    throw new ApiError(404,'not-found','Delegation not found.');
+  }
   // A Cursor pane's chat id (sessionUuid) changes when AM follows the turn's marker into a
   // new chat or re-pins the pane. That is the same pane, so it must not stale the job; the
   // chat move itself is judged by the cursor evidence (`target-chat-changed`).
@@ -105,7 +114,7 @@ export class Delegations {
       // job; the tick pins and types later.
       const late=!prepared.busy && latePin(prepared),gate=late ? {promptGated:true} : {};
       if(prepared.busy || ((own || late) && this.promptReady?.(targetId)!==true)){
-        const at=this.now(),q={version:1,id:requestId,key,...spawned,...gate,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:null,evidence:{},state:'dispatch-pending',reason:'delegation-busy',dispatchAttempt:0,dispatchPayload:payload,dispatchRetryAt:at+backoffMs(1),createdAt:at,expiresAt:at+86400000,callbackId:randomUUID()};
+        const at=this.now(),q={version:1,id:requestId,key,...spawned,...gate,parentId,targetId,parentIdentity,targetIdentity,cli:prepared.cli,...(prepared.tier==='state'?{tier:'state'}:{}),expectedHash:null,evidence:{},state:'dispatch-pending',reason:prepared.busy ? 'delegation-busy' : 'input-not-ready',dispatchAttempt:0,dispatchPayload:payload,dispatchRetryAt:at+backoffMs(1),createdAt:at,expiresAt:at+86400000,callbackId:randomUUID()};
         if(!this.valid(q))throw fail('delegation-stale','Session identity changed.');
         this.save(q);return this.view(q);
       }

@@ -252,3 +252,47 @@ test('the tick prunes a reservation 30 days after its last change, and a launch 
   assert.equal(f.d.spawns.rows.size, 0);
   assert.equal(fs.existsSync(path.join(f.dir, 'spawn', f.requestId + '.json')), false);
 });
+
+// ---- a reservation that cannot be written never hides the answer -------------------------
+/** Every reservation write from now on fails, as a full disk would. */
+const fullDisk = (t, f) => {
+  const rename = fs.renameSync, warned = [];
+  t.mock.method(fs, 'renameSync', (from, to) => { if (f.full && String(to).includes(`${path.sep}spawn${path.sep}`)) throw Object.assign(Error('disk full'), { code: 'ENOSPC' }); return rename(from, to); });
+  t.mock.method(console, 'warn', (...a) => warned.push(a.join(' ')));
+  return warned;
+};
+
+test('a failed launch is answered and logged with its cause although the reservation cannot be written', async (t) => {
+  const f = fixture(t); const warned = fullDisk(t, f);
+  Object.defineProperty(f, 'launchError', { get: () => { f.full = true; return Error('libghostty unavailable'); } });
+  await assert.rejects(f.call(), (e) => e.code === 'launch-failed' && e.statusCode === 503 && e.data.id === 'kid-1');
+  assert.ok(warned.some((line) => line.includes('kid-1') && line.includes('libghostty unavailable')), warned.join('\n'));
+  assert.ok(warned.some((line) => line.includes('delegation-spawn-save') && line.includes('ENOSPC')), warned.join('\n'));
+});
+
+test('a gone session is answered although the reservation cannot be written', async (t) => {
+  const f = fixture(t); fullDisk(t, f); f.seed('created'); f.boot(); f.full = true;
+  await assert.rejects(f.call(), code('spawn-session-gone'));
+});
+
+test('a repeat answers the job although the delegated write fails again', async (t) => {
+  const f = fixture(t); await f.call(); fullDisk(t, f);
+  const s = loadReservations(path.join(f.dir, 'spawn')); moveReservation(s, s.rows.get(f.requestId), 'created', 1000);
+  f.boot(); f.full = true;
+  assert.equal((await f.call()).delegation.id, f.requestId);
+});
+
+test('a repeat after a gone session never reports spawn-session-gone as a launch code', async (t) => {
+  const f = fixture(t); f.seed('created'); f.boot();
+  await assert.rejects(f.call(), code('spawn-session-gone'));
+  await assert.rejects(f.call(), (e) => e.code === 'spawn-failed' && e.data.id === 'kid-9' && !('launchCode' in e.data));
+});
+
+test('a reservation whose creation options are damaged is quarantined', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const f = fixture(t), dir = path.join(f.dir, 'spawn');
+  const row = (creation) => { const id = randomUUID(); reserve(loadReservations(dir), { id, parentId: 'parent', key: 'k', textKey: 't', sessionId: 's', creation }, 1000); return id; };
+  const bad = [null, 'text', ['claude'], {}, { cli: 7 }].map(row), good = row({ cli: 'claude', path: 'p' });
+  const loaded = loadReservations(dir);
+  assert.deepEqual([[...loaded.quarantined].sort(), [...loaded.rows.keys()]], [bad.sort(), [good]]);
+});

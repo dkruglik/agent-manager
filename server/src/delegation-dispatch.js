@@ -174,6 +174,21 @@ export const latePin=p=>p.cli==='claude' && !!p.cursor?.chat && !p.cursor.file;
 // prompt (F7), never one that is merely quiet.
 const promptMissing=(d,j)=>!!(j.spawned || j.promptGated) && d.promptReady?.(j.targetId)!==true;
 
+/**
+ * A target that could not be started, logged once per key with its cause. The message is a launch error, as the
+ * `[launch]` line of a plain spawn prints it: a start types no prompt.
+ */
+export function logStartFailure(key,e,ctx) {
+  if(logOnce(key,e,ctx))console.warn(`[delegations] could not start ${ctx.targetId}: ${e?.message}`);
+}
+
+// Why a queued job waits, when the target is not simply working. A change is written at once.
+const GATE_REASONS=new Set(['input-required','input-not-ready','launch-failed']);
+function waitsFor(d,j,reason) {
+  if(j.state!=='dispatch-pending' || j.reason===reason)return;
+  j.reason=reason;d.save(j);
+}
+
 // A stopped gated target is started and typed into on a later pass. Each start counts as a dispatch attempt with
 // its backoff, so a pane that exits at once is not started on every tick.
 async function startGated(d,j) {
@@ -181,17 +196,26 @@ async function startGated(d,j) {
   d.assertWritable();
   j.dispatchAttempt=(j.dispatchAttempt||0)+1;j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);d.save(j);
   try {await d.ensureRunning(j.targetId);}
-  catch(e) {logOnce('delegation-start:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id,targetId:j.targetId});}
+  catch(e) {
+    logStartFailure('delegation-start:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id,targetId:j.targetId});
+    j.startError=codeOf(e);waitsFor(d,j,'launch-failed');return;
+  }
+  delete j.startError;waitsFor(d,j,'input-not-ready');
 }
 
 /** The tick's re-dispatch of a `dispatch-pending` job. Never types after expiry or when the target is not resting. */
 export async function redispatch(d,j) {
   if(d.now()>=j.expiresAt || d.now()<(j.dispatchRetryAt||0) || d.attemptingElsewhere(j.targetId))return;
   const state=await d.state(j.targetId);
-  if(!['waiting','idle','stopped','unloaded'].includes(state))return;
+  if(!['waiting','idle','stopped','unloaded'].includes(state)){
+    if(state==='input-required' || state==='needs-input')waitsFor(d,j,'input-required');
+    else if(state==='working' && GATE_REASONS.has(j.reason))waitsFor(d,j,'delegation-busy');
+    return;
+  }
   if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || d.creating.has(j.targetId) || d.attemptingElsewhere(j.targetId) || !d.valid(j))return;
   if(promptMissing(d,j)){ // without both ports nothing can show the prompt: the job waits for its expiry
     if((state==='stopped' || state==='unloaded') && d.promptReady && d.ensureRunning)await startGated(d,j);
+    else waitsFor(d,j,'input-not-ready');
     return;
   }
   d.assertWritable();
@@ -201,7 +225,7 @@ export async function redispatch(d,j) {
   await detach(d,(async()=>{
     try {
       if(!await repin(d,j,payload))return;
-      if(promptMissing(d,j))d.save(j); // the re-pin turned out late: remembered for the next pass and a restart
+      if(promptMissing(d,j)){j.reason='input-not-ready';d.save(j);} // the re-pin turned out late: remembered for the next pass and a restart
       else await attemptDispatch(d,j,payload);
     }
     catch(e) {
