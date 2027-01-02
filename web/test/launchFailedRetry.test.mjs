@@ -60,6 +60,45 @@ try {
   await check('the session is not discarded after the retry', async () => {
     assert.ok((await server.api('/api/sessions')).some((s) => s.id === kept.id));
   });
+
+  // The modal does not trap focus, so a trace pane behind it can still hand over.
+  await check('a handover after a failed launch does not prompt the failed agent', async () => {
+    const other = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    const made = [];
+    const sent = [];
+    await other.route('**/api/sessions', async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.continue();
+      const session = await server.api('/api/sessions', 'POST', { name: `failed-${made.length}`, cli: 'claude' });
+      made.push(session.id);
+      return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({
+        error: 'The agent could not be started.', code: 'launch-failed', id: session.id,
+      }) });
+    });
+    await other.route('**/api/sessions/*/input', (route) => {
+      sent.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+    });
+    await other.goto(server.origin);
+    await other.locator('.name').getByText('trace', { exact: true }).click();
+    const handover = other.locator('[title="Continue from this trace in a new agent"]');
+    await handover.waitFor({ timeout: 10000 });
+    await other.locator('[title="New agent or group"]').click();
+    await other.locator('.quick-cli[title^="Claude"]').click();
+    const box = other.locator('textarea.quick-prompt');
+    await box.fill('first task');
+    const go = other.getByRole('button', { name: 'Create & send', exact: true });
+    await go.click();
+    await other.getByText('Retry will reuse it').waitFor({ timeout: 5000 });
+    await handover.focus();
+    await other.keyboard.press('Enter');
+    await other.waitForFunction(() => document.querySelector('textarea.quick-prompt')?.value.includes('session traces'), null, { timeout: 5000 });
+    await go.click();
+    await other.waitForTimeout(1000);
+    assert.deepEqual(sent, [], 'the handover prompt went to the failed agent');
+    assert.equal(made.length, 2, `${made.length} sessions created`);
+    await other.close();
+  });
 } finally {
   await browser.close();
   await server.stop();

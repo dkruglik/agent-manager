@@ -465,6 +465,9 @@ export default function Sidebar({
     try {
       setQuickError(null);
       const loc = await onTraceHandover(s.id);
+      // A handover is new work: it must not be sent to the agent an earlier
+      // attempt prepared, or one whose launch failed.
+      resetQuickTarget();
       const selected = quickable.find((c) => c.available && c.ready)
         || quickable.find((c) => c.available);
       setQuickCli(selected?.id || null);
@@ -678,9 +681,9 @@ export default function Sidebar({
         {/* Outside the hover strip, so it stays readable without the pointer on the row. */}
         {deleting ? <span className="deleting">Deleting…</span> : <span className="age">{fmtAgo(ages?.[s.id])}</span>}
         {/* One button on a live row, and it files the agent away. Start was the
-            row's own onClick spelled twice; stop went because an idle CLI costs
-            nothing and a runaway one is interrupted in its pane, where Ctrl-C
-            has the CLI's own semantics. A remote agent keeps its connection
+            row's own onClick spelled twice; stop went because an idle CLI can be
+            left running (Settings can stop idle ones) and a runaway one is
+            interrupted in its pane, where Ctrl-C has the CLI's own semantics. A remote agent keeps its connection
             pair: that is a line to another machine, not a local process. */}
         <span className="row-actions">
           {isRemote(s.cli) && (
