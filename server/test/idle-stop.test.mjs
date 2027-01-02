@@ -190,6 +190,7 @@ test('a stop whose kill failed is not logged as stopped', (t) => {
   assert.equal(x.lines.length, 1);
   assert.doesNotMatch(x.lines[0], /stopped/);
   assert.match(x.lines[0], /s1 .*kill-failed/);
+  assert.doesNotMatch(x.lines[0], /kept/, 'the sweep still ends the pane');
 });
 
 test('the transcript is looked up only for a pane nothing in memory keeps', (t) => {

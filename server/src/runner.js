@@ -4090,6 +4090,8 @@ const SWEEP_POLL_MS = 100;
 const SWEEP_CONFIRM_MS = 2000;
 /** How often a sweep tries a listing of /proc before it takes it as failed. */
 const LIST_TRIES = 3;
+/** The wait between those tries. */
+const LIST_RETRY_MS = 50;
 const MAX_RUN_IDS = 20;
 const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); }) };
 
@@ -4117,6 +4119,13 @@ function recordRunId(id, runId) {
 const procListable = () => fs.existsSync(testPorts.procRoot || '/proc');
 
 const pending = new Map(); // session id -> Set of sweeps still running
+// What still ran when a sweep gave up, by session: each member with its pid and start time. One
+// without the marker is found by no later listing, so the next sweep starts from these. In memory only.
+const survivors = new Map(); // session id -> Map `pid:start` -> member
+function keepSurvivors(id, known, procRoot) {
+  const alive = new Map([...(survivors.get(id) || []), ...known].filter(([, m]) => memberAlive(m, procRoot)));
+  if (alive.size) survivors.set(id, alive); else survivors.delete(id);
+}
 /** The sweeps of this session that have not finished; none of them rejects. */
 export function pendingSweeps(id) {
   return [...(pending.get(id) || [])];
@@ -4147,10 +4156,10 @@ export function sweepLaunches(session, runIds, root = null, {
   const listNow = () => launchProcesses({ runIds: ids, rootPid: root?.pid, rootStart: root?.start, exclude, protect, procRoot });
   let listFailed = false;
   // Null when every try failed; said once for the whole sweep.
-  const tryList = () => {
-    for (let left = LIST_TRIES; left; left--) {
+  const tryList = async (tries = LIST_TRIES) => {
+    for (let left = tries; left; left--) {
       try { return listNow(); } catch (e) {
-        if (left === 1 && !listFailed) { listFailed = true; failed(e); }
+        if (left === 1) { if (!listFailed) { listFailed = true; failed(e); } } else await clock.sleep(LIST_RETRY_MS);
       }
     }
     return null;
@@ -4169,46 +4178,73 @@ export function sweepLaunches(session, runIds, root = null, {
     return added;
   };
   const terminate = (members) => {
-    for (const m of members) if (m.pid !== root?.pid) signal(m.pid, 'SIGTERM');
+    for (const m of members) {
+      if (m.pid === root?.pid || (m.carried && !stillMember(m, { procRoot }))) continue;
+      signal(m.pid, 'SIGTERM');
+    }
   };
   const groupAlive = (pgid) => {
     try { kill(-pgid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
   };
 
   const started = clock.now();
-  const first = tryList();
+  // Only the start and uid of a carried member can be checked again, as for one found by descent.
+  for (const [key, m] of survivors.get(session.id) || []) known.set(key, { ...m, carried: true, descent: true });
+  // The first try runs before this returns: a listing made after the hangup may find less.
+  let first = null;
+  try { first = listNow(); } catch {}
   if (first) merge(first);
   // The runner hangs up through its pty; otherwise only a root the listing accepted is signalled.
-  try {
-    if (root?.hangup) root.hangup();
-    else if (first?.root) signal(first.root, 'SIGHUP');
-  } catch (e) { failed(e); }
-  if (!first) return Promise.resolve(); // nothing listed: the ids stay for the next sweep
-  terminate(known.values());
+  const hangupRoot = (listing) => {
+    try {
+      if (root?.hangup) root.hangup();
+      else if (listing?.root) signal(listing.root, 'SIGHUP');
+    } catch (e) { failed(e); }
+  };
+  if (first || root?.hangup) hangupRoot(first);
+  if (first) terminate(known.values());
 
   const escalation = stopEscalateMs();
   const detached = Math.max(escalation, detachedFloorMs);
   const killTimes = root ? [...new Set([escalation, detached])] : [detached];
+  const killed = new Set(); // the known members a SIGKILL was sent to, also with their group
   const forceKill = (listing, groupOnly) => {
     const pgid = listing.root;
-    if (pgid && !listing.keepGroup && listing.members.some((m) => m.group) && groupAlive(pgid)) signal(-pgid, 'SIGKILL');
-    for (const m of known.values()) {
+    if (pgid && !listing.keepGroup && listing.members.some((m) => m.group) && groupAlive(pgid)) {
+      signal(-pgid, 'SIGKILL');
+      for (const m of listing.members) if (m.group) killed.add(`${m.pid}:${m.start}`);
+    }
+    for (const [key, m] of known) {
       if (groupOnly && procStat(m.pid, procRoot)?.pgrp !== root.pid) continue;
-      if (stillMember(m, { rootPid: pgid, procRoot })) signal(m.pid, 'SIGKILL');
+      if (stillMember(m, { rootPid: pgid, procRoot })) { killed.add(key); signal(m.pid, 'SIGKILL'); }
     }
   };
   const anyAlive = () => [...known.values()].some((m) => memberAlive(m, procRoot));
+  // Pid and command name only: a command line may hold secrets.
+  const reportLeft = () => {
+    const left = [...known].filter(([, m]) => memberAlive(m, procRoot));
+    if (!left.length) return failed('cannot tell that every process ended, keeping the launch ids');
+    const names = left.map(([, m]) => `${m.pid} (${String(m.comm ?? '?').replace(/[\x00-\x1f\x7f]/g, '?')})`).join(', ');
+    const after = left.every(([key]) => killed.has(key)) ? ' after SIGKILL' : '';
+    failed(`processes still run${after}, keeping the launch ids: ${names}`);
+  };
+  const nothingLeft = (listing) => !!listing && !listing.members.length && !listing.unsure && !anyAlive();
   // A SIGKILL proves nothing: it may have failed, the process may sleep uninterruptibly, or it
   // forked just before. False when something may still run.
   const confirm = async () => {
     for (const end = clock.now() + SWEEP_CONFIRM_MS; ;) {
-      const listing = tryList();
-      if (listing) merge(listing);
-      if (listing && !listing.members.length && !anyAlive()) return true;
-      if (clock.now() >= end) break;
+      const last = clock.now() >= end;
+      // While a known member runs it is enough to poll those: /proc is listed once they ended,
+      // and at the end of the wait for what else there is.
+      if (last || !anyAlive()) {
+        const listing = await tryList();
+        if (listing) merge(listing);
+        if (nothingLeft(listing)) return true;
+        if (last) break;
+      }
       await clock.sleep(SWEEP_POLL_MS);
     }
-    failed('processes still run after SIGKILL, keeping the launch ids');
+    reportLeft();
     return false;
   };
   // Waits until `at` ms after the start. True when every process ended before that.
@@ -4218,29 +4254,39 @@ export function sweepLaunches(session, runIds, root = null, {
       if (clock.now() - started >= at) return false;
       if (anyAlive()) continue;
       // Before finishing: a shutdown handler may have started something new.
-      const listing = tryList();
+      const listing = await tryList();
       if (!listing) continue;
       terminate(merge(listing));
-      if (!listing.members.length) return true;
+      if (nothingLeft(listing)) return true;
     }
   };
   // Without a listing the members already known are still killed; the group as a whole is not,
   // since nothing says who is in it now.
-  const killDue = () => {
-    const listing = tryList() || { root: first.root, members: [], spared: new Set(), keepGroup: true };
+  const killDue = async () => {
+    const listing = await tryList() || { root: first.root, members: [], spared: new Set(), keepGroup: true };
     merge(listing);
     forceKill(listing, clock.now() - started < detached);
   };
   // True once nothing of the launches can still run.
   const run = async () => {
-    if (!known.size && !(first.root && groupAlive(first.root))) return true;
+    if (!first) {
+      // The first listing failed: try again before giving up, then go on as if it had been the first.
+      await clock.sleep(LIST_RETRY_MS);
+      first = await tryList(LIST_TRIES - 1);
+      if (!root?.hangup) hangupRoot(first);
+      if (!first) return false; // nothing listed: the ids stay for the next sweep
+      merge(first);
+      terminate(known.values());
+    }
+    if (!known.size && !first.unsure && !(first.root && groupAlive(first.root))) return true;
     for (const at of killTimes) {
       if (await endedBefore(at)) return true;
-      killDue();
+      await killDue();
     }
     return confirm();
   };
   const done = run().then((gone) => {
+    keepSurvivors(session.id, known, procRoot);
     if (!gone) return;
     const record = list().find((s) => s.id === session.id);
     if (record) update(session.id, { lastRunIds: recordedRunIds(record).filter((id) => !ids.includes(id)) });
@@ -4343,6 +4389,7 @@ async function swept(id) {
 function forget(id) {
   launched.delete(id);
   pinWarnLast.delete(id);
+  survivors.delete(id);
 }
 
 /**

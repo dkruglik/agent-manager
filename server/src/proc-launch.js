@@ -8,23 +8,38 @@ import { codeOf, logOnce } from './log-once.js';
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isRunId = (id) => typeof id === 'string' && RUN_ID.test(id);
 
-// An entry that cannot be read counts as absent. That is expected of a process that just ended
-// (ENOENT, ESRCH) and of one we may not look into (EACCES); anything else is said once.
-const GONE_OR_CLOSED = new Set(['ENOENT', 'ESRCH', 'EACCES']);
+// A listing takes an entry it cannot read for absent. That is expected of a process that just ended
+// (ENOENT, ESRCH) and of one we may not look into (EACCES); anything else is said once, and counted,
+// so the listing can say that it may have missed one.
+const GONE = new Set(['ENOENT', 'ESRCH']);
+const GONE_OR_CLOSED = new Set([...GONE, 'EACCES']);
+let missed = 0;
 function unreadable(e, absent) {
-  if (!GONE_OR_CLOSED.has(e?.code)) logOnce(`proc-unreadable ${codeOf(e)}`, e, { scope: 'sweep' });
+  if (!GONE_OR_CLOSED.has(e?.code)) { missed++; logOnce(`proc-unreadable ${codeOf(e)}`, e, { scope: 'sweep' }); }
   return absent;
 }
+/** A process that may or may not be there: it must neither count as ended nor be signalled. */
+const CANNOT_TELL = Symbol('cannot tell');
 
 // comm may itself contain spaces and parens, so parse after the LAST ')'. Without a readable
-// start time a process cannot be told from a later one with its pid, so it reads as absent.
-export function procStat(pid, procRoot = '/proc') {
+// start time a process cannot be told from a later one with its pid.
+function readStat(pid, procRoot) {
   let raw;
-  try { raw = fs.readFileSync(`${procRoot}/${pid}/stat`, 'utf8'); } catch (e) { return unreadable(e, null); }
+  try { raw = fs.readFileSync(`${procRoot}/${pid}/stat`, 'utf8'); } catch (e) {
+    unreadable(e);
+    return GONE.has(e?.code) ? null : CANNOT_TELL;
+  }
   const f = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
   const [state, ppid, pgrp, sid] = [f[0], Number(f[1]), Number(f[2]), Number(f[3])];
-  if (!/^\d+$/.test(f[19] || '') || ![ppid, pgrp, sid].every(Number.isInteger)) return null;
-  return { state, ppid, pgrp, sid, start: f[19] };
+  if (!/^\d+$/.test(f[19] || '') || ![ppid, pgrp, sid].every(Number.isInteger)) return CANNOT_TELL;
+  const comm = raw.slice(raw.indexOf('(') + 1, raw.lastIndexOf(')'));
+  return { state, ppid, pgrp, sid, start: f[19], comm };
+}
+
+/** The stat of a process, or null when it has ended or cannot be identified. */
+export function procStat(pid, procRoot = '/proc') {
+  const s = readStat(pid, procRoot);
+  return s === CANNOT_TELL ? null : s;
 }
 
 const dead = (s) => s.state === 'Z' || s.state === 'X' || s.state === 'x';
@@ -68,12 +83,14 @@ function withDescendants(roots, children) {
  * One pass over /proc. Members are own-user, live processes that carry one of `runIds`, or, when
  * the root is given with its start time, sit in its group or session or descend from it.
  * `spared` are the excluded and protected pids; `keepGroup` says the root's group holds a
- * process that must not be signalled, so the group is never signalled as a whole.
+ * process that must not be signalled, so the group is never signalled as a whole; `unsure` says an
+ * entry could not be read for a reason that does not show the process ended.
  * Throws when /proc itself cannot be listed.
  */
 export function launchProcesses({
   runIds = [], rootPid, rootStart, exclude = sweepExclude, protect = [], procRoot = '/proc', uid = process.getuid?.(),
 } = {}) {
+  const missedBefore = missed;
   const all = new Map();
   for (const name of fs.readdirSync(procRoot)) {
     if (!/^\d+$/.test(name)) continue;
@@ -97,7 +114,7 @@ export function launchProcesses({
     if (pid <= 1 || dead(s)) continue;
     if (!ownedBy(pid, uid, procRoot)) { foreign.add(pid); continue; }
     const member = {
-      pid, start: s.start, pgrp: s.pgrp,
+      pid, start: s.start, pgrp: s.pgrp, comm: s.comm,
       marker: markerOf(pid, wanted, procRoot),
       group: !!root && s.pgrp === root,
       session: !!root && s.sid === root,
@@ -112,13 +129,18 @@ export function launchProcesses({
   const excluded = withDescendants(found.filter((m) => exclude.some((p) => m.cmdline.match(p))).map((m) => m.pid), children);
   const spared = new Set([...excluded, ...protectedPids(protect, all)]);
   const keepGroup = !!root && [...all].some(([pid, s]) => s.pgrp === root && !dead(s) && (spared.has(pid) || foreign.has(pid)));
-  return { members: found.filter((m) => !spared.has(m.pid)), spared, keepGroup, root };
+  return { members: found.filter((m) => !spared.has(m.pid)), spared, keepGroup, root, unsure: missed > missedBefore };
 }
 
-/** Is this very process (same pid and start time) still running? A zombie is not. */
+const isSame = (s, member) => !!s && s.start === member.start && !dead(s);
+
+/**
+ * May this very process (same pid and start time) still be running? A zombie is not. One that cannot
+ * be read for another reason than having ended counts as running.
+ */
 export function memberAlive(member, procRoot = '/proc') {
-  const s = procStat(member.pid, procRoot);
-  return !!s && s.start === member.start && !dead(s);
+  const s = readStat(member.pid, procRoot);
+  return s === CANNOT_TELL || isSame(s, member);
 }
 
 /**
@@ -127,7 +149,7 @@ export function memberAlive(member, procRoot = '/proc') {
  * again once the root has exited, and the group is not compared.
  */
 export function stillMember(member, { rootPid, procRoot = '/proc', uid = process.getuid?.() } = {}) {
-  if (!memberAlive(member, procRoot) || !ownedBy(member.pid, uid, procRoot)) return false;
+  if (!isSame(procStat(member.pid, procRoot), member) || !ownedBy(member.pid, uid, procRoot)) return false;
   if (member.group || member.descent) return true;
   if (member.marker && markerOf(member.pid, new Map([[`AM_LAUNCH=${member.marker}`, member.marker]]), procRoot)) return true;
   return member.session && procStat(member.pid, procRoot)?.sid === rootPid;

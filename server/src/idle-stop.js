@@ -94,7 +94,8 @@ export function createIdleStop({settings,sessions,ports,stop,log=console.log,tim
     if(verdict.code)failed(s.id,verdict.code);
     if(!verdict.stop)return;
     const outcome=stop(s.id);
-    if(outcome==='kill-failed')failed(s.id,outcome);
+    // The stop went on all the same: its sweep ends the processes the pane's own kill did not.
+    if(outcome==='kill-failed')log(`[idle-stop] ${s.id} kill-failed: the pane's own kill threw, the sweep of its processes goes on`);
     else log(`[idle-stop] stopped ${s.id} after ${after} idle (${outcome})`);
   }
   async function sweep() {

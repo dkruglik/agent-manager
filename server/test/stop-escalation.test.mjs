@@ -536,6 +536,153 @@ test('an entry of /proc that cannot be read is logged once, unless it ended or i
   assert.match(lines[0], /EIO/);
 });
 
+// ---------- what cannot be read, and what outlives a sweep ----------
+
+const STAT = (proc, pid) => (target) => target === `${proc.dir}/${pid}/stat`;
+
+/** The sweep of `runIds` over a fake /proc, with its warnings. */
+async function sweptOver(proc, s, port, root = null, extra = {}) {
+  const lines = await warnings(() => runner.sweepLaunches(s, [ID], root, { procRoot: proc.dir, kill: port.kill, clock: port.clock, ...extra }));
+  return { ids: idsOf(s), lines, signals: port.sent.map((e) => [e.target, e.signal]) };
+}
+
+test('an entry that cannot be read is not taken for an ended process, and is not signalled', async () => {
+  const { memberAlive, stillMember } = await import('../src/proc-launch.js');
+  const proc = fakeProc({ 100001: marked });
+  const member = { pid: 100001, start: '500', descent: true };
+  for (const code of ['ENOENT', 'ESRCH', 'EIO', 'EMFILE']) {
+    await failing('readFileSync', code, STAT(proc, 100001), async () => {
+      assert.equal(memberAlive(member, proc.dir), !['ENOENT', 'ESRCH'].includes(code), `alive: ${code}`);
+      assert.equal(stillMember(member, { procRoot: proc.dir }), false, `identified: ${code}`);
+    });
+  }
+});
+
+test('a moment in which a member cannot be read does not end the sweep', async () => {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill();
+  const s = session([ID]);
+  let got;
+  await failing('readFileSync', 'EIO', (target) => STAT(proc, 100001)(target) && port.clock.now() > 0 && port.clock.now() < 1000,
+    async () => { got = await sweptOver(proc, s, port); });
+  assert.deepEqual(got.signals, [[100001, 'SIGTERM'], [100001, 'SIGKILL']]);
+  assert.deepEqual(got.ids, [ID]);
+});
+
+test('a member that stays unreadable is not signalled again and keeps the ids', async () => {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill();
+  const s = session([ID]);
+  let got;
+  await failing('readFileSync', 'EMFILE', (target) => STAT(proc, 100001)(target) && port.clock.now() > 0,
+    async () => { got = await sweptOver(proc, s, port); });
+  assert.deepEqual(got.signals, [[100001, 'SIGTERM']]);
+  assert.deepEqual(got.ids, [ID]);
+  assert.doesNotMatch(got.lines.join('\n'), /SIGKILL/, 'none was sent');
+});
+
+test('a process whose environment cannot be read at a listing keeps the ids', async () => {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill();
+  const s = session([ID]);
+  let got;
+  await failing('readFileSync', 'EMFILE', (target) => target === `${proc.dir}/100001/environ`,
+    async () => { got = await sweptOver(proc, s, port); });
+  assert.deepEqual([got.signals, got.ids], [[], [ID]]);
+});
+
+/** A root and an unmarked member of its group: only the root rules find it, and only while the root is swept. */
+function unmarkedSurvivor() {
+  const proc = fakeProc({ 100009: marked, 100003: { ppid: 100009, pgrp: 100009, sid: 100009 } });
+  const port = fakeKill();
+  const root = { pid: 100009, start: '500', hangup: () => proc.remove(100009) };
+  return { proc, port, root, s: session([ID]) };
+}
+
+test('a survivor without the marker is not forgotten by the next sweep', async () => {
+  const { proc, port, root, s } = unmarkedSurvivor();
+  assert.deepEqual((await sweptOver(proc, s, port, root, { exclude: [] })).ids, [ID]);
+  const next = fakeKill();
+  const again = await sweptOver(proc, s, next);
+  assert.deepEqual(again.signals, [[100003, 'SIGTERM'], [100003, 'SIGKILL']]);
+  assert.deepEqual(again.ids, [ID]);
+  proc.remove(100003);
+  assert.deepEqual((await sweptOver(proc, s, fakeKill())).ids, [], 'gone, so nothing keeps the ids');
+  assert.equal(port.sent.length > 0, true);
+});
+
+test('a survivor whose pid now belongs to a later process is not signalled by the next sweep', async () => {
+  const { proc, port, root, s } = unmarkedSurvivor();
+  await sweptOver(proc, s, port, root);
+  proc.write(100003, { start: '900' });
+  const again = await sweptOver(proc, s, fakeKill());
+  assert.deepEqual([again.signals, again.ids], [[], []]);
+});
+
+test('the survivor warning names pid and command name only', async () => {
+  const proc = fakeProc({ 100001: { ...marked, cmd: 'job --token not-to-be-logged' } });
+  const got = await sweptOver(proc, session([ID]), fakeKill());
+  const text = got.lines.join('\n');
+  assert.match(text, /after SIGKILL.*100001 \(a \) b\)/);
+  assert.doesNotMatch(text, /not-to-be-logged|--token/);
+});
+
+test('a process that was never sent SIGKILL is not reported as having survived it', async () => {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill((pid, signal) => { if (signal === 'SIGKILL') { proc.remove(pid); proc.write(100002, marked); } });
+  const got = await sweptOver(proc, session([ID]), port);
+  assert.match(got.lines.join('\n'), /still run.*100002/);
+  assert.doesNotMatch(got.lines.join('\n'), /SIGKILL/);
+});
+
+test('the tries of a failing listing are apart, and a first listing that fails does not give up at once', async () => {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill((pid, signal) => { if (signal === 'SIGKILL') proc.remove(pid); });
+  const s = session([ID]);
+  const at = [];
+  let got;
+  await failing('readdirSync', 'EMFILE', (target) => target === proc.dir && at.push(port.clock.now()) <= 2,
+    async () => { got = await sweptOver(proc, s, port); });
+  assert.ok(at[0] < at[1] && at[1] < at[2] && at[2] <= 500, `a short wait between tries: ${at.slice(0, 3)}`);
+  assert.deepEqual([got.signals.map(([, name]) => name), got.ids], [['SIGTERM', 'SIGKILL'], []]);
+});
+
+test('a survivor is polled by itself: /proc is listed only at the start, the kill and the end of the wait', async () => {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill();
+  const s = session([ID]);
+  let listings = 0, got;
+  await failing('readdirSync', 'EIO', (target) => { if (target === proc.dir && port.clock.now() >= 12_000) listings++; return false; },
+    async () => { got = await sweptOver(proc, s, port); });
+  assert.deepEqual(got.ids, [ID]);
+  assert.ok(listings <= 2, `${listings} listings from the kill on`);
+});
+
+test('a listing that fails after every known process ended keeps the launch ids', async () => {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill((pid) => proc.remove(pid));
+  const s = session([ID]);
+  let got;
+  await failing('readdirSync', 'EMFILE', (target) => target === proc.dir && port.sent.length > 0,
+    async () => { got = await sweptOver(proc, s, port); });
+  assert.deepEqual([got.signals, got.ids], [[[100001, 'SIGTERM']], [ID]]);
+});
+
+test('a survivor known only by descent keeps the launch ids', async () => {
+  const proc = fakeProc({ 100009: {}, 100003: { ppid: 100009, pgrp: 100003, sid: 100003 } });
+  const port = fakeKill();
+  const got = await sweptOver(proc, session([ID]), port, { pid: 100009, start: '500', hangup: () => proc.remove(100009) });
+  assert.deepEqual(got.signals, [[100003, 'SIGTERM'], [100003, 'SIGKILL']]);
+  assert.deepEqual(got.ids, [ID]);
+});
+
+test('a known member that a later listing spares is not killed', async () => {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill((pid, signal) => { if (signal === 'SIGTERM') proc.write(pid, { ...marked, cmd: 'keep-me' }); });
+  const got = await sweptOver(proc, session([ID]), port, null, { exclude: [/keep-me/] });
+  assert.deepEqual(got.signals, [[100001, 'SIGTERM']]);
+});
+
 // ---------- the server's own environment ----------
 
 test('a server started from a pane does not keep that pane\'s AM_LAUNCH, which its children would inherit', async () => {
