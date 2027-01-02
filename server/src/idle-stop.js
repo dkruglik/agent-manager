@@ -53,6 +53,7 @@ function judge(session,limit,ports) {
   if(pane.inputRequired!==false)return 'input-required';
   if(pane.viewers!==0)return 'viewer';
   if(pane.inputInFlight!==false)return 'input-in-flight';
+  if(pane.busyLine!==null)return 'input-line-busy';
   const now=ports.now();
   if(!(now-pane.changedAt>=limit))return 'recent-screen';
   if(!(now-pane.lastInputAt>=limit))return 'recent-input';

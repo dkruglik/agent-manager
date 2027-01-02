@@ -29,7 +29,7 @@ const own = (pid, over) => ({ pid, ppid: pid, pgrp: pid, sid: pid, ...over }); /
 function fixture(t, { rows = claudeRows, session = {}, pane = {}, paneOver, ...over } = {}) {
   const proc = fakeProc(t, rows);
   const s = { id: 's1', cli: 'claude', lastRunIds: [OLD, RUN], ...session };
-  const view = { state: 'waiting', changedAt: NOW - 25 * HOUR, lastInputAt: NOW - 25 * HOUR, inputRequired: false, viewers: 0, inputInFlight: false,
+  const view = { state: 'waiting', changedAt: NOW - 25 * HOUR, lastInputAt: NOW - 25 * HOUR, inputRequired: false, viewers: 0, inputInFlight: false, busyLine: null,
     rootPid: ROOT, rootStart: String(ROOT), runId: RUN, ...(typeof pane === 'function' ? {} : pane), ...paneOver };
   const ports = { pane: () => view, resumes: () => true, groupOf: () => null, jobs: () => [], creating: () => [], outboxRows: () => [],
     liveSubagents: () => 0, helpers: () => [], cliBin: (id) => cliById(id)?.bin, procRoot: proc.dir, now: () => NOW, ...(typeof pane === 'function' ? { pane } : {}), ...over };
@@ -58,6 +58,7 @@ const blockers = [
   ['input that arrived lately, not yet on screen', 'recent-input', {}, { lastInputAt: NOW - 1000 }],
   ['a prompt being typed right now', 'input-in-flight', {}, { inputInFlight: true }],
   ['an open input request', 'input-required', {}, { inputRequired: true }],
+  ['unsent text on the input line', 'input-line-busy', {}, { busyLine: { code: 'input-line-busy', length: 5 } }],
   ['an attached viewer', 'viewer', {}, { viewers: 1 }],
   ['a launch that would not resume', 'no-resume', { resumes: () => false }],
   ['a pinned group', 'pinned', { groupOf: () => ({ pinnedAt: 'x' }) }],
@@ -84,7 +85,7 @@ test('missing information keeps the pane: an unavailable store, an unknown answe
   }
   for (const over of [{ jobs: () => null }, { creating: () => undefined }, { outboxRows: () => null }, { liveSubagents: () => null }, { resumes: () => undefined },
     { resumes: async () => true }, { liveSubagents: () => 'unknown' }, { helpers: () => null }]) assert.equal(fixture(t, over).verdict().stop, false, Object.keys(over)[0]);
-  for (const key of ['state', 'changedAt', 'lastInputAt', 'inputRequired', 'viewers', 'inputInFlight', 'rootPid', 'rootStart', 'runId']) {
+  for (const key of ['state', 'changedAt', 'lastInputAt', 'inputRequired', 'viewers', 'inputInFlight', 'busyLine', 'rootPid', 'rootStart', 'runId']) {
     const f = fixture(t); delete f.view[key];
     assert.equal(f.verdict().stop, false, key);
   }

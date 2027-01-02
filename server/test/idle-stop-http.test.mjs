@@ -195,7 +195,26 @@ const tests = [
     await later(25 * 3600_000);
     const res = await agentPost(`/api/agents/${prompted.id}/prompt`, sender.id, { text: 'hello' });
     assert.equal(res.body.code, 'input-line-busy', JSON.stringify(res.body));
+    // The line is empty again, so only the time of that prompt can keep the pane.
+    await server.tell({ calm: prompted.id });
+    await sleep(400);
     assert.deepEqual(await swept({ quiet, prompted }), ['quiet']);
+    await later(0);
+  }],
+
+  ['a draft on the input line, and a prompt AM could not confirm, keep a pane', async () => {
+    const control = await claude(), draft = await claude(), unconfirmed = await claude(), sender = await claude();
+    const viewer = await attach(draft.id, { keep: true });
+    viewer.send(JSON.stringify({ t: 'i', d: 'half a thought' }));
+    await server.until(async () => (await server.typed(draft.id)).includes('half a thought'), 'the typing');
+    viewer.close();
+    // Nothing of what AM types shows, so the line reads empty; the text may still be painted later.
+    await server.tell({ mute: unconfirmed.id });
+    const res = await agentPost(`/api/agents/${unconfirmed.id}/prompt`, sender.id, { text: 'hello' });
+    assert.equal(res.body.code, 'input-not-confirmed', JSON.stringify(res.body));
+    await sleep(400);
+    await later(25 * 3600_000);
+    assert.deepEqual(await swept({ control, draft, unconfirmed }), ['control']);
     await later(0);
   }],
 
@@ -309,7 +328,7 @@ const tests = [
 
 await runSuite(tests, {
   async before() {
-    server = await startServer({ prepare, env: { AM_INPUT_READY_TIMEOUT_MS: '15000', AM_VIBE_SPAWN_GUARD: '', AM_ID: '', VIBE_HOME: '', CURSOR_CONFIG_DIR: '' } });
+    server = await startServer({ prepare, env: { AM_INPUT_READY_TIMEOUT_MS: '15000', AM_PASTE_SHOWN_TIMEOUT_MS: '500', AM_VIBE_SPAWN_GUARD: '', AM_ID: '', VIBE_HOME: '', CURSOR_CONFIG_DIR: '' } });
     proc = path.join(server.tmp, 'proc');
     fs.mkdirSync(proc);
     await server.tell({ procRoot: proc });
