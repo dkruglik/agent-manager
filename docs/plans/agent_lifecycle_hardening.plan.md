@@ -3,44 +3,44 @@ name: Agent lifecycle and delegation hardening
 overview: "Fix the defects a static read of the delegation, agent creation and agent removal code found on 2027-01-01: a finished child stays locked until its parent rests, a spawned agent's first task has no callback, a deleted or archived target ends its job without telling the parent, the delegation tick writes and fsyncs a journal on every transcript growth and reads transcripts synchronously, one unreadable journal file disables delegation, a stop leaves descendants of the pane alive, a delete leaves files and map entries behind, a failed launch still answers 201, agents cannot retire what they spawned, and a pane that waits for days keeps its CLI. No new dependency, no new environment variable. A memory cap and a cap on the number of agents are noted and postponed."
 todos:
   - id: it-0-approvals
-    content: "Approvals: the decisions in section 2 still marked default (Q1 to Q8 were decided on 2027-01-01); the two live checks (fresh-pane pin; helper processes of idle panes); no new npm dependency; branch feature/agent-lifecycle-hardening from origin/main"
-    status: pending
+    content: "Approvals: the decisions in section 2 still marked default (Q1 to Q8 were decided on 2027-01-01); the two live checks (fresh-pane pin; helper processes of idle panes); no new npm dependency; branch feature/agent-lifecycle-hardening from origin/main Decisions approved by starting the run; open: the two live checks."
+    status: in_progress
   - id: it-1-journal-load
-    content: "A journal file that cannot be read, parsed, or that fails the version, id or shape check is quarantined and its id stays reserved; leftover .tmp files are removed at boot; one boot log line with the job count and the load time"
-    status: pending
+    content: "A journal file that cannot be read, parsed, or that fails the version, id or shape check is quarantined and its id stays reserved; leftover .tmp files are removed at boot; one boot log line with the job count and the load time Built on feature/agent-lifecycle-hardening, 2027-01-02."
+    status: completed
   - id: it-2-progress-persistence
-    content: "A tick that only moved the scan position, flipped caughtUp or grew the answer is persisted at most once per 30 s; every state, outcome, match or delivery change is still persisted at once"
-    status: pending
+    content: "A tick that only moved the scan position, flipped caughtUp or grew the answer is persisted at most once per 30 s; every state, outcome, match or delivery change is still persisted at once Built on feature/agent-lifecycle-hardening, 2027-01-02. Open: Vibe journal rotations are still written at once."
+    status: completed
   - id: it-3-async-scan
-    content: "Transcript scans use asynchronous reads, bounded by a timeout so one hung read cannot stop the tick and leaves its job's evidence unchanged; the scan I/O moves to its own module so delegation-scan.js stays under 300 code lines"
-    status: pending
+    content: "Transcript scans use asynchronous reads, bounded by a timeout so one hung read cannot stop the tick and leaves its job's evidence unchanged; the scan I/O moves to its own module so delegation-scan.js stays under 300 code lines Built on feature/agent-lifecycle-hardening, 2027-01-02. Open: several reads that never settle can occupy the I/O threads."
+    status: completed
   - id: it-4-lock-release
-    content: "The busy rule: a job whose outcome is completed or failed, or that carries targetGone (set from it-5 on), no longer blocks new delegations to its target, and a gone target may also delegate; an agent owed a callback still cannot be made a target; the pending callback still goes out"
-    status: pending
+    content: "The busy rule: a job whose outcome is completed or failed, or that carries targetGone (set from it-5 on), no longer blocks new delegations to its target, and a gone target may also delegate; an agent owed a callback still cannot be made a target; the pending callback still goes out Built on feature/agent-lifecycle-hardening, 2027-01-02."
+    status: completed
   - id: it-5-target-gone
-    content: "A target that was deleted, archived or replaced marks the job targetGone whatever its outcome and ends a job without an outcome as uncertain (target-gone), from every state and path, and the parent gets its callback, attributed from the stored target identity (also for a shared Codex parent); a lost parent still ends stale"
-    status: pending
+    content: "A target that was deleted, archived or replaced marks the job targetGone whatever its outcome and ends a job without an outcome as uncertain (target-gone), from every state and path, and the parent gets its callback, attributed from the stored target identity (also for a shared Codex parent); a lost parent still ends stale Built on feature/agent-lifecycle-hardening, 2027-01-02. Open: after downtime the last look reads at most 4 MiB."
+    status: completed
   - id: it-6-launch-failure
-    content: "A spawn whose launch fails answers 503 launch-failed with the session id, through a narrow allow-list in the 5xx envelope; a first prompt that has to be typed goes through deliver() with an explicit readiness wait instead of a fixed 4 s sleep; POST /api/agents records spawnedBy"
-    status: pending
+    content: "A spawn whose launch fails answers 503 launch-failed with the session id, through a narrow allow-list in the 5xx envelope; a first prompt that has to be typed goes through deliver() with an explicit readiness wait instead of a fixed 4 s sleep; POST /api/agents records spawnedBy Built on feature/agent-lifecycle-hardening, 2027-01-02. Open: a CLI that starts and exits at once still answers 201."
+    status: completed
   - id: it-7-spawn-notify
-    content: "POST /api/agents accepts completion:\"notify\" with a requestId: every refusal of create is checked first, the requestId is reserved before the session exists (repeats follow a state table), the agent is started without a launch prompt, and the task is sent as a delegation once the pane shows an empty prompt; a fresh Claude pane is pinned by its session id"
-    status: pending
+    content: "POST /api/agents accepts completion:\"notify\" with a requestId: every refusal of create is checked first, the requestId is reserved before the session exists (repeats follow a state table), the agent is started without a launch prompt, and the task is sent as a delegation once the pane shows an empty prompt; a fresh Claude pane is pinned by its session id Built on feature/agent-lifecycle-hardening, 2027-01-02. Open: Claude only; not checked live."
+    status: completed
   - id: it-8-stop-group
-    content: "Stop escalation sends SIGKILL to the pane's launch set (group, session, descendants, and processes carrying the new AM_LAUNCH marker) that is still alive, also after the root exited; archive and delete sweep a launch whose CLI already exited by the session's lastRunIds"
-    status: pending
+    content: "Stop escalation sends SIGKILL to the pane's launch set (group, session, descendants, and processes carrying the new AM_LAUNCH marker) that is still alive, also after the root exited; archive and delete sweep a launch whose CLI already exited by the session's lastRunIds Built on feature/agent-lifecycle-hardening, 2027-01-02. Open: a process that cleared its environment is not found; markers of other CLIs not checked live."
+    status: completed
   - id: it-9-delete-cleanup
-    content: "Deleting a session blocks its relaunch, waits for the exit and the last history write, then removes its terminal history file and clears the per-id entries the runner and the session runtime hold"
-    status: pending
+    content: "Deleting a session blocks its relaunch, waits for the exit and the last history write, then removes its terminal history file and clears the per-id entries the runner and the session runtime hold Built on feature/agent-lifecycle-hardening, 2027-01-02."
+    status: completed
   - id: it-10-agent-retire
-    content: "POST /api/agents/:id/archive lets an agent archive an agent it spawned (spawnedBy), when that agent rests and takes part in no non-terminal delegation or unfinished queued prompt"
-    status: pending
+    content: "POST /api/agents/:id/archive lets an agent archive an agent it spawned (spawnedBy), when that agent rests and takes part in no non-terminal delegation or unfinished queued prompt Built on feature/agent-lifecycle-hardening, 2027-01-02."
+    status: completed
   - id: it-11-idle-stop
-    content: "Setting idleStop (off by default): a pane whose launch would resume its conversation, waiting longer than the chosen hours, with nothing pending and no process beyond the CLI and its helpers, is stopped and resumes on its next prompt"
-    status: pending
+    content: "Setting idleStop (off by default): a pane whose launch would resume its conversation, waiting longer than the chosen hours, with nothing pending and no process beyond the CLI and its helpers, is stopped and resumes on its next prompt Built on feature/agent-lifecycle-hardening, 2027-01-02. Open: a Codex draft that ends in a blank line can read as empty; not checked with real CLIs."
+    status: completed
   - id: it-12-docs-verify
-    content: "Workflow doc, delegation skill and its embedded text, README, ADR, release guide, full npm run verify, manual end-to-end runs"
-    status: pending
+    content: "Workflow doc, delegation skill and its embedded text, README, ADR, release guide, full npm run verify, manual end-to-end runs Docs and release guide written; open: the manual live checks, which need a deploy."
+    status: in_progress
 isProject: false
 ---
 
