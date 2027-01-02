@@ -5,7 +5,7 @@ import {deliveryOf,startAttempt,endAttempt,reasonOf,confidenceOf,confidenceNote}
 import path from 'node:path';
 import {hash,inputText,jobKey,checkInput} from './delegation-text.js';
 import {loadReservations} from './delegation-spawn.js';
-import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline,targetGone,lastLook,latePin,setOutcome,openCallbackWindow} from './delegation-dispatch.js';
+import {TERMINAL_STATES,backoffMs,pastExpiry,attemptDispatch,expireJob,resolveRestored,redispatch,detach,stateTier,observeStateTier,matchDeadline,targetGone,lastLook,latePin,setOutcome,openCallbackWindow,SCANNABLE} from './delegation-dispatch.js';
 import {withTimeout,STATE_TIMEOUT_MS} from './port-timeout.js';
 import {logOnce,codeOf,expectedCode,noteWritable} from './log-once.js';
 import {sameIdentity} from './delegation-identity.js';
@@ -214,10 +214,11 @@ export class Delegations {
         if(!noteWritable(this,()=>this.assertWritable(),'delegations'))break;
         try {
           // Expiry is judged before the creating slot, so a hung re-dispatch still resolves at expiresAt.
-          // AM was down past the expiry: a turn may have ended meanwhile, so a watched transcript is read once more.
-          const past=pastExpiry(this,j),look=past && this.restored.has(j.id) && j.state==='watching' && !stateTier(j) && !j.evidence.outcome;
+          // AM was down past the expiry: a turn may have ended meanwhile, so the transcript is read once more.
+          const past=pastExpiry(this,j),look=past && this.restored.has(j.id) && SCANNABLE.has(j.state) && !stateTier(j) && !j.evidence.outcome;
           if(look && !await lastLook(this,j))continue; // still in `restored`: the next pass takes the same read
           this.restored.delete(j.id);
+          if(look && j.evidence.matched)j.state='watching'; // the prompt arrived, confirmed or not
           if(look && j.evidence.outcome)this.save(j);
           else if(past){if(expireJob(this,j))continue;}
           else if(openCallbackWindow(this,j))this.save(j); // an outcome an older version wrote without its window

@@ -96,7 +96,7 @@ export async function observeStateTier(d,j) {
 }
 
 // The transcript of these states may hold an answer written just before the target went.
-const SCANNABLE=new Set(['watching','dispatching','dispatch-uncertain']);
+export const SCANNABLE=new Set(['watching','dispatching','dispatch-uncertain']);
 
 /**
  * One more look at the transcript before AM decides without it. False when the job ended meanwhile, or while a hung
@@ -187,8 +187,10 @@ const promptMissing=(d,j)=>!!(j.spawned || j.promptGated) && d.promptReady?.(j.t
  * `[launch]` line of a plain spawn prints it: a start types no prompt.
  */
 export function logStartFailure(key,e,ctx) {
-  if(logOnce(key,e,ctx))console.warn(`[delegations] could not start ${ctx.targetId}: ${e?.message}`);
+  if(logOnce(key,e,ctx))console.warn(oneLine(`[delegations] could not start ${ctx.targetId}: ${e?.message}`));
 }
+// A session name or a message with a line break must not write log lines of its own.
+const oneLine=text=>text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,' ');
 
 // Why a queued job waits now: what an earlier attempt left is replaced. A change is written at once.
 function waitsFor(d,j,reason) {

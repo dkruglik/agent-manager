@@ -325,7 +325,13 @@ process is `failed`. A confirmed job of either tier with no outcome at its 24 h
 expiry resolves `uncertain` (`still-running-at-expiry`) and still gets its
 callback. If AM was down when a transcript-tier job passed its expiry, it reads
 the transcript once more first, so a turn that ended meanwhile is reported as it
-ended; a read that hangs delays this by one tick at most.
+ended; this also covers a job left in `dispatching` or `dispatch-uncertain`,
+which is still never typed again. A read that hangs delays this by one tick at
+most. For a Claude or Codex target this last look reads at most 4 MiB of
+transcript that AM had not read yet. With more than that, the job can still end
+`uncertain` (`still-running-at-expiry`, or `dispatch-not-confirmed` for an
+unconfirmed job whose prompt it did not reach) although the target finished, so
+read the target before you send the task again.
 
 ### Dispatch states and callback window
 

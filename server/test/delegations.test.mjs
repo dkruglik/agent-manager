@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import fsp from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
 import {Delegations,consumeEvidence,hash,traceCheckpoint,delegationSupported,notifyClaudeOnce,delegationResultText} from '../src/delegations.js';
+import {logStartFailure} from '../src/delegation-dispatch.js';
 const input=text=>({type:'user',message:{content:text}});
 const answer=(text='Review ready',reason='end_turn')=>({type:'assistant',message:{content:[{type:'text',text}],stop_reason:reason}});
 function fixture(t,overrides={}) {
@@ -1538,6 +1539,42 @@ test('a last look that hangs holds the expiry for one more pass only',{timeout:3
  const v=d.get(id,'parent');
  assert.deepEqual([v.outcomeReason,v.state,f.counts().notifications,held.calls(id)],['still-running-at-expiry','delivered',1,1]);
  held.gate.release();await nextTurns();await d.tick();assert.equal(f.counts().notifications,1);
+});
+
+// A job that AM stopped on while it was being typed, or whose send was never confirmed, may have reached its target.
+for(const state of ['dispatching','dispatch-uncertain']){
+ const unconfirmed=async(t,overrides)=>{
+  const r=await downPastExpiry(t,overrides),j=r.f.d.jobs.get(r.id);j.state=state;r.f.d.save(j);return r;
+ };
+ test(`S3-02: a ${state} job past its expiry gets one last look and its result is delivered once`,async t=>{
+  const {f,id,restart}=await unconfirmed(t);f.append(answer('Done while AM was down'));restart();
+  const v=await ran(f,id);
+  assert.deepEqual([v.outcome,v.outcomeReason,v.state,f.counts().notifications],['completed','harness-end-turn','delivered',1]);
+  assert.equal(v.result,'Done while AM was down');
+  await ran(f,id);await ran(f,id);assert.deepEqual(f.counts(),{dispatches:1,notifications:1});
+ });
+ test(`S3-02: a ${state} job whose prompt the last look finds, with the turn still running, is still-running-at-expiry`,async t=>{
+  const {f,id,restart}=await unconfirmed(t);restart();
+  const v=await ran(f,id);
+  assert.deepEqual([v.outcomeReason,v.state,f.counts().notifications],['still-running-at-expiry','delivered',1]);
+  assert.equal(f.counts().dispatches,1);
+ });
+ test(`S3-02: a hung last look holds a ${state} job for one more pass only`,{timeout:3000},async t=>{
+  const {f,id,restart}=await unconfirmed(t,{portTimeoutMs:30});f.append(answer());
+  const d=restart(),held=holdScans(d,()=>true);
+  await d.tick();assert.deepEqual([d.get(id,'parent').outcome,d.get(id,'parent').state,f.counts().notifications],[null,state,0]);
+  await d.tick();await settle(f);
+  const v=d.get(id,'parent');
+  assert.deepEqual([v.outcomeReason,v.state,f.counts().notifications,held.calls(id)],['dispatch-not-confirmed','delivered',1,1]);
+  held.gate.release();await nextTurns();await d.tick();assert.deepEqual(f.counts(),{dispatches:1,notifications:1});
+ });
+}
+test('S3-10: a start failure is logged with the control characters of the session id and the message replaced',async t=>{
+ const warned=capture(t),clean=/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/;
+ logStartFailure('delegation-start:s3-10',Error('no pane\n[delegations] forged\r\x1b[2J\u2028end'),{scope:'delegations',targetId:'target\nforged'});
+ assert.equal(warned.length,2);
+ for(const line of warned)assert.match(line,clean);
+ assert.match(warned[1],/could not start target forged: no pane \[delegations\] forged  \[2J end$/);
 });
 
 // ---- a quarantined delegation -------------------------------------------------------------
