@@ -55,10 +55,12 @@ not change the identity of a Cursor or Vibe target; their job ends
 - A second job for a target can run while the first one's callback still
   waits. Each job has its own callback id; the callbacks go to a resting
   parent one at a time, at most one per parent in a tick pass.
-- A job whose callback is being delivered at the moment its target goes away
-  is marked only after that delivery ends.
-- The last look is one bounded scan: at most 4 MiB from the saved position. An
-  answer beyond that, or behind a read that stays hung for a second pass, is
+- A job whose callback is being delivered is not marked during that delivery.
+  If the delivery ends the job, it is never marked; if the job goes back to
+  waiting, it is marked on a later tick.
+- The last look is one bounded scan of at most 4 MiB: from the saved position
+  for a Claude or shared Codex transcript, the last 4 MiB for Cursor and Vibe.
+  An answer outside that, or behind a read that stays hung for a second pass, is
   missed and the job ends `uncertain`. A job without a transcript (state tier)
   has no last look.
 - A prompt gated job (a spawn's first task, or a fresh Claude pane not yet

@@ -216,7 +216,7 @@ the same; anything else under that id is `409 delegation-conflict`.
 | The job exists | `201` with the job as it is now. |
 | The agent exists, the task was not delegated yet | AM starts it if needed, waits for the prompt and delegates. |
 | The agent was deleted or archived before that | `409 spawn-session-gone` with `id`. |
-| The first attempt ended in `launch-failed` or `spawn-session-gone` | `409 spawn-failed` with `id` and `launchCode`. A new task needs a new `requestId`. |
+| The first attempt ended in `launch-failed` or `spawn-session-gone` | `409 spawn-failed` with `id`, and `launchCode` when the start failed. A new task needs a new `requestId`. |
 | The job was already pruned | `201` with `delegation.state:"unknown"`. |
 
 `input-not-ready`, `delegation-busy`, `delegation-limit` and `503
@@ -229,10 +229,14 @@ A Claude pane that has no transcript yet can still show a login, trust or update
 dialog, where an Enter would answer the dialog. AM types a delegated task into
 such a pane only when it shows an empty prompt. This applies to the spawn above
 and to a `completion:"notify"` prompt sent to a Claude agent that has no
-transcript yet (new, or just cleared). A job that has to wait is `dispatch-pending` with reason
-`delegation-busy`. AM starts a stopped target for it. After 24 h without an
+transcript yet (new, or just cleared). A job that has to wait is `dispatch-pending`; its
+`reason` says why: `delegation-busy` (the target works), `input-required` (it
+waits for an answer), `input-not-ready` (no empty prompt yet) or `launch-failed`
+(it could not be started). AM starts a stopped target for it. After 24 h without an
 empty prompt the job ends `uncertain` (`dispatch-not-confirmed`) and the parent
-gets its callback. Once typed, the 5-minute match deadline below applies.
+gets its callback. A pane that keeps exiting or failing to start is tried at most 60
+times, about an hour; then the job ends the same way. Once typed, the 5-minute match deadline
+below applies.
 
 ### Archive an agent you spawned
 
@@ -260,13 +264,17 @@ An adopted conversation has no `spawnedBy` and cannot be archived this way.
 
 ### Launch failure
 
-When the CLI cannot be started, `POST /api/agents`, `POST /api/sessions` and a
-prompt without `requestId` to an agent that never started answer `503
-launch-failed` with the session `id`. The session stays, stopped, and the task
-is dropped, so a later open does not run it. Prompt that `id` again once the
-cause is fixed, archive it if you spawned it, or delete it with `DELETE
-/api/sessions/$ID?ifNeverStarted=1`. A CLI that starts and exits at once is not
-a launch failure: the answer is `201` and the pane shows as stopped.
+When the CLI cannot be started, `POST /api/agents` and `POST /api/sessions`
+answer `503 launch-failed` with the session `id`. A prompt without `requestId`
+to an agent that never started answers the same only for a CLI that takes its
+first prompt on the launch command (Claude, Codex, Antigravity, Cursor, Vibe,
+opencode and pi); for other CLIs, such as Hermes, it answers `500
+internal-error`. The session stays, stopped, and the task is dropped, so a later
+open does not run it. Prompt that `id` again once the cause is fixed, archive it
+if you spawned it, or delete it with `DELETE
+/api/sessions/$ID?ifNeverStarted=1&from=$AM_ID`. A CLI that starts and exits at
+once is not a launch failure: the answer is `201` and the pane shows as
+stopped.
 
 A prompt with a `requestId` to a pane goes through the outbox instead (below).
 There a failed first launch is reported as `delivery.state:"delivered"`, and the
@@ -277,7 +285,9 @@ stored text runs the next time the agent starts. Read the agent's state.
 A job or spawn reservation file that cannot be read or parsed is left in place
 and its id stays reserved (`409 delegation-conflict`). Other jobs load and work.
 The server log names the file and a code: `[delegations] quarantined
-<file>: <code>`.
+<file>: <code>`. Reading such a job answers `409 delegation-quarantined`. The
+task may already have reached the target, so read the target before you send it
+again.
 
 A timeout is not permission to send again with a new UUID. Query the saved ID and,
 if necessary, retry the exact same request with the same UUID. Never resend work

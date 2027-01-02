@@ -152,7 +152,7 @@ as it runs:
 
 - *Delivering a prompt* (`/api/sessions/:id/input`, `/api/agents/:id/prompt`,
   a cron run — which answers `202` and delivers in the background — and a
-  quickstart prompt typed after the CLI's boot delay) checks its scope before
+  quickstart prompt typed once a new CLI is ready for input) checks its scope before
   every effect. A prompt that was admitted but was still waiting for its agent
   to become ready when the lock landed is dropped — not typed a moment later,
   whether or not the response that started it is still open, and never

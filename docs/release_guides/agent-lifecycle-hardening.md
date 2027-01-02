@@ -2,16 +2,17 @@
 
 Branch: `feature/agent-lifecycle-hardening` · MR: not opened yet · Plan: `docs/plans/agent_lifecycle_hardening.plan.md` it-1 to it-12 · Date: 2027-01-01
 
-Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopback, for example `http://localhost:7860`), `<AM_PORT>` is its port, `<DATA_DIR>` is the Agent Manager data directory (`DATA_DIR` in its environment; default `data/` under the server working directory), `<AM_ID>` is the id of an idle Claude test agent, `<CHILD_ID>` is the id that check 2 returns, `<JOB_ID>` is a delegation job id, `<PARENT_ID>` is the id of that job's parent. Agent ids come from `GET /api/agents`.
+Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopback, for example `http://localhost:7860`), `<DATA_DIR>` is the Agent Manager data directory (`DATA_DIR` in its environment; default `data/` under the server working directory), `<AM_ID>` is the id of an idle Claude test agent, `<CHILD_ID>` is the id that check 2 returns, `<JOB_ID>` is a delegation job id, `<PARENT_ID>` is the id of that job's parent. Agent ids come from `GET /api/agents`.
 
 ## What changes for users
 
 - Stop, restart, archive and delete now end every process of the session, including background work an agent left running.
-- Delete returns only after those processes ended, up to about 12 seconds. The session shows "Deleting…" meanwhile. The saved terminal history is removed with it.
+- Delete returns only after those processes ended, up to about 12 seconds. The session shows "Deleting…" meanwhile. The saved terminal history is removed with it. While a process of the session could not be ended, the delete is refused (`409 session-sweep-pending`) and can be repeated.
+- Stop does nothing when the CLI has already exited (archive and delete still end what it left). Shared Codex tasks are not stopped.
 - A CLI that cannot be started gives an error (`503 launch-failed`) instead of a session that silently does nothing. The task is not run later.
 - Agents can spawn a Claude agent and receive its result back, and can archive the agents they spawned.
 - A finished child can take new work before its parent has read the result. A deleted, archived or cleared child now ends its job with a `target-gone` callback instead of silence.
-- A new setting, Settings → General → "Stop idle agents" (`never`, 6 h, 24 h, 72 h). It is `never` by default, so nothing is stopped until you choose a time.
+- A new setting, Settings → General → "Stop idle agents" (`never`, 6 h, 24 h, 72 h). It is `never` by default, so nothing is stopped until you choose a time. An agent with unsent text on its input line is kept. Stopping also ends a timer or wake-up that the CLI keeps inside itself, so it never fires.
 
 Details: README section "Stopping, deleting and idle sessions" and `docs/agent-delegation-workflow.md`.
 
@@ -58,7 +59,6 @@ Run from any shell that can reach `<AM_URL>`. Set the values once:
 
 ```bash
 export AM_URL=<AM_URL>
-export AM_PORT=<AM_PORT>
 export AM_ID=<AM_ID>
 ```
 
@@ -68,7 +68,7 @@ Search the server log (however your installation keeps it) for lines starting wi
 
 Expected: `[delegations] loaded <n> jobs (0 quarantined) in <ms> ms`.
 
-- `[delegations] quarantined <file>: <code>` or `quarantined spawn/<file>: <code>` names a damaged file. Codes: `invalid-json`, `invalid-journal`, `invalid-shape`, `invalid-reservation`, or a read error such as `eacces`. The file stays; its id cannot be reused. Keep a copy, then fix or move it and restart.
+- `[delegations] quarantined <file>: <code>` or `quarantined spawn/<file>: <code>` names a damaged file. Codes: `invalid-json`, `invalid-journal`, `invalid-shape`, `invalid-reservation`, or a read error such as `eacces`. The file stays; its id cannot be reused, and reading that job answers `409 delegation-quarantined`. Keep a copy, then fix or move it and restart.
 - `[delegations] unavailable` means delegation is off. Fix the cause it names (usually the folder cannot be read) and restart.
 - A load time above 500 ms is worth reporting.
 
@@ -76,8 +76,15 @@ Expected: `[delegations] loaded <n> jobs (0 quarantined) in <ms> ms`.
 
 Action: this creates one Claude agent with a harmless task and costs one short model turn. The result is typed into the test agent `<AM_ID>` when it rests.
 
+Set the request id, once only. It must be lowercase. Running this again makes a new id, and the request below would then create a second agent:
+
 ```bash
-export RID=$(uuidgen)
+export RID=$(uuidgen | tr 'A-F' 'a-f')
+```
+
+Send the request. Pasting it again with the same `RID` resumes the same agent:
+
+```bash
 curl -sS --fail-with-body --max-time 100 -X POST "$AM_URL/api/agents?cli=claude&name=release-check&from=$AM_ID" -H 'X-AM-Request: 1' -H 'Content-Type: application/json' -d "{\"requestId\":\"$RID\",\"prompt\":\"release check: reply with the word done\",\"completion\":\"notify\"}"
 ```
 
@@ -98,7 +105,7 @@ export CHILD_ID=<CHILD_ID>
 curl -sS --fail-with-body -X POST -H 'X-AM-Request: 1' "$AM_URL/api/agents/$CHILD_ID/archive?from=$AM_ID"
 ```
 
-Expected: `{"ok":true,...,"archived":true}`. `409 delegation-active` means the callback has not landed yet; wait and repeat.
+Expected: `{"ok":true,...,"archived":true}`. `409 agent-busy` means the child is still working; `409 delegation-active` means the callback has not landed yet. In both cases wait and repeat.
 
 ### 4. Delete the archived child
 
@@ -108,7 +115,7 @@ Action: deletes only the test agent, for good.
 curl -sS --fail-with-body -X DELETE -H 'X-AM-Request: 1' "$AM_URL/api/sessions/$CHILD_ID?from=$AM_ID"
 ```
 
-Expected: `{"ok":true}` within about 12 seconds.
+Expected: `{"ok":true}` within about 12 seconds. `409 session-sweep-pending` means a process could not be ended yet; run the command again.
 
 ### 5. Idle stop is off
 
@@ -120,7 +127,7 @@ None of these was run on a live instance. Run each with test agents only.
 
 1. Spawn a Claude agent with `completion:"notify"` and receive the callback (check 2).
 2. Delegate to a child, keep the parent busy, and after the child finished delegate to it again. Expected: the second request is accepted, and both callbacks arrive one after the other.
-3. During a child's task, archive it with the operator's archive button. Expected: the parent gets a callback with `target-gone`. The agent archive route refuses this case with `delegation-active`, so use the button.
+3. During a child's task, archive it with the operator's archive button. Expected: the parent gets a callback with `target-gone`. The agent archive route refuses a working child with `agent-busy`, so use the button.
 4. In a Claude pane, have the agent start `nohup sleep 600 &` with its shell tool, then stop the pane. Expected: that process is gone (check with `ps` for its pid).
 5. With idle stop at 6 h (a run of about 7 hours): a pane whose agent runs a `sleep` from its shell tool is kept; a resting one is stopped, and its next prompt resumes the conversation. Then set the setting back.
 6. Delete a session and confirm its history file is gone.
@@ -188,5 +195,9 @@ No data needs deleting.
 - A Claude or Vibe pane without Agent Manager's spawn hook is never stopped for idleness, because its subagents cannot be counted.
 - The spawn with a callback is Claude only. The Cursor live check was not run; Codex and OpenCode are not installed on the build machine.
 - The helper process list for idle stop was recorded from one snapshot with no MCP servers running. A pane with helpers that are not listed is kept, never stopped.
-- A process that cleared its environment and detached from its pane is not found by stop.
+- A process that detached from its pane and then cleared its environment or rewrote its process title is not found by stop.
+- Processes of shared Codex tasks run on the shared server and are not ended.
+- If Agent Manager exits during the up to 12 seconds a stop waits, the kill is not sent. A later archive or delete of the session tries again. Starting the session again does not end what an earlier launch left.
+- A running MCP server usually counts as another process, so its agent is not stopped for idleness.
+- Idle stop ends a timer or wake-up that the CLI keeps inside itself.
 - A prompt with a `requestId` to an agent that never started, whose CLI then fails to launch, is reported `delivered`, and the text runs at the next start.

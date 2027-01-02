@@ -142,17 +142,27 @@ saved, see [state checkpoints](docs/agent-state-checkpoints.md).
 
 ## Stopping, deleting and idle sessions
 
-**Stop ends everything the session started.** Stop, restart, archive and delete
-end all processes of the session's launch, including background work an agent
-left running, such as a server or a `nohup` job. Each is asked to exit first.
-What is still alive is killed after about 8 seconds, or 12 seconds for a
-process that detached from the pane. A process that cleared its environment and
-detached is not found.
+**Stop ends what the session started.** Stop, restart, archive and delete end
+all processes of the session's launch, including background work an agent left
+running, such as a server or a `nohup` job. Each is asked to exit first. What is
+still alive is killed after about 8 seconds, or 12 seconds for a process that
+detached from the pane.
+
+Limits:
+
+- Stop does nothing when the CLI has already exited. Archive and delete still
+  end what it left behind. Starting the session again does not.
+- Shared Codex tasks are not stopped. They and their tools run on the shared
+  server.
+- A process that detached and then cleared its environment or rewrote its
+  process title is not found.
+- If Agent Manager exits during those seconds, the kill is not sent. A later
+  archive or delete of the session tries again.
 
 **Delete waits.** A delete returns once those processes have ended. The session
 shows **Deleting…** meanwhile. This takes up to about 12 seconds. Delete also
-removes the saved terminal history. If processes are still being ended, the
-delete is refused; try again.
+removes the saved terminal history. While a process of the session could not be
+ended, the delete is refused (`session-sweep-pending`); you can repeat it.
 
 **A launch that fails says so.** If a CLI cannot be started, you get an error
 instead of a session that silently does nothing. The session stays, stopped,
@@ -169,7 +179,12 @@ running while it:
 - has a delegation or queued prompt open, or a live subagent;
 - is pinned, or its group is;
 - is open in a browser tab, even a hidden one;
-- has a process besides the CLI and its helpers.
+- has unsent text on its input line;
+- has a process besides the CLI and its known helpers. A running MCP server
+  usually counts, so such an agent is not stopped.
+
+Stopping also ends a timer or wake-up that the CLI keeps inside itself, so it
+never fires.
 
 Only a Claude, Cursor, Vibe or local Codex session whose conversation can be
 resumed is stopped. Shells and other CLIs are never stopped this way.
