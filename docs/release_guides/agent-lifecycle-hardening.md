@@ -7,7 +7,7 @@ Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopb
 ## What changes for users
 
 - Stop, restart, archive and delete now end every process of the session, including background work an agent left running.
-- Delete returns only after those processes ended, up to about 12 seconds. The session shows "Deleting…" meanwhile. The saved terminal history is removed with it. While a process of the session could not be ended, the delete is refused (`409 session-sweep-pending`). Archive is refused the same way while a process that survived an earlier stop still runs. The session is then stopped, but not archived or deleted; the server log's `[sweep]` line names the process; try again in some seconds.
+- Delete returns only after those processes ended, up to about 12 seconds. The session shows "Deleting…" meanwhile. The saved terminal history is removed with it. While a process of the session could not be ended, the delete is refused (`409 session-sweep-pending`). Archive is refused the same way while a process that survived an earlier stop still runs. The session is then stopped, but not archived or deleted; the server log's `[sweep]` line names the process or the cause; try again in some seconds. If repeating does not help, the operator ends the named process on the host (agents never do that themselves).
 - Stop does nothing when the CLI has already exited (archive and delete still end what it left). Starting the session again does not end what an earlier launch left; stopping it afterwards does. Shared Codex tasks are not stopped.
 - On a host without `/proc` (macOS), stop ends only the pane, not the other processes it started.
 - A CLI that cannot be started gives an error (`503 launch-failed`) instead of a session that silently does nothing. The task is not run later.
@@ -111,7 +111,7 @@ export CHILD_ID=<CHILD_ID>
 curl -sS --fail-with-body -X POST -H 'X-AM-Request: 1' "$AM_URL/api/agents/$CHILD_ID/archive?from=$TEST_AGENT_ID"
 ```
 
-Expected: `{"ok":true,...,"archived":true}`. `409 agent-busy` means the child is still working; `409 delegation-active` means the callback has not landed yet. In both cases wait and repeat. `409 session-sweep-pending` means a process could not be ended: the child is stopped but not archived; the server log's `[sweep]` line names the process; run the command again in some seconds.
+Expected: `{"ok":true,...,"archived":true}`. `409 agent-busy` means the child is still working; `409 delegation-active` means the callback has not landed yet. In both cases wait and repeat. `409 session-sweep-pending` means a process could not be ended: the child is stopped but not archived; the server log's `[sweep]` line names the process or the cause; run the command again in some seconds. If repeating does not help, the operator ends the named process on the host (agents never do that themselves).
 
 ### 4. Delete the archived child
 
@@ -121,7 +121,7 @@ Action: deletes only the test agent, for good.
 curl -sS --fail-with-body -X DELETE -H 'X-AM-Request: 1' "$AM_URL/api/sessions/$CHILD_ID?from=$TEST_AGENT_ID"
 ```
 
-Expected: `{"ok":true}` within about 12 seconds. `409 session-sweep-pending` means a process could not be ended yet: the session is stopped but not deleted; the server log's `[sweep]` line names the process; run the command again in some seconds.
+Expected: `{"ok":true}` within about 12 seconds. `409 session-sweep-pending` means a process could not be ended yet: the session is stopped but not deleted; the server log's `[sweep]` line names the process or the cause; run the command again in some seconds. If repeating does not help, the operator ends the named process on the host (agents never do that themselves).
 
 ### 5. Idle stop is off
 

@@ -65,6 +65,8 @@ const hook = (runnerUrl) => `
         if (writeFail === 'multiline') throw system('synthetic write failure\\nforged line');
         if (writeFail === 'enter' && text === '\\r') throw system('synthetic write failure'); // the text is already in
         if (writeFail === 'quoting') throw new Error('cannot write ' + text);
+        // A code without a syscall says no more than its name, and the message may still quote.
+        if (writeFail === 'coded') throw Object.assign(new TypeError('cannot write ' + text), { code: 'ERR_INVALID_ARG_TYPE' });
         pane.writes.push(text);
         typed = text === '\\r' ? '' : typed + text.replace(/\\x1b\\[20[01]~/g, '').replace(/\\x1b\\r/g, '\\r\\n  ');
         if (!muted.has(session.id)) setImmediate(() => pane.emit(SCREENS.ready + typed));
@@ -93,6 +95,12 @@ const hook = (runnerUrl) => `
       } });
     }
     if (m.procRoot) (await import(${JSON.stringify(runnerUrl)})).setTestPorts({ procRoot: m.procRoot });
+    if (m.giveUp) { // the real sweep over a made-up /proc, with no signal sent and no real waiting
+      const runner = await import(${JSON.stringify(runnerUrl)});
+      let now = 0;
+      const clock = { now: () => now, sleep: async (ms) => { now += ms; } };
+      runner.setTestPorts({ procRoot: m.giveUp, sweepLaunches: (session, runIds, root) => runner.sweepLaunches(session, runIds, root, { procRoot: m.giveUp, kill: () => {}, clock }) });
+    }
     if (m.offset !== undefined) (await import(${JSON.stringify(runnerUrl)})).setTestPorts({ now: () => Date.now() + m.offset });
     if (m.nextPid) nextPid = m.nextPid;
     if (m.sweep) idleTick?.();

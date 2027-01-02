@@ -4136,6 +4136,7 @@ const sweepPending = (state, what) => new ApiError(409, 'session-sweep-pending',
   `processes of this session ${state}; the session is stopped but not ${what}d. The server log's [sweep] line names the process or the cause; try the ${what} again in some seconds`);
 const STILL_RUNNING = 'may still be running';
 /** Refuses while a process a sweep gave up on still runs; one that has ended no longer counts. */
+// The refusal says the session is stopped: the caller must have stopped it, or stop it.
 export function refuseWhileSurvivors(id, what) {
   keepSurvivors(id, [], testPorts.procRoot);
   if (survivors.has(id)) throw sweepPending(STILL_RUNNING, what);

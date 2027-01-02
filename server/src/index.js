@@ -1045,7 +1045,7 @@ const DELIVERY_FAILURES = {
   'input-not-ready': 'nothing was typed',
 };
 // The same codes after the text was already typed (error.data.typed): a
-// restart during the re-check, or an OpenCode echo that never came.
+// restart during the re-check.
 const TYPED_FAILURE = 'the text was typed but never confirmed; check its input line';
 function markDeliveryFailed(id, from, error, refusal = null) {
   if (!store.get(id)) return;
@@ -1078,7 +1078,7 @@ function stackFrames(error) {
 /** The message of any other error may quote the prompt: only ids, codes, a system error's message and stack frames are logged. */
 function firstPromptFailed(id, from, error) {
   const cause = error?.code || error?.name || 'unknown';
-  const frames = error?.code || error?.syscall ? [] : stackFrames(error);
+  const frames = error?.syscall || error instanceof ApiError ? [] : stackFrames(error);
   console.error([`[quickstart] ${id}: first prompt not delivered (${cause}${error?.syscall ? `: ${oneLine(error.message, 200)}` : ''})`, ...frames].join('\n'));
   // Dropped by the privacy lock on purpose; the others here are marked by deliverOnce.
   if (error?.code === 'locked' || DELIVERY_FAILURES[error?.code]) return;
@@ -3289,8 +3289,9 @@ not-spawned-by-caller\` (not yours), \`agent-pinned\` (the operator pinned it:
 leave it), \`agent-busy\` (still working or waiting for an answer),
 \`delegation-active\` (a callback or queued prompt is still open: wait),
 \`session-sweep-pending\` (a process it started could not be ended: the agent is
-stopped but not archived; the server log's \`[sweep]\` line names the process;
-try again in some seconds).
+stopped but not archived; the server log's \`[sweep]\` line names the process
+or the cause; try again in some seconds. If repeating does not help, tell the
+operator, who ends the named process on the host; never do that yourself).
 
 ### Stop an agent
 \`\`\`sh

@@ -168,7 +168,9 @@ removes the saved terminal history. While a process of the session could not be
 ended, the delete is refused (`session-sweep-pending`); archive is refused the
 same way while a process that survived an earlier stop still runs. The session is
 then stopped, but not archived or deleted. The server log's `[sweep]` line names
-the process; try again in some seconds.
+the process or the cause; try again in some seconds. If repeating does not help,
+the operator ends the named process on the host (agents never do that
+themselves).
 
 **A launch that fails says so.** If a CLI cannot be started, you get an error
 instead of a session that silently does nothing. The session stays, stopped,

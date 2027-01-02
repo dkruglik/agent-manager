@@ -172,6 +172,7 @@ test('a first prompt refused after the 201 is a delivery error on the session, w
 const FAILED_FIRST = 'The first prompt could not be delivered. The server log names the cause.';
 // `typed` says whether a write of the prompt went through before the failure.
 for (const [how, cause, typed] of [['system', 'EIO: synthetic write failure', false], ['quoting', 'Error', false],
+  ['coded', 'ERR_INVALID_ARG_TYPE', false],
   ['enter', 'EIO: synthetic write failure', true], ['multiline', 'EIO: synthetic write failure forged line', false]]) {
   test(`a first prompt that fails with a ${how} error is a delivery error with fixed text, and the log names the cause`, async () => {
     const patient = await startPatient();
@@ -182,12 +183,12 @@ for (const [how, cause, typed] of [['system', 'EIO: synthetic write failure', fa
     const { id } = await created('/api/sessions', { cli: 'openclaw', prompt: 'first task not-to-be-logged\n    at not-to-be-logged' });
     await tell({ screen: 'ready' });
     const error = await until(() => stored(id).deliveryError, 'the delivery error');
-    assert.deepEqual([error.message, error.typed, error.code], [FAILED_FIRST, typed, how === 'quoting' ? 'first-prompt-failed' : 'EIO']);
+    assert.deepEqual([error.message, error.typed, error.code], [FAILED_FIRST, typed, how === 'quoting' ? 'first-prompt-failed' : how === 'coded' ? 'ERR_INVALID_ARG_TYPE' : 'EIO']);
     assert.match(error.summary, /not delivered \(.*\): it may be on its input line; check before sending it again/);
     assert.ok(patient.log().includes(`[quickstart] ${id}: first prompt not delivered (${cause})\n`), patient.log().slice(-1500));
-    // Without a code the cause alone says nothing, so the stack frames follow it.
+    // Without a system call the cause alone says nothing, so the stack frames follow it.
     const after = patient.log().split(`[quickstart] ${id}: first prompt not delivered (${cause})\n`)[1];
-    assert.equal(/^\s+at .*runner\.js/m.test(after.split('\n[')[0]), how === 'quoting', after.slice(0, 600));
+    assert.equal(/^\s+at .*runner\.js/m.test(after.split('\n[')[0]), how === 'quoting' || how === 'coded', after.slice(0, 600));
     assert.doesNotMatch(JSON.stringify(error) + patient.log(), /not-to-be-logged/);
     } finally { await patient.stop(); }
   });
@@ -261,7 +262,8 @@ await runSuite(tests, {
   async before() {
     server = await startServer({
       prepare,
-      env: { AM_INPUT_READY_TIMEOUT_MS: '1200' },
+      // The duplicate-prompt test waits out a paste that never shows.
+      env: { AM_INPUT_READY_TIMEOUT_MS: '1200', AM_PASTE_SHOWN_TIMEOUT_MS: '2000' },
     });
     parent = (await created('/api/sessions', { name: 'parent', cli: 'claude' })).id;
   },

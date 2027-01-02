@@ -111,9 +111,8 @@ When a delivery finally fails (`input-not-confirmed`, `input-not-submitted` or
 
 `typed` is true when the text reached the terminal before the delivery
 failed. That includes an `input-not-ready` caused by the session stopping
-during the re-check, or by an OpenCode echo that never came. The summary then
-reads "the text was typed but never confirmed; check its input line" instead
-of "nothing was typed".
+during the re-check. The summary then reads "the text was typed but never
+confirmed; check its input line" instead of "nothing was typed".
 
 It is stored on the session, so it is on every session in `GET /api/sessions`,
 `/api/tree`, `/api/meta` and on every row in `GET /api/agents`. A sender can

@@ -212,6 +212,32 @@ test('a child that a delegation is just being created for is refused', async () 
   } finally { await server.stop(); }
 });
 
+test('a child with a process an earlier sweep could not end is refused, until that process ended', async () => {
+  const server = await startServer();
+  try {
+    const { id: from } = await server.created('/api/sessions', { cli: 'claude' });
+    const { id } = await server.created(`/api/agents?from=${from}&cli=claude`, { prompt: 'do X' }, from);
+    await server.until(async () => ['waiting', 'idle', 'stopped'].includes((await server.api('GET', `/api/agents/${id}`)).body.state), 'the child to rest');
+    const procRoot = path.join(server.tmp, 'proc'), dir = path.join(procRoot, '100002');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'stat'), `100002 (job) S 1 100002 100002 ${'0 '.repeat(15)}500 0\n`);
+    fs.writeFileSync(path.join(dir, 'environ'), `AM_LAUNCH=${server.stored(id).lastRunIds[0]}\0`);
+    fs.writeFileSync(path.join(dir, 'cmdline'), 'job\0');
+    await server.tell({ giveUp: procRoot });
+    // The operator's archive leaves the survivor; unarchived, the child is the spawner's to archive again.
+    assert.equal((await server.api('POST', `/api/sessions/${id}/archive`, {})).status, 200);
+    await server.until(() => server.log().includes('keeping the launch ids: 100002'), 'the sweep to give up');
+    assert.equal((await server.api('POST', `/api/sessions/${id}/unarchive`, {})).status, 200);
+    const res = await archive(server, from, id);
+    assert.deepEqual([res.status, res.body.code], [409, 'session-sweep-pending'], JSON.stringify(res.body));
+    assert.equal(server.stored(id).archivedAt, undefined, 'not archived');
+    fs.rmSync(dir, { recursive: true });
+    const again = await archive(server, from, id);
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.ok(server.stored(id).archivedAt);
+  } finally { await server.stop(); }
+});
+
 test('a shared Codex child is archived without a stop', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-arch-'));
   const home = path.join(root, 'codex'), socket = path.join(root, 's'), rollout = path.join(home, 'sessions', 'rollout.jsonl');
