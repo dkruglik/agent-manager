@@ -146,7 +146,7 @@ const claudeRoot = path.join(os.tmpdir(), `am-suites-claude-${process.pid}`);
 let claudeDirs = 0;
 process.on('exit', () => fs.rmSync(claudeRoot, { recursive: true, force: true }));
 export const suiteEnv = (env = {}, base = process.env) => ({
-  ...base, ...env, AM_CLAUDE_MODEL_PROBE: '0', AM_VIBE_SPAWN_GUARD: '0', BIND_HOST: '127.0.0.1',
+  ...base, ...env, AM_CLAUDE_MODEL_PROBE: '0', AM_VIBE_SPAWN_GUARD: '0', AM_PERSONAL_BOARD: '0', BIND_HOST: '127.0.0.1',
   CLAUDE_CONFIG_DIR: path.join(claudeRoot, String(++claudeDirs)),
 });
 

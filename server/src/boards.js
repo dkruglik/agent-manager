@@ -30,7 +30,9 @@ export const PERSONAL = 'personal';
 export function boardsConfig(env = process.env, { dataDir, stateDir }) {
   const local = env.AM_LOCAL || os.tmpdir();
   return {
-    enabled: env.AM_PERSONAL_BOARD !== '0',
+    // A server started from inside a pane (AM_ID), such as a test server, inherits AM_LOCAL and with it
+    // the folder of the operator's live board. It opens none unless it is given its own.
+    enabled: env.AM_PERSONAL_BOARD !== '0' && (!env.AM_ID || !!env.AM_BOARD_DATA),
     bin: env.AM_MSGBOARD_BIN || 'msgboard',
     port: Number(env.AM_BOARD_PORT || 8787),
     // Live SQLite on local disk, never on the /data bucket mount; snapshots go to the bucket.
