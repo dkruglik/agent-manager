@@ -431,6 +431,50 @@ test('a sweep that cannot list is logged, keeps the ids, and still hangs up the 
   assert.deepEqual(idsOf(s), [ID]);
 });
 
+// ---------- after the last SIGKILL (I-01) ----------
+
+async function warnings(body) {
+  const lines = [], { warn } = console;
+  console.warn = (line) => lines.push(String(line));
+  try { await body(); } finally { console.warn = warn; }
+  return lines;
+}
+
+/** One marked fake process; `onKill` says what its SIGKILL does to the fake /proc. */
+async function sweptFake(onKill, onTick) {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill((pid, signal) => { if (signal === 'SIGKILL') onKill?.(proc, pid); });
+  const { sleep: tick } = port.clock;
+  port.clock.sleep = async (ms) => { await tick(ms); onTick?.(proc, port.clock.now()); };
+  const s = session([ID]);
+  const lines = await warnings(() => runner.sweepLaunches(s, [ID], null, { procRoot: proc.dir, kill: port.kill, clock: port.clock }));
+  return { ids: idsOf(s), lines, ended: port.clock.now() };
+}
+
+test('a process that survives its SIGKILL keeps the launch ids and is reported, after a bounded wait', async () => {
+  const { ids, lines, ended } = await sweptFake();
+  assert.deepEqual(ids, [ID]);
+  assert.match(lines.join('\n'), /still run/);
+  assert.ok(ended > 12_000 && ended <= 20_000, `a short bounded wait (${ended} ms)`);
+});
+
+test('a process forked just before the last SIGKILL keeps the launch ids', async () => {
+  const { ids } = await sweptFake((proc, pid) => { proc.remove(pid); proc.write(100002, marked); });
+  assert.deepEqual(ids, [ID]);
+});
+
+test('a listing that fails after the last SIGKILL keeps the launch ids', async () => {
+  const { ids, lines } = await sweptFake((proc) => fs.rmSync(proc.dir, { recursive: true }));
+  assert.deepEqual(ids, [ID]);
+  assert.ok(lines.length);
+});
+
+test('a process that takes a moment to die still releases the launch ids', async () => {
+  const { ids, lines } = await sweptFake(null, (proc, now) => { if (now >= 12_500) proc.remove(100001); });
+  assert.deepEqual(ids, []);
+  assert.deepEqual(lines, []);
+});
+
 // ---------- the runner: real panes ----------
 
 const pane = (name) => sessions.create({ name, cli: 'shell', path: '' });

@@ -4080,6 +4080,8 @@ function escalateStop(id, host) {
 /** The least wait before SIGKILL for a process outside the pane's group: it may be saving. */
 export const DETACHED_KILL_FLOOR_MS = 12_000;
 const SWEEP_POLL_MS = 100;
+/** How long a sweep looks for the end of what it sent SIGKILL. */
+const SWEEP_CONFIRM_MS = 2000;
 const MAX_RUN_IDS = 20;
 const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); }) };
 
@@ -4170,8 +4172,23 @@ export function sweepLaunches(session, runIds, root = null, {
       if (stillMember(m, { rootPid: pgid, procRoot })) signal(m.pid, 'SIGKILL');
     }
   };
+  const anyAlive = () => [...known.values()].some((m) => memberAlive(m, procRoot));
+  // A SIGKILL proves nothing: it may have failed, the process may sleep uninterruptibly, or it
+  // forked just before. False when something may still run.
+  const confirm = async () => {
+    for (const end = clock.now() + SWEEP_CONFIRM_MS; ;) {
+      const listing = listNow();
+      merge(listing);
+      if (!listing.members.length && !anyAlive()) return true;
+      if (clock.now() >= end) break;
+      await clock.sleep(SWEEP_POLL_MS);
+    }
+    failed('processes still run after SIGKILL, keeping the launch ids');
+    return false;
+  };
+  // True once nothing of the launches can still run.
   const run = async () => {
-    if (!known.size && !(first.root && groupAlive(first.root))) return;
+    if (!known.size && !(first.root && groupAlive(first.root))) return true;
     for (let due = 0; due < killTimes.length;) {
       await clock.sleep(Math.max(0, Math.min(SWEEP_POLL_MS, started + killTimes[due] - clock.now())));
       const elapsed = clock.now() - started;
@@ -4180,15 +4197,17 @@ export function sweepLaunches(session, runIds, root = null, {
         merge(listing);
         forceKill(listing, elapsed < detached);
         due++;
-      } else if (![...known.values()].some((m) => memberAlive(m, procRoot))) {
+      } else if (!anyAlive()) {
         // Before finishing: a shutdown handler may have started something new.
         const listing = listNow();
         terminate(merge(listing));
-        if (!listing.members.length) return;
+        if (!listing.members.length) return true;
       }
     }
+    return confirm();
   };
-  const done = run().then(() => {
+  const done = run().then((gone) => {
+    if (!gone) return;
     const record = list().find((s) => s.id === session.id);
     if (record) update(session.id, { lastRunIds: recordedRunIds(record).filter((id) => !ids.includes(id)) });
   }).catch(failed);
