@@ -19,6 +19,8 @@ try {
     json({ error: 'Useful refusal', code: 'fixture-refused', reason: 'fixture', tag: 'revision', retryAfter: 5, raw: 'must-not-retain' }, status);
     await assert.rejects(api.renameSession('one', 'draft'), (e) => e instanceof api.ApiError && e.status === status && e.code === 'fixture-refused' && e.message === 'Useful refusal' && e.data.tag === 'revision' && !('raw' in e.data));
   }
+  json({ error: 'Server failed', code: 'internal-error', errorId: 'fixture-error-id' }, 500);
+  await assert.rejects(api.createGroup('draft'), (e) => e.data.errorId === 'fixture-error-id');
   json({ error: 'Legacy message' }, 400);
   await assert.rejects(api.createGroup('draft'), (e) => e.code === 'bad-request' && e.message === 'Legacy message');
   for (const body of ['', '<html>proxy diagnostics</html>', 'broken JSON {', JSON.stringify({ error: '<script>unsafe</script>' }), 'x'.repeat(70_000)]) {

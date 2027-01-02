@@ -12,9 +12,11 @@ top-level `error` string used by copied shell/agent clients, and add `code`:
 Expected exceptions use `ApiError`. Arbitrary exceptions (including library
 errors carrying their own `status`) do not authorize exposing their messages.
 Unexpected errors return a generic 500. Legacy local 5xx JSON replies are also
-sanitized before the audit recorder sees them. A 5xx answer may carry a random
-error id, a server-generated UUID, never a request-supplied identifier. No exception body,
-stack, upstream response or new secret-bearing diagnostic is logged here.
+sanitized before the audit recorder sees them. Every 5xx answer from this
+handler carries `errorId`, a random server-generated UUID, never a
+request-supplied identifier. The server logs one line per `errorId` with the
+status, the error code and type, the method and the route pattern. No message,
+exception body, stack, upstream response or request content is logged with it.
 
 ## Status and code contract
 
@@ -32,6 +34,7 @@ stack, upstream response or new secret-bearing diagnostic is logged here.
 | 409 | `conflict`, `not-archived`, `input-not-ready`, `input-pane-view`, `invalid-workspace`, `remote-agent`, `cron-unavailable`, `backup-running`, `no-transcript` | Action cannot run in the current state; not permission to replay it |
 | 409 | `session-sweep-pending` | Delete: a process of the session could not be ended yet. The session is kept; the delete can be repeated |
 | 409 | `session-deleting` | The session is being deleted |
+| 409 | `spawn-failed` | The first attempt of a spawn with a callback failed; `id` names its session, `launchCode` as on `launch-failed` |
 | 409 | `delegation-quarantined` | The journal file of this delegation cannot be used; the task may already have reached the target |
 | 409 | `not-spawned-by-caller`, `agent-pinned`, `agent-busy`, `delegation-active` | An agent may not archive this agent now ([details](agent-delegation-workflow.md#archive-an-agent-you-spawned)) |
 | 409 | `messenger-offline` | A messenger action needs a connected adapter; reconnecting is the operator's step, not a retry |
@@ -39,15 +42,15 @@ stack, upstream response or new secret-bearing diagnostic is logged here.
 | 409 | `redaction-blocked` | Existing `hits` rule/count map preserved |
 | 409 | `conflict` on paused remote messages | Existing `stop` and `reason` retained, plus additive `error`/`code` |
 | 413 / 415 / 429 | `payload-too-large` / `unsupported-media-type` / `rate-limited` | Body limits, media/encoding policy, existing rate limits |
-| 503 | `launch-failed` | The CLI could not be started; the session stays, stopped, and `id` names it |
+| 503 | `launch-failed` | The CLI could not be started; the session stays, stopped, and `id` names it. `launchCode`, present only when AM refused the start with a code, is that code |
 | 503 | `delegation-unavailable`, `outbox-unavailable` | The delegation or queued-prompt journal did not open |
 | 503 | `prepare-timeout` | The delegation target could not be inspected in time; nothing was typed. A spawn answer carries `id` |
-| 5xx | `internal-error` | Every other 5xx from the local error handler: generic safe message; a random error id; a settings write may name its validated data-root-relative file in `details: [{field:"path",message}]` |
+| 5xx | `internal-error` | Every other 5xx from the local error handler: generic safe message; `errorId`; a settings write may name its validated data-root-relative file in `details: [{field:"path",message}]` |
 
 `reason`, `hint`, `hits`, `mtime`, `tag`, `currentTag`, `retryAfter`, and
 `details` are optional, not universally present. A 5xx never carries an absolute
 path or exception text; the settings filename is relative to the durable data
-root (for example, `am-config.json`). The browser retains these
+root (for example, `am-config.json`). The browser retains `errorId` and these
 allowlisted fields in `ApiError.data`, with bounded strings/collections. It
 retains `status` even for an unreadable proxy response. No automatic retry,
 new timeout policy, mutation replay or delivery guarantee is added.

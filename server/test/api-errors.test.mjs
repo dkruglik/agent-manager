@@ -19,13 +19,18 @@ const cases = {
 const app = express();
 app.use(errorEnvelope);
 app.get('/api/:name', asyncHandler(async (req) => { throw cases[req.params.name]; }));
+const logged = [];
+const consoleError = console.error;
+console.error = (...args) => logged.push(args.join(' '));
+cases.typed = Object.assign(new TypeError('private_message of the request'), { code: 'EACCES' });
+app.get('/api/items/:id', asyncHandler(async () => { throw cases.typed; }));
 app.get('/api/direct/other', (_req, res) => res.status(500).json({ error: 'private detail', code: 'internal-error', id: 's-1' }));
 app.use(apiErrorHandler);
 const server = app.listen(0, '127.0.0.1');
 await new Promise((resolve) => server.once('listening', resolve));
 const get = async (name) => {
   const res = await nativeFetch(`http://127.0.0.1:${server.address().port}/api/${name}`);
-  // The random id: `errorId` on an allow-listed failure, `requestId` on a hidden one.
+  // `errorId` is the random id of a 5xx. A 5xx never answers a `requestId`: a caller sends its own.
   const { errorId, requestId, ...body } = await res.json();
   return { status: res.status, body, errorId, requestId };
 };
@@ -45,6 +50,24 @@ try {
   assert.deepEqual((await get('refused')).body,
     { error: 'The first attempt failed.', code: 'spawn-failed', id: 's-2', launchCode: 'launch-failed' });
   console.log('PASS a 4xx carries id and launchCode');
+  for (const name of ['launch', 'other', 'thrown', 'direct/other', 'items/secret-id?q=secret-query']) {
+    logged.length = 0;
+    const res = await get(name);
+    assert.match(res.errorId ?? '', /^[0-9a-f-]{36}$/, `${name} answers an errorId`);
+    assert.equal(res.requestId, undefined, `${name} answers no requestId`);
+    const lines = logged.filter((line) => line.includes(res.errorId));
+    assert.equal(lines.length, 1, `${name}: the id is logged once: ${logged.join('\n')}`);
+    assert.ok(!/private|secret|token_fixture|could not be/.test(lines[0]), `${name}: ${lines[0]}`);
+  }
+  logged.length = 0;
+  const typed = await get('items/secret-id');
+  assert.equal(logged[0], `[api] errorId ${typed.errorId}: 500 EACCES TypeError at GET /api/items/:id`);
+  await get('launch');
+  assert.match(logged[1], /: 503 launch-failed ApiError at GET \/api\/:name$/);
+  assert.equal((await get('refused')).errorId, undefined);
+  assert.equal(logged.length, 2, 'a 4xx is not logged');
+  console.log('PASS every 5xx names an errorId that the log has, with the route and code and no content');
 } finally {
+  console.error = consoleError;
   server.close();
 }
