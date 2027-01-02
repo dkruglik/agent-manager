@@ -232,6 +232,29 @@ const tests = [
     await later(0);
   }],
 
+  ['Enter in an agent pane, and a line feed in a shell, leave no draft behind', async () => {
+    const control = await claude(), entered = await claude(), shell = await create('shell');
+    const viewer = await attach(entered.id, { keep: true });
+    for (const d of ['half a thought', '\r']) viewer.send(JSON.stringify({ t: 'i', d }));
+    await server.until(async () => (await server.typed(entered.id)).endsWith('\r'), 'the Enter');
+    viewer.close();
+    await sleep(400);
+    // A line that cannot be read keeps a pane only while something typed may still be on it.
+    await server.tell({ unreadable: entered.id });
+    await later(25 * 3600_000);
+    assert.deepEqual(await swept({ control, entered }), ['control', 'entered']);
+    await server.tell({ unreadable: null });
+    await later(0);
+    // The fake screen still shows the text after a line feed, which a shell would have run.
+    const typing = await attach(shell.id, { keep: true });
+    for (const d of ['half a command', '\n']) typing.send(JSON.stringify({ t: 'i', d }));
+    await server.until(async () => (await server.typed(shell.id)).endsWith('\n'), 'the line feed');
+    typing.close();
+    const prompt = await server.api('POST', `/api/sessions/${shell.id}/input`, { text: 'echo next' });
+    assert.equal(prompt.status, 200, JSON.stringify(prompt.body));
+    assert.ok((await server.typed(shell.id)).includes('echo next'));
+  }],
+
   ['a line that cannot be read keeps the pane, though nothing was seen on it', async () => {
     const control = await claude(), hidden = await claude();
     const viewer = await attach(hidden.id, { keep: true });
@@ -339,7 +362,7 @@ const tests = [
       await later(25 * 3600_000);
       assert.deepEqual(await swept({ pane }), []);
     } finally {
-      server.stop();
+      await server.stop();
       server = hooked;
       proc = fake;
     }
@@ -357,7 +380,7 @@ const tests = [
       await later(25 * 3600_000);
       assert.deepEqual(await swept({ pane }), []);
     } finally {
-      server.stop();
+      await server.stop();
       server = hooked;
       proc = fake;
     }
@@ -378,7 +401,7 @@ const tests = [
         await later(25 * 3600_000);
         assert.deepEqual(await swept({ pane }), store ? [] : ['pane'], store || 'with both up it is stopped');
       } finally {
-        server.stop();
+        await server.stop();
         server = hooked;
         proc = fake;
       }
@@ -398,5 +421,5 @@ await runSuite(tests, {
     fs.mkdirSync(proc);
     await server.tell({ procRoot: proc });
   },
-  after: () => { server?.stop(); fs.rmSync(questions, { recursive: true, force: true }); },
+  after: async () => { await server?.stop(); fs.rmSync(questions, { recursive: true, force: true }); },
 });

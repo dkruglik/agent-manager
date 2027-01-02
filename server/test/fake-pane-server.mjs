@@ -12,7 +12,7 @@ import { freePort } from './free-port.mjs';
 const hook = (runnerUrl) => `
   import fs from 'node:fs';
   import { ApiError } from ${JSON.stringify(new URL('api-errors.js', runnerUrl).href)};
-  let fail = false, screen = 'ready', ticker = null, held = null, keep = false, sweeps = 0, stall = null;
+  let fail = false, screen = 'ready', ticker = null, held = null, keep = false, sweeps = 0, stall = null, writeFail = null;
   const stubborn = new Set(); // panes a kill does not end
   const stalled = []; // reads of a path holding \`stall\`, waiting
   const realOpen = fs.promises.open;
@@ -59,6 +59,9 @@ const hook = (runnerUrl) => `
       // Esc+Enter (what the web terminal sends for Shift+Enter) starts a new line of the draft.
       write: (chunk) => {
         const text = String(chunk);
+        // A system error says what failed; any other error may quote what was being written.
+        if (writeFail === 'system') throw Object.assign(new Error('synthetic write failure'), { code: 'EIO', syscall: 'write' });
+        if (writeFail) throw new Error('cannot write ' + text);
         pane.writes.push(text);
         typed = text === '\\r' ? '' : typed + text.replace(/\\x1b\\[20[01]~/g, '').replace(/\\x1b\\r/g, '\\r\\n  ');
         if (!muted.has(session.id)) setImmediate(() => pane.emit(SCREENS.ready + typed));
@@ -92,6 +95,7 @@ const hook = (runnerUrl) => `
     if (m.sweep) idleTick?.();
     if (m.shutdown) setImmediate(() => process.emit('SIGTERM'));
     if (m.fail !== undefined) fail = m.fail;
+    if (m.writeFail !== undefined) writeFail = m.writeFail;
     if (m.env) Object.assign(process.env, m.env);
     if (m.hold === true) { let release; held = { promise: new Promise((r) => { release = r; }) }; held.release = release; }
     if (m.hold === false) { held?.release(); held = null; }
@@ -143,6 +147,7 @@ export async function startServer({ prepare = () => {}, env: extra = {} } = {}) 
     },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
   let log = '';
   child.stdout.on('data', (d) => { log += d; });
   child.stderr.on('data', (d) => { log += d; });
@@ -181,9 +186,11 @@ export async function startServer({ prepare = () => {}, env: extra = {} } = {}) 
       assert.equal(res.status, 201, `${route}: ${res.status} ${JSON.stringify(res.body)}\n${log.slice(-1500)}`);
       return res.body;
     },
-    stop() {
+    // Resolves once the server has exited and its folder is gone: until then it may still write there.
+    async stop() {
       child.kill('SIGKILL');
-      fs.rmSync(tmp, { recursive: true, force: true });
+      await exited;
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10 });
     },
   };
   let up = false;
@@ -191,7 +198,7 @@ export async function startServer({ prepare = () => {}, env: extra = {} } = {}) 
     up = await nativeFetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.ok).catch(() => false);
     if (!up) await sleep(100);
   }
-  if (!up) { server.stop(); assert.fail(`the server did not start:\n${log}`); }
+  if (!up) { await server.stop(); assert.fail(`the server did not start:\n${log}`); }
   await tell({ install: true });
   return server;
 }
