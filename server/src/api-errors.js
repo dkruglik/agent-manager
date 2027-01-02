@@ -127,7 +127,7 @@ export function apiErrorHandler(error, req, res, next) {
   // A download may have prepared headers without writing its first byte.
   for (const header of ['content-length', 'content-type', 'content-disposition', 'content-encoding']) res.removeHeader(header);
   let failure = error;
-  res.locals.apiError = { code: error?.code, type: error?.constructor?.name }; // for the log of a 5xx
+  (res.locals ??= {}).apiError = { code: error?.code, type: error?.constructor?.name }; // for the log of a 5xx
   if (!(failure instanceof ApiError)) {
     const parser = {
       'entity.parse.failed': [400, 'invalid-json', 'Request body must be valid JSON.'],
