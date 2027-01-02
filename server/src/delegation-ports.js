@@ -153,6 +153,8 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
   async function run({parentId,requestId,text,options,resolve=()=>options},key) {
     let r=delegations.spawns.rows.get(requestId);
     if(r && (r.parentId!==parentId || r.key!==key))throw conflict();
+    // After the conflict: a repeat that names another CLI is different work, whatever that CLI can do.
+    if(!spawnNotifyCli(options?.cli))throw spawnError(400,'completion-unsupported-cli','A callback on spawn is not offered for this CLI.');
     if(r){
       const job=delegations.jobs.get(requestId);
       if(job?.targetId===r.sessionId && job.parentId===parentId){
@@ -182,7 +184,6 @@ export function makeSpawnDelegation({delegations,checkCreation,newSessionId,crea
   return async function spawn(request) {
     const {parentId,requestId,text,options}=request;
     checkInput(requestId,text); // the id names a file
-    if(!spawnNotifyCli(options?.cli))throw spawnError(400,'completion-unsupported-cli','A callback on spawn is not offered for this CLI.');
     const key=spawnKey(text,options),current=running.get(requestId);
     if(current){if(current.parentId!==parentId || current.key!==key)throw conflict();return current.done;}
     const done=run(request,key).finally(()=>running.delete(requestId));

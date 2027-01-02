@@ -68,7 +68,7 @@ test('the same requestId for another model or CLI is a conflict and returns no s
   const body = spawnBody('task-conflict');
   await ok(parent, body);
   const before = count();
-  for (const options of [{ extra: '&name=another' }, { extra: '&group=none' }, { extra: '&model=nope' }]) {
+  for (const options of [{ extra: '&name=another' }, { extra: '&group=none' }, { extra: '&model=nope' }, { cli: 'cursor' }]) {
     const res = await post(parent, body, options);
     assert.deepEqual([res.status, res.body.code, res.body.id], [409, 'delegation-conflict', undefined], JSON.stringify(res.body));
   }
