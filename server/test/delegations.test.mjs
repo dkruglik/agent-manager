@@ -1439,3 +1439,20 @@ test('a Claude target with a transcript is typed without asking for the prompt',
  let asked=0;const f=fixture(t,{promptReady:()=>{asked++;return false;}});const id=await start(f);
  assert.deepEqual([f.counts().dispatches,asked,onDisk(f,id).promptGated],[1,0,undefined]);
 });
+
+// ---- the two last parent checks before a callback paste -----------------------------------
+test('a parent replaced while its state is read gets no callback: the job is stale and notify is not called',async t=>{
+ let pastes=0;
+ const f=fixture(t,{notify:async()=>{pastes++;return {ok:true};}});
+ const id=await start(f);f.append(answer());f.state.parent='waiting';
+ f.d.state=async who=>{if(who==='parent')f.identities.parent='p2';return f.state[who];};
+ await pass(f,2000);
+ assert.deepEqual([f.d.jobs.get(id).state,pastes],['stale',0]);
+});
+test('a parent replaced after notify began is refused by the check inside the paste: nothing is typed',async t=>{
+ let typed=0,refusal;
+ const f=fixture(t,{notify:async(job,verify)=>{f.identities.parent='p2';try{verify();}catch(e){refusal=e.code;throw e;}typed++;return {ok:true};}});
+ const id=await start(f);f.append(answer());f.state.parent='waiting';
+ await pass(f,2000);
+ assert.deepEqual([typed,refusal,f.d.jobs.get(id).state],[0,'delegation-stale','ready']);
+});
