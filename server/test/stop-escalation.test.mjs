@@ -639,6 +639,24 @@ test('past 20 recorded launches the ids without a live process are dropped, neve
   process.kill(live.root.pid, 'SIGKILL');
 });
 
+test('past 20 recorded launches, a host without /proc keeps the newest 20; a listing that fails for now keeps all', async () => {
+  fs.writeFileSync(HOOK, '');
+  const notADir = path.join(TMP, 'not-a-proc');
+  fs.writeFileSync(notADir, '');
+  for (const [procRoot, kept] of [[path.join(TMP, 'no-proc'), 20], [notADir, 26]]) {
+    const old = Array.from({ length: 25 }, () => crypto.randomUUID());
+    const s = pane(`unlisted-${kept}`);
+    sessions.update(s.id, { lastRunIds: old });
+    runner.setTestPorts({ procRoot });
+    const lines = await warnings(() => runner.ensureRunning(sessions.get(s.id), 80, 24));
+    runner.setTestPorts({ procRoot: undefined });
+    assert.deepEqual(idsOf(s), [...old, runner.runIdOf(s.id)].slice(-kept), lines.join('\n'));
+    runner.stop(s.id);
+    await until(() => !runner.isRunning(s.id), 'the pane to stop');
+    await settle(s.id);
+  }
+});
+
 // ---------- the server: session answers, archive and delete ----------
 
 async function withServer(records, body) {

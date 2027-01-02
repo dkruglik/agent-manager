@@ -1847,8 +1847,9 @@ api.post('/api/agents', promptBody, async (req, res) => {
   } else {
     creation.from = from.session.name;
   }
-  // Recorded only when the audited origin is the sender: a request the operator
-  // (or anyone else) makes in an agent's name gives that agent nothing to archive.
+  // Recorded only when the audited origin is the sender. `?from=` supplies both, so this
+  // stops mistakes (a sender named in the body of someone else's request), it is not
+  // access control: any attributed caller may stop or archive an agent.
   if (req.operationOrigin?.id === from.session.id) creation.spawnedBy = from.session.id;
   const s = shared
     ? await codexCreation.create(creation, {signal: res.locals.lockSignal})
@@ -3039,8 +3040,11 @@ outcome is \`uncertain\` with reason \`target-chat-changed\`; a turn that alread
 ended in the old chat is still reported as completed.
 
 A notify prompt to a working target or one that needs input is accepted: 202,
-state \`dispatch-pending\`, reason \`delegation-busy\`, nothing typed; AM types
-it when the target rests (up to the 24 h expiry, then \`dispatch-not-confirmed\`).
+state \`dispatch-pending\`, nothing typed; AM types it when the target rests (up
+to the 24 h expiry, then \`dispatch-not-confirmed\`). While a job waits, its
+\`reason\` says why: \`delegation-busy\` (the target works), \`input-required\`
+(it waits for an answer), \`input-not-ready\` (no empty prompt yet) or
+\`launch-failed\` (it could not be started).
 Still 409: an incompatible outstanding job, limits, self-delegation, an id conflict,
 an unsupported pair. For a Claude, Vibe or shared Codex target, a prompt not seen
 in the child's transcript within 5 minutes of the confirmed dispatch ends
@@ -3062,7 +3066,9 @@ callback: \`409 delegation-busy\`. A child that was deleted or archived, or a
 Claude child that was cleared, ends the job \`uncertain\` (\`target-gone\`) and you
 get the callback. Callbacks arrive one at a time. A Claude child with no
 transcript yet is typed into only when its pane shows an empty prompt; after
-24 h without one the job ends \`dispatch-not-confirmed\`.
+24 h without one the job ends \`dispatch-not-confirmed\`. A pane that keeps
+exiting or failing to start is tried at most 60 times, about an hour; then the
+job ends the same way.
 
 Read \`GET /api/delegations/ID?from=$AM_ID\` for status/result. Cancel with
 \`POST /api/delegations/ID/cancel?from=$AM_ID\` (parent only; refused while the
@@ -3071,7 +3077,9 @@ the callback: \`delivery.state\` (pending, delivered, uncertain or not-delivered
 \`reason\`, \`attempts\` and \`lastAttemptAt\`. Once the outcome is known and the
 callback has not landed, \`reason\` is the delivery's (for example
 \`delegation-notify-uncertain\`); the child's own reason is always
-\`outcomeReason\`. The job's \`state\` is its lifecycle (watching, notifying,
+\`outcomeReason\`. A delegation whose journal file is damaged answers \`409
+delegation-quarantined\` to both: the task may already have reached the target,
+so read the target before you send it again. The job's \`state\` is its lifecycle (watching, notifying,
 delivered, notification-uncertain, ...). Inspect \`outcome\` separately:
 completed, blocked, failed or uncertain. Completion is a correlated native final,
 not proof the deliverable is correct: validate it. Native input, binding or
@@ -3219,7 +3227,8 @@ spawn-failed\` or \`spawn-session-gone\` ends that UUID. \`409 delegation-confli
 means the UUID belongs to other work.
 
 **Launch failure.** \`503 launch-failed\` with an \`id\` means the CLI did not
-start. The agent stays, stopped, and the task is dropped. Archive it, or prompt
+start; \`launchCode\`, when present, says why. The agent stays, stopped, and the
+task is dropped. Archive it, or prompt
 that id again once the cause is fixed. A prompt that carries a \`requestId\` to a
 never-started agent reports \`delivered\` instead and runs at its next start, so
 check its state.
@@ -3249,7 +3258,8 @@ the origin for the operation log.
 curl -sS --fail-with-body -H 'X-AM-Request: 1' -X POST "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/agents/$ID/archive?from=$AM_ID"
 \`\`\`
 When its work is done and you have the result. It stops the agent, ends every
-process it started, and archives it. Delete stays with the operator. \`409
+process it started, and archives it (a shared Codex agent is archived without a
+stop). Delete stays with the operator. \`409
 not-spawned-by-caller\` (not yours), \`agent-pinned\` (the operator pinned it:
 leave it), \`agent-busy\` (still working or waiting for an answer),
 \`delegation-active\` (a callback or queued prompt is still open: wait).
@@ -3260,6 +3270,9 @@ curl -s -H 'X-AM-Request: 1' -X POST "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM
 \`\`\`
 **Only when the operator asked you to.** It kills that agent's CLI mid-thought and
 every process it started, background ones too.
+It does nothing when the CLI has already exited (what that left running stays
+until the agent is archived or deleted), and a Codex agent on the shared server
+is not stopped (\`409 codex-shared-stop-unsupported\`).
 Files and conversation survive, and a later prompt resumes it, but work in
 flight is lost. Never stop an agent just because it looks busy or stuck.
 
@@ -4085,13 +4098,15 @@ function createSession({ name, cli, groupId, path: reqPath, prompt, model, effor
 }
 
 // createSession for a route: a launch that throws is the caller's 503, naming the
-// session that stays behind so it can be deleted or prompted again.
+// session that stays behind so it can be deleted or prompted again, and the code of
+// the refusal when there is one.
 function createAndLaunch(options) {
   let failure = null;
   const s = createSession({ ...options, onLaunchError: (e) => { failure = e; } });
   if (failure) {
-    console.error(`[launch] ${s.id}:`, failure.message);
-    throw new ApiError(503, 'launch-failed', 'The agent could not be started.', { id: s.id });
+    console.error(`[launch] ${s.id}: ${failure.code ? `${failure.code} ` : ''}${failure.message}`);
+    throw new ApiError(503, 'launch-failed', 'The agent could not be started.',
+      { id: s.id, ...(failure instanceof ApiError ? { launchCode: failure.code } : {}) });
   }
   return s;
 }

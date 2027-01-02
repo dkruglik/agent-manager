@@ -278,17 +278,19 @@ const tests = [
   }],
 
   ['a pane whose session is being deleted is kept', async () => {
-    const pane = await claude();
+    // Codex: no subagent count, so nothing else keeps it (a Claude pane being stopped is kept for that).
+    const pane = { id: ROLLOUT.id };
     assert.equal((await setting('24h')).status, 200);
     assert.equal((await server.api('POST', `/api/sessions/${pane.id}/archive`, {})).status, 200);
-    await launch(pane.id, ['claude'], attach);
-    await server.tell({ hold: true });
+    await launch(pane.id, ['codex'], attach);
+    await server.tell({ hold: true, stubborn: pane.id }); // the pane outlives the delete's hangup
     const deleted = server.api('DELETE', `/api/sessions/${pane.id}`);
     await sleep(300);
     await later(25 * 3600_000);
+    const before = stops(pane.id); // an earlier test stopped this session once
     await sweep();
-    assert.equal(stops(pane.id), 0);
-    await server.tell({ hold: false });
+    assert.equal(stops(pane.id), before);
+    await server.tell({ hold: false, yielding: pane.id });
     const gone = await deleted;
     assert.equal(gone.status, 200, JSON.stringify(gone.body));
     await later(0);
@@ -330,6 +332,28 @@ const tests = [
       server.stop();
       server = hooked;
       proc = fake;
+    }
+  }],
+
+  ['with the delegation store or the outbox down, an idle pane is kept', async () => {
+    const hooked = server, fake = proc;
+    for (const store of ['delegations', 'agent-outbox', null]) {
+      server = await startServer({
+        prepare: ({ dataDir }) => { if (store) fs.writeFileSync(path.join(dataDir, store), 'not a folder'); },
+        env: { AM_VIBE_SPAWN_GUARD: '', AM_ID: '' },
+      });
+      try {
+        proc = path.join(server.tmp, 'proc');
+        fs.mkdirSync(proc);
+        await server.tell({ procRoot: proc });
+        const pane = await claude();
+        await later(25 * 3600_000);
+        assert.deepEqual(await swept({ pane }), store ? [] : ['pane'], store || 'with both up it is stopped');
+      } finally {
+        server.stop();
+        server = hooked;
+        proc = fake;
+      }
     }
   }],
 

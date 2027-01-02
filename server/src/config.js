@@ -224,8 +224,8 @@ export const isRemote = (cli) => cli === 'remote';
 export const sweepExclude = [];
 
 // A CLI's own helper processes, which idle stop (F11) does not take as work: patterns over the whole
-// command line, anchored at its start. Vibe's app server retitles itself to exactly its name and is
-// private to its pane. Claude keeps none under a resting pane.
+// command line, anchored at its start. Vibe's app server replaces its command line with its name and
+// serves its own pane only. None was seen under a resting Claude pane (one live check).
 export const idleHelpers = { vibe: [/^vibe-app-server(?: |$)/] };
 
 // Codex's TUI emits OSC 9 only after it has installed one of these native

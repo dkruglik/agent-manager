@@ -35,6 +35,7 @@ const sessions = await import('../src/sessions.js');
 const runner = await import('../src/runner.js');
 const { codexBindings } = await import('../src/codex-context.js');
 const { SessionRuntime } = await import('../src/session-runtime.js');
+const { procStat } = await import('../src/proc-launch.js');
 cfg.ensureDirs();
 sessions.init();
 
@@ -179,6 +180,17 @@ test('the session runtime forgets the id, also with a status check in flight', a
   await pending;
   assert.equal(runtime.states.has(session.id), false);
   assert.equal(runtime.checks.size, 0);
+});
+
+test('a stop hands the sweep the pane root with its start time', async () => {
+  const roots = [];
+  runner.setTestPorts({ sweepLaunches: (session, ids, root) => { roots.push(root); root?.hangup(); return Promise.resolve().then(() => ended(session.id, ids)); } });
+  const s = await pane('rooted');
+  const pid = runner.idlePane(s).rootPid;
+  const start = procStat(pid).start;
+  runner.stop(s.id);
+  assert.deepEqual([roots[0].pid, roots[0].start], [pid, start]);
+  await until(() => !runner.isRunning(s.id), 'the pane to stop');
 });
 
 // The real sweep over a /proc that cannot be read; no pane runs, so nothing is signalled.

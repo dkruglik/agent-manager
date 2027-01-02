@@ -26,6 +26,7 @@ for (const name of ['claude', 'hermes', 'openclaw', 'codex']) fs.writeFileSync(p
 // Loaded into the server with --import; the ports are installed on the first IPC message.
 const hookFile = path.join(TMP, 'hook.mjs');
 fs.writeFileSync(hookFile, `
+  import { ApiError } from ${JSON.stringify(new URL('../src/api-errors.js', import.meta.url).href)};
   let fail = false, screen = 'ready', ticker = null;
   const panes = new Map(); // session id -> { writes, emit }
   const SCREENS = {
@@ -33,6 +34,7 @@ fs.writeFileSync(hookFile, `
     dialog: '\\x1b[2J\\x1b[HDo you trust this folder?\\r\\n\\u276f 1. Yes\\r\\n  2. No\\r\\nEnter to confirm \\u00b7 Esc to cancel\\r\\n',
   };
   const launch = (session) => {
+    if (fail === 'decided') throw new ApiError(409, 'synthetic-refusal', 'synthetic refusal');
     if (fail) throw new Error('synthetic launch failure at /private/example');
     let data = null;
     const exits = [];
@@ -111,7 +113,7 @@ const stored = (id) => JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.j
 const spawnAs = (from, cli, prompt = 'do X', extra = '') => api('POST', `/api/agents?from=${from}&cli=${cli}${extra}`, { prompt });
 const failedLaunch = (res) => {
   assert.equal(res.status, 503, `${res.status} ${JSON.stringify(res.body)}\n${log.slice(-1500)}`);
-  const { requestId, id, ...rest } = res.body;
+  const { errorId, id, ...rest } = res.body;
   assert.deepEqual(rest, { error: 'The agent could not be started.', code: 'launch-failed' });
   assert.ok(id, 'the answer names the session');
   return id;
@@ -154,6 +156,17 @@ test('a retry whose launch fails again answers launch-failed and leaves no promp
   assert.equal(stored(id).everStarted, false);
   assert.equal(failedLaunch(await api('POST', `/api/agents/${id}/prompt?from=${parent}`, { text: 'quick task' })), id);
   assert.equal(stored(id).pendingPrompt, undefined);
+});
+
+test('a launch refused with a reason answers launch-failed with the id and that code, and logs the cause', async () => {
+  await tell({ fail: 'decided' });
+  for (const res of [await spawnAs(parent, 'claude'), await api('POST', '/api/sessions', { cli: 'claude', prompt: 'quick task' })]) {
+    assert.equal(res.status, 503, `${res.status} ${JSON.stringify(res.body)}`);
+    const { id, errorId, ...rest } = res.body;
+    assert.deepEqual(rest, { error: 'The agent could not be started.', code: 'launch-failed', launchCode: 'synthetic-refusal' });
+    assert.ok(stored(id), 'the id names the session that stays');
+    await until(() => log.includes(`[launch] ${id}: synthetic-refusal synthetic refusal`), 'the cause in the log', 2000);
+  }
 });
 
 test('spawnedBy is the verified sender only, never a body, the operator or an adopt', async () => {

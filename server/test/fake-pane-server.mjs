@@ -10,7 +10,16 @@ import { freePort } from './free-port.mjs';
 
 // Loaded into the server with --import; the ports are installed on the first IPC message.
 const hook = (runnerUrl) => `
-  let fail = false, screen = 'ready', ticker = null, held = null, keep = false;
+  import fs from 'node:fs';
+  import { ApiError } from ${JSON.stringify(new URL('api-errors.js', runnerUrl).href)};
+  let fail = false, screen = 'ready', ticker = null, held = null, keep = false, sweeps = 0, stall = null;
+  const stubborn = new Set(); // panes a kill does not end
+  const stalled = []; // reads of a path holding \`stall\`, waiting
+  const realOpen = fs.promises.open;
+  fs.promises.open = async (file, ...rest) => {
+    if (stall && String(file).includes(stall)) await new Promise((resolve) => stalled.push(resolve));
+    return realOpen(file, ...rest);
+  };
   const busy = new Map(), muted = new Set(); // per pane: its own busy ticker, and no echo of what is typed
   const panes = new Map(); // session id -> { writes, emit }
   const SCREENS = {
@@ -29,6 +38,7 @@ const hook = (runnerUrl) => `
     return realClear(timer);
   };
   const launch = (session) => {
+    if (fail === 'decided') throw new ApiError(409, 'synthetic-refusal', 'synthetic refusal');
     if (fail) throw new Error('synthetic launch failure');
     let data = null, typed = '';
     const exits = [];
@@ -47,7 +57,7 @@ const hook = (runnerUrl) => `
         if (!muted.has(session.id)) setImmediate(() => pane.emit(SCREENS.ready + typed));
       },
       resize: () => {},
-      kill: () => setImmediate(() => exits.splice(0).forEach((f) => f({ exitCode: 0 }))),
+      kill: () => { if (!stubborn.has(session.id)) setImmediate(() => exits.splice(0).forEach((f) => f({ exitCode: 0 }))); },
       onData: (f) => { data = f; },
       onExit: (f) => exits.push(f),
     };
@@ -59,6 +69,7 @@ const hook = (runnerUrl) => `
       // Hangs the pane up first, as the real sweep does, and like it takes the ids off the record once
       // done. A held sweep keeps a delete of a running pane waiting until it is released.
       runner.setTestPorts({ launch, sweepLaunches: (session, runIds, root) => {
+        sweeps++;
         root?.hangup?.();
         const keeps = keep; // a sweep that could not finish leaves the ids
         return (held?.promise ?? Promise.resolve()).then(() => {
@@ -78,6 +89,9 @@ const hook = (runnerUrl) => `
     if (m.hold === true) { let release; held = { promise: new Promise((r) => { release = r; }) }; held.release = release; }
     if (m.hold === false) { held?.release(); held = null; }
     if (m.keep !== undefined) keep = m.keep;
+    if (m.stubborn) stubborn.add(m.stubborn);
+    if (m.yielding) stubborn.delete(m.yielding);
+    if (m.stall !== undefined) { stall = m.stall; if (!stall) stalled.splice(0).forEach((resolve) => resolve()); }
     if (m.mute) muted.add(m.mute);
     if (m.busy) { let n = 0; busy.set(m.busy, setInterval(() => panes.get(m.busy)?.emit('working ' + (n++) + '\\r\\n'), 50)); }
     if (m.calm) { clearInterval(busy.get(m.calm)); muted.delete(m.calm); panes.get(m.calm)?.emit(SCREENS.ready); }
@@ -88,7 +102,7 @@ const hook = (runnerUrl) => `
       if (SCREENS[screen]) for (const p of panes.values()) p.emit(SCREENS[screen]);
       if (screen === 'busy') ticker = setInterval(() => { for (const p of panes.values()) p.emit('working ' + (n++) + '\\r\\n'); }, 50);
     }
-    process.send({ reply: m.n, idleTimer: !!idleTick, writes: m.id ? (panes.get(m.id)?.writes.join('') ?? null) : undefined });
+    process.send({ reply: m.n, idleTimer: !!idleTick, sweeps, stalled: stalled.length, writes: m.id ? (panes.get(m.id)?.writes.join('') ?? null) : undefined });
   });
 `;
 

@@ -4100,9 +4100,13 @@ function recordRunId(id, runId) {
   let ids = [...recordedRunIds(session), runId];
   if (ids.length > MAX_RUN_IDS) {
     try {
-      const live = new Set(launchProcesses({ runIds: ids, exclude: [] }).members.map((m) => m.marker));
+      const live = new Set(launchProcesses({ runIds: ids, exclude: [], procRoot: testPorts.procRoot }).members.map((m) => m.marker));
       ids = ids.filter((each) => each === runId || live.has(each));
-    } catch (e) { console.warn(`[sweep] ${id}: cannot list processes, keeping every launch id (${e.message})`); }
+    } catch (e) {
+      // Where nothing can ever be listed no sweep will clear an id either, so only the newest are kept.
+      if (!procListable()) ids = ids.slice(-MAX_RUN_IDS);
+      else console.warn(`[sweep] ${id}: cannot list processes, keeping every launch id (${e.message})`);
+    }
   }
   update(id, { lastRunIds: ids });
 }

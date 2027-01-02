@@ -123,7 +123,8 @@ export function memberAlive(member, procRoot = '/proc') {
 
 /**
  * The recheck before SIGKILL: same start time, own user, and one rule that found it still holds.
- * Group and descent cannot be read again, so for those the start time is the check.
+ * For a member found by group or descent the start time is the whole check: descent cannot be read
+ * again once the root has exited, and the group is not compared.
  */
 export function stillMember(member, { rootPid, procRoot = '/proc', uid = process.getuid?.() } = {}) {
   if (!memberAlive(member, procRoot) || !ownedBy(member.pid, uid, procRoot)) return false;

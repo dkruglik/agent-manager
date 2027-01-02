@@ -14,7 +14,7 @@ import { startServer, runSuite, sleep } from './fake-pane-server.mjs';
 
 let am, parent, other;
 const tests = [];
-const test = (name, fn) => tests.push([name, async () => { await am.tell({ fail: false, screen: 'ready', hold: false }); await fn(); }]);
+const test = (name, fn) => tests.push([name, async () => { await am.tell({ fail: false, screen: 'ready', hold: false, stall: null }); await fn(); }]);
 
 const agent = async () => (await am.created('/api/sessions', { cli: 'claude' })).id;
 const spawnChild = async (from = parent) => (await am.created(`/api/agents?from=${from}&cli=claude`, { prompt: 'do X' }, from)).id;
@@ -143,6 +143,13 @@ test('a child being deleted is refused', async () => {
   assert.equal((await deleted).status, 200);
 });
 
+test('archiving a running child starts one sweep', async () => {
+  const id = await child();
+  const before = (await am.tell({})).sweeps;
+  await archived(id);
+  assert.equal((await am.tell({})).sweeps - before, 1);
+});
+
 // ---------- servers of their own ----------
 
 const record = (id, extra = {}) => ({ id, name: id, cli: 'claude', path: '', sessionUuid: randomUUID(), everStarted: true, createdAt: new Date().toISOString(), ...extra });
@@ -160,6 +167,51 @@ for (const [dir, code] of [['delegations', 'delegation-unavailable'], ['agent-ou
     } finally { server.stop(); }
   });
 }
+
+test('with the delegation store down, an id it holds on disk stays reserved', async () => {
+  const reserved = randomUUID(), job = randomUUID();
+  let dir;
+  const server = await startServer({ prepare: ({ dataDir }) => {
+    fs.writeFileSync(path.join(dataDir, 'sessions.json'), JSON.stringify(seeded));
+    dir = path.join(dataDir, 'delegations');
+    fs.mkdirSync(path.join(dir, 'spawn'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'spawn', `${reserved}.json`), '{}');
+    fs.writeFileSync(path.join(dir, `${job}.json`), '{}');
+    fs.chmodSync(dir, 0o300); // cannot be listed, so the store does not load; its files can still be seen
+  } });
+  try {
+    assert.equal((await server.api('GET', `/api/delegations/${job}?from=parent`, undefined, 'parent')).status, 503, 'the store is down');
+    for (const requestId of [reserved, job]) {
+      const res = await server.api('POST', '/api/agents/child/prompt?from=parent', { text: 'x', requestId }, 'parent');
+      assert.deepEqual([res.status, res.body.code], [409, 'delegation-conflict'], JSON.stringify(res.body));
+    }
+  } finally {
+    fs.chmodSync(dir, 0o700);
+    server.stop();
+  }
+});
+
+test('a child that a delegation is just being created for is refused', async () => {
+  const other = record('other'), kid = seeded[1];
+  const server = await startServer({ prepare: ({ dataDir, home }) => {
+    fs.writeFileSync(path.join(dataDir, 'sessions.json'), JSON.stringify([...seeded, other]));
+    const project = path.join(home, 'claude', 'projects', 'stalled');
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(project, `${kid.sessionUuid}.jsonl`), `${JSON.stringify({ type: 'user', sessionId: kid.sessionUuid, message: { content: 'hi' } })}\n`);
+  } });
+  try {
+    await server.tell({ stall: kid.sessionUuid }); // the creation reads the child's transcript and waits there
+    const requestId = randomUUID();
+    const creating = server.api('POST', '/api/agents/child/prompt?from=other', { text: 'more work', completion: 'notify', requestId }, 'other');
+    await server.until(async () => (await server.tell({})).stalled > 0, 'the creation to read');
+    assert.ok(!fs.existsSync(path.join(server.dataDir, 'delegations', `${requestId}.json`)), 'no job yet');
+    const res = await archive(server, 'parent', 'child');
+    assert.deepEqual([res.status, res.body.code], [409, 'delegation-active'], JSON.stringify(res.body));
+    assert.equal(server.stored('child').archivedAt, undefined);
+    await server.tell({ stall: null });
+    await creating;
+  } finally { server.stop(); }
+});
 
 test('a shared Codex child is archived without a stop', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-arch-'));
