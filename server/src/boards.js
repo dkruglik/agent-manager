@@ -98,7 +98,7 @@ export const boardHandle = (name, sessionId) =>
 // msgboard's handle form, and any other text put into a prompt header keeps to one short line.
 const isId = (v) => Number.isSafeInteger(v) && v > 0;
 const HANDLE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
-const oneLine = (v, n = 80) => String(v ?? '').replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').slice(0, n);
+export const oneLine = (v, n = 80) => String(v ?? '').replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').slice(0, n);
 const handleOf = (v) => (typeof v === 'string' && HANDLE.test(v) ? v : 'unknown');
 
 async function boardFetch(base, token, method, p, body, { signal, timeout = 15000, headers = {} } = {}) {
@@ -710,7 +710,7 @@ Brief: ${note}`;
   return {
     proxy, routes, sessionCreated, sessionRemoved, remoteDelivered, replyRemote,
     async start() {
-      if (cfg.offForPane) log.log('[boards] personal board is off: AM_ID is set, so this server counts as started from an agent pane. Set AM_BOARD_DATA to a board folder of its own, or unset AM_ID, to keep it.');
+      if (cfg.offForPane) log.log('[boards] personal board is off: AM_ID is set, so this server counts as started from an agent pane. Set AM_BOARD_DATA to a board folder of its own, and AM_BOARD_PORT to a free port while another server runs, or unset AM_ID, to keep it.');
       if (cfg.enabled) await startPersonal();
       for (const link of state.links) startLoop(link);
     },

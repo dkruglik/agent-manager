@@ -121,6 +121,13 @@ look there to see which sessions need the prompt again. `from` is "the
 operator" for a prompt typed in the Overview. A refusal (`input-line-busy`)
 answers its caller at once and does not set the mark.
 
+The first prompt of a new agent is the exception, when it is typed into the pane
+rather than passed on the launch command. The `201` has already answered, so
+nobody is left to answer: every failure of it sets the mark, `input-line-busy`
+included, with fixed text of AM's own and never the error's message. A first
+prompt dropped because the space was locked meanwhile is the only one that sets
+no mark.
+
 In the UI it reuses the red `blocked` frame that a pending dialog already uses:
 the sidebar row (it outranks a stopped agent here), the Overview card and tile,
 and the pane header. The reason, sender and time show on hover. The Overview

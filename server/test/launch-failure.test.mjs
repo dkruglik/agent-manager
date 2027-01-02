@@ -8,6 +8,7 @@
 import './kill-guard.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
@@ -29,8 +30,17 @@ const failedLaunch = (res) => {
   return id;
 };
 
+// Installed as far as the routes can tell; the fake pane never runs it (the others are the helper's).
+const prepare = ({ bin }) => fs.writeFileSync(path.join(bin, 'openclaw'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+// A server that does not give up on a pane while a test is still preparing it.
+const startPatient = (env = {}) => startServer({ prepare, env: { AM_INPUT_READY_TIMEOUT_MS: '60000', AM_INPUT_READY_QUIET_MS: '2000', ...env } });
+const bound = (s) => ({
+  tell: (message) => s.tell(message), typed: (id) => s.typed(id), api: (...args) => s.api(...args),
+  created: (...args) => s.created(...args), stored: (id) => s.stored(id), until: (...args) => s.until(...args),
+});
+
 const tests = [];
-const test = (name, fn) => tests.push([name, async () => { await tell({ fail: false, screen: 'ready' }); await fn(); }]);
+const test = (name, fn) => tests.push([name, async () => { await tell({ fail: false, screen: 'ready', writeFail: null }); await fn(); }]);
 
 for (const cli of ['claude', 'hermes']) {
   test(`a ${cli} launch that throws answers 503 with the id, keeps no prompt, and can be deleted`, async () => {
@@ -131,9 +141,13 @@ test('a pane that stays busy gets nothing typed and a delivery error', async () 
 });
 
 test('a first prompt refused after the 201 is a delivery error on the session, without its text', async () => {
-  await tell({ screen: 'busy' }); // not ready, so the prompt waits. OpenClaw: a quiet screen is enough, whatever it shows
+  // Not ready, so the prompt waits, for as long as the test needs. OpenClaw: a quiet screen is enough, whatever it shows.
+  const patient = await startPatient();
+  try {
+  const { tell, typed, created, stored, until } = bound(patient);
+  await tell({ screen: 'busy' });
   const { id } = await created('/api/sessions', { cli: 'openclaw', prompt: 'first task not-to-be-logged' });
-  const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws?session=${id}`, { headers: { 'x-am-request': '1' } });
+  const ws = new WebSocket(`ws://127.0.0.1:${patient.port}/ws?session=${id}`, { headers: { 'x-am-request': '1' } });
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
   ws.send(JSON.stringify({ t: 'i', d: 'half a thought' }));
   await until(async () => (await typed(id)).includes('half a thought'), 'the typing');
@@ -143,9 +157,61 @@ test('a first prompt refused after the 201 is a delivery error on the session, w
   assert.equal(error.code, 'input-line-busy', JSON.stringify(error));
   assert.equal(error.typed, false);
   assert.match(error.summary, /not delivered \(input-line-busy\): nothing was typed/);
-  assert.match(server.log(), new RegExp(`${id}: .*input-line-busy`));
-  assert.doesNotMatch(JSON.stringify(error) + server.log(), /not-to-be-logged|half a thought/);
+  assert.match(patient.log(), new RegExp(`${id}: .*input-line-busy`));
+  assert.doesNotMatch(JSON.stringify(error) + patient.log(), /not-to-be-logged|half a thought/);
   assert.ok(!(await typed(id)).includes('first task'), 'nothing of it is typed');
+  } finally { await patient.stop(); }
+});
+
+// ---------- a first prompt that fails after the 201 without a refusal of its own (S3-03) ----------
+
+const FAILED_FIRST = 'The first prompt could not be delivered. The server log names the cause.';
+for (const [how, cause] of [['system', 'EIO: synthetic write failure'], ['quoting', 'Error']]) {
+  test(`a first prompt that fails with a ${how} error is a delivery error with fixed text, and the log names the cause`, async () => {
+    await tell({ screen: 'busy', writeFail: how });
+    const { id } = await created('/api/sessions', { cli: 'openclaw', prompt: 'first task not-to-be-logged' });
+    await tell({ screen: 'ready' });
+    const error = await until(() => stored(id).deliveryError, 'the delivery error');
+    assert.deepEqual([error.message, error.typed, error.code], [FAILED_FIRST, true, how === 'system' ? 'EIO' : 'first-prompt-failed']);
+    assert.match(error.summary, /not delivered \(.*\): it may be on its input line; check before sending it again/);
+    assert.ok(server.log().includes(`[quickstart] ${id}: first prompt not delivered (${cause})\n`), server.log().slice(-1500));
+    assert.doesNotMatch(JSON.stringify(error) + server.log(), /not-to-be-logged/);
+  });
+}
+
+test('line breaks in a sender name cannot start a line of their own in the delivery-failure log', async () => {
+  const { id: forger } = await created('/api/sessions', { cli: 'claude', name: 'evil\n[input] forged\rline' });
+  await tell({ screen: 'dialog' });
+  const { id } = await created(`/api/agents?from=${forger}&cli=hermes`, { prompt: 'do X' });
+  await until(() => stored(id).deliveryError, 'the delivery error');
+  const line = await until(() => server.log().split('\n').find((l) => l.startsWith(`[input] ${id}: delivery failed`)), 'the log line');
+  assert.match(line, /evil \[input\] forged line not delivered/);
+  assert.ok(!line.includes('\r'));
+});
+
+test('a first prompt the privacy lock drops is not marked as a delivery error', async () => {
+  let open = false; // whether the fake Hub shows the Space as public
+  const hub = http.createServer((req, res) => {
+    const space = req.url === '/api/spaces/fixture/space';
+    const seen = space && (req.headers.authorization || open);
+    res.writeHead(seen ? 200 : space ? 401 : 404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(seen ? { id: 'fixture/space', private: !open, runtime: { volumes: [] } } : {}));
+  });
+  await new Promise((resolve) => hub.listen(0, '127.0.0.1', resolve));
+  const locking = await startPatient({ SPACE_ID: 'fixture/space', HF_ENDPOINT: `http://127.0.0.1:${hub.address().port}`, HF_TOKEN: 'hf_fixture_not_a_real_token', AM_VISIBILITY_CHECK_MS: '200' });
+  try {
+    const { tell, created, stored, until, api } = bound(locking);
+    await until(async () => (await api('GET', '/api/info')).body?.locked === false, 'the unlock');
+    await tell({ screen: 'busy' });
+    const { id } = await created('/api/sessions', { cli: 'openclaw', prompt: 'dropped by the lock' });
+    open = true;
+    await until(() => locking.log().includes(`[quickstart] ${id}: first prompt not delivered (locked)`), 'the drop');
+    assert.equal(stored(id).deliveryError, undefined);
+  } finally {
+    await locking.stop();
+    hub.closeAllConnections();
+    hub.close();
+  }
 });
 
 // The store accepts an id the server chose (a spawn reservation), never a second time.
@@ -163,9 +229,8 @@ test('sessions.create takes a server-chosen id, and shared Codex creation record
 
 await runSuite(tests, {
   async before() {
-    // Installed as far as the routes can tell; the fake pane never runs it (the others are the helper's).
     server = await startServer({
-      prepare: ({ bin }) => fs.writeFileSync(path.join(bin, 'openclaw'), '#!/bin/sh\nexit 1\n', { mode: 0o755 }),
+      prepare,
       env: { AM_INPUT_READY_TIMEOUT_MS: '1200' },
     });
     parent = (await created('/api/sessions', { name: 'parent', cli: 'claude' })).id;

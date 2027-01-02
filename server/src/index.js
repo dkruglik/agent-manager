@@ -17,7 +17,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { createRequestPolicy, requestAdmission, terminalUpgrade, REQUEST_HEADERS, admissionFailure } from './request-admission.js';
-import { boardsConfig, createBoards } from './boards.js';
+import { boardsConfig, createBoards, oneLine } from './boards.js';
 import { frameAncestors, frameAncestorOrigins } from './framing.js';
 import {
   PORT, BIND_HOST, INTERNAL_HOST, PUBLIC_DIR, DATA_DIR, MESSENGERS, WORKSPACES_DIR, SKILLS_DIR, STATE_DIR,
@@ -1052,29 +1052,29 @@ function markDeliveryFailed(id, from, error, refusal = null) {
   const retries = Number.isInteger(error?.data?.retries) ? error.data.retries : 0;
   const sender = from || 'the operator';
   const deliveryError = {
-    code: error.code,
+    code: error?.code || 'first-prompt-failed',
     from: sender,
     at: new Date().toISOString(),
     retries,
     typed: refusal ? refusal.typed : !!error?.data?.typed || error.code !== 'input-not-ready',
-    summary: `Prompt from ${sender} not delivered (${error.code}${retries ? `, ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''}): ${refusal ? refusal.summary : error?.data?.typed ? TYPED_FAILURE : DELIVERY_FAILURES[error.code]}`,
+    summary: `Prompt from ${sender} not delivered (${error?.code || 'first-prompt-failed'}${retries ? `, ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''}): ${refusal ? refusal.summary : error?.data?.typed ? TYPED_FAILURE : DELIVERY_FAILURES[error.code]}`,
     // A refusal's own message can quote the operator's unsent text.
     message: refusal ? refusal.message : String(error.message || ''),
   };
-  console.warn(`[input] ${id}: delivery failed — ${deliveryError.summary}`);
+  console.warn(`[input] ${id}: delivery failed — ${oneLine(deliveryError.summary, 500)}`); // a sender's name may hold line breaks
   store.update(id, { deliveryError });
 }
-// The refusals that leave a first prompt undelivered with nobody left to answer. The pane-view one
-// is raised before the first byte and before the Enter, so the text may be on the line.
-const FIRST_PROMPT_REFUSALS = {
-  'input-line-busy': { typed: false, summary: 'nothing was typed', message: 'The first prompt was refused: the input line held unsent text.' },
-  'input-pane-view': { typed: true, summary: 'it may be on its input line, unsent', message: 'The first prompt was not sent: the terminal was not showing the conversation.' },
-};
-/** A first prompt typed after the 201 that did not arrive. Only ids and codes are logged. */
+// A first prompt typed after the 201 has nobody left to answer, so every failure that deliverOnce did
+// not mark is marked too, with fixed text. A busy input line is known to have taken nothing.
+const FIRST_PROMPT_BUSY = { typed: false, summary: 'nothing was typed', message: 'The first prompt was refused: the input line held unsent text.' };
+const FIRST_PROMPT_FAILED = { typed: true, summary: 'it may be on its input line; check before sending it again', message: 'The first prompt could not be delivered. The server log names the cause.' };
+/** The message of any other error may quote the prompt: only ids, codes and a system error's message are logged. */
 function firstPromptFailed(id, from, error) {
-  console.error(`[quickstart] ${id}: first prompt not delivered (${error?.code || error?.name || 'unknown'})`);
-  const refusal = FIRST_PROMPT_REFUSALS[error?.code];
-  if (refusal) markDeliveryFailed(id, from, error, refusal); // the other failures are marked by deliverOnce
+  const cause = error?.code || error?.name || 'unknown';
+  console.error(`[quickstart] ${id}: first prompt not delivered (${cause}${error?.syscall ? `: ${oneLine(error.message, 200)}` : ''})`);
+  // Dropped by the privacy lock on purpose; the others here are marked by deliverOnce.
+  if (error?.code === 'locked' || DELIVERY_FAILURES[error?.code]) return;
+  markDeliveryFailed(id, from, error, error?.code === 'input-line-busy' ? FIRST_PROMPT_BUSY : FIRST_PROMPT_FAILED);
 }
 function clearDeliveryError(id) {
   if (store.get(id)?.deliveryError) store.update(id, { deliveryError: undefined });
@@ -3058,7 +3058,10 @@ state \`dispatch-pending\`, nothing typed; AM types it when the target rests (up
 to the 24 h expiry, then \`dispatch-not-confirmed\`). While a job waits, its
 \`reason\` says why: \`delegation-busy\` (the target works), \`input-required\`
 (it waits for an answer), \`input-not-ready\` (no empty prompt yet) or
-\`launch-failed\` (it could not be started).
+\`launch-failed\` (it could not be started). While the target rests, \`reason\`
+can also be the code of the last attempt that typed nothing, for example
+\`input-line-busy\` (its input line holds text), \`input-pane-view\` (its terminal
+shows another view) or the error code of a failed re-prepare.
 Still 409: an incompatible outstanding job, limits, self-delegation, an id conflict,
 an unsupported pair. For a Claude, Vibe or shared Codex target, a prompt not seen
 in the child's transcript within 5 minutes of the confirmed dispatch ends

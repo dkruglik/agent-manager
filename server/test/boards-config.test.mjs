@@ -58,7 +58,7 @@ const started = async (env) => {
 test('a board that AM_ID alone switched off says so at start, and how to keep it', async () => {
   const lines = await started({ AM_LOCAL: '/x/local', AM_ID: 'agent-1' });
   assert.equal(lines.length, 1, lines.join('\n'));
-  assert.match(lines[0], /personal board is off.*AM_ID.*AM_BOARD_DATA/);
+  assert.match(lines[0], /personal board is off.*AM_ID.*AM_BOARD_DATA.*AM_BOARD_PORT/);
   assert.doesNotMatch(lines[0], /agent-1|\/x\/local/);
   assert.deepEqual(await started({ AM_LOCAL: '/x/local', AM_ID: 'agent-1', AM_PERSONAL_BOARD: '0' }), [], 'switched off on request');
 });
