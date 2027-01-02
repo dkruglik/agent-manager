@@ -33,6 +33,8 @@ export function boardsConfig(env = process.env, { dataDir, stateDir }) {
     // A server started from inside a pane (AM_ID), such as a test server, inherits AM_LOCAL and with it
     // the folder of the operator's live board. It opens none unless it is given its own.
     enabled: env.AM_PERSONAL_BOARD !== '0' && (!env.AM_ID || !!env.AM_BOARD_DATA),
+    // Off for that reason alone, which start() says.
+    offForPane: env.AM_PERSONAL_BOARD !== '0' && !!env.AM_ID && !env.AM_BOARD_DATA,
     bin: env.AM_MSGBOARD_BIN || 'msgboard',
     port: Number(env.AM_BOARD_PORT || 8787),
     // Live SQLite on local disk, never on the /data bucket mount; snapshots go to the bucket.
@@ -708,6 +710,7 @@ Brief: ${note}`;
   return {
     proxy, routes, sessionCreated, sessionRemoved, remoteDelivered, replyRemote,
     async start() {
+      if (cfg.offForPane) log.log('[boards] personal board is off: AM_ID is set, so this server counts as started from an agent pane. Set AM_BOARD_DATA to a board folder of its own, or unset AM_ID, to keep it.');
       if (cfg.enabled) await startPersonal();
       for (const link of state.links) startLoop(link);
     },

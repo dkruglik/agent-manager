@@ -151,7 +151,10 @@ detached from the pane.
 Limits:
 
 - Stop does nothing when the CLI has already exited. Archive and delete still
-  end what it left behind. Starting the session again does not.
+  end what it left behind. Starting the session again does not; stopping it
+  afterwards does.
+- Without `/proc` (macOS), stop ends only the pane, not the other processes it
+  started.
 - Shared Codex tasks are not stopped. They and their tools run on the shared
   server.
 - A process that detached and then cleared its environment or rewrote its
@@ -406,6 +409,10 @@ See also [ADR 0001](docs/adr/0001-resource-guard.md) and the
 | Inspect session operations | [API log](docs/api-audit-log.md) |
 | Run the source or deploy a development Space | [Development guide](docs/development.md) |
 | See which commit this build came from | [Build version](docs/build-version.md) |
+
+**Message board settings.** `AM_PERSONAL_BOARD=0` runs without the personal
+message board. A server started from inside an agent pane (`AM_ID` is set) also
+runs without it, unless `AM_BOARD_DATA` names a folder for its live data.
 
 Shared Codex sessions are a work in progress: a draft
 [proposal](docs/proposals/codex-shared-sessions.md) describes the intended

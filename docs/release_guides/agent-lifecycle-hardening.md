@@ -2,13 +2,14 @@
 
 Branch: `feature/agent-lifecycle-hardening` · MR: not opened yet · Plan: `docs/plans/agent_lifecycle_hardening.plan.md` it-1 to it-12 · Date: 2027-01-01
 
-Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopback, for example `http://localhost:7860`), `<DATA_DIR>` is the Agent Manager data directory (`DATA_DIR` in its environment; default `data/` under the server working directory), `<AM_ID>` is the id of an idle Claude test agent, `<CHILD_ID>` is the id that check 2 returns, `<JOB_ID>` is a delegation job id, `<PARENT_ID>` is the id of that job's parent. Agent ids come from `GET /api/agents`.
+Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopback, for example `http://localhost:7860`), `<DATA_DIR>` is the Agent Manager data directory (`DATA_DIR` in its environment; default `data/` under the server working directory), `<TEST_AGENT_ID>` is the id of an idle Claude test agent, `<CHILD_ID>` is the id that check 2 returns, `<JOB_ID>` is a delegation job id, `<PARENT_ID>` is the id of that job's parent. Agent ids come from `GET /api/agents`.
 
 ## What changes for users
 
 - Stop, restart, archive and delete now end every process of the session, including background work an agent left running.
 - Delete returns only after those processes ended, up to about 12 seconds. The session shows "Deleting…" meanwhile. The saved terminal history is removed with it. While a process of the session could not be ended, the delete is refused (`409 session-sweep-pending`) and can be repeated.
-- Stop does nothing when the CLI has already exited (archive and delete still end what it left). Shared Codex tasks are not stopped.
+- Stop does nothing when the CLI has already exited (archive and delete still end what it left). Starting the session again does not end what an earlier launch left; stopping it afterwards does. Shared Codex tasks are not stopped.
+- On a host without `/proc` (macOS), stop ends only the pane, not the other processes it started.
 - A CLI that cannot be started gives an error (`503 launch-failed`) instead of a session that silently does nothing. The task is not run later.
 - Agents can spawn a Claude agent and receive its result back, and can archive the agents they spawned.
 - A finished child can take new work before its parent has read the result. A deleted, archived or cleared child now ends its job with a `target-gone` callback instead of silence.
@@ -30,7 +31,12 @@ Expected: a number. "No such file" means there are no jobs.
 
 ### Environment variables
 
-None. No variable is new or changed, `.env.example` is unchanged, and no secrets are added. `AM_LAUNCH` is a variable Agent Manager sets inside panes; do not set it yourself. `AM_STOP_ESCALATE_MS` (default 8 s) and `AM_INPUT_READY_TIMEOUT_MS` (default 30 s) existed before; the second one now also limits the wait of a spawn with a callback.
+No variable is new, `.env.example` is unchanged, and no secrets are added. Two message board variables behave differently:
+
+- `AM_PERSONAL_BOARD`: `0` still switches the personal board off. Now it is also off, even with `1`, when the server's environment has `AM_ID` (it was started from inside an agent pane) and no `AM_BOARD_DATA`. The log then says `[boards] personal board is off`.
+- `AM_BOARD_DATA` (the folder of the board's live data): set, it keeps the board on for such a server. It is no longer passed on to panes.
+
+ `AM_LAUNCH` is a variable Agent Manager sets inside panes; do not set it yourself. `AM_STOP_ESCALATE_MS` (default 8 s) and `AM_INPUT_READY_TIMEOUT_MS` (default 30 s) existed before; the second one now also limits the wait of a spawn with a callback.
 
 ### Other requirements
 
@@ -59,7 +65,7 @@ Run from any shell that can reach `<AM_URL>`. Set the values once:
 
 ```bash
 export AM_URL=<AM_URL>
-export AM_ID=<AM_ID>
+export TEST_AGENT_ID=<TEST_AGENT_ID>
 ```
 
 ### 1. The journals loaded
@@ -74,27 +80,27 @@ Expected: `[delegations] loaded <n> jobs (0 quarantined) in <ms> ms`.
 
 ### 2. A spawn with a callback
 
-Action: this creates one Claude agent with a harmless task and costs one short model turn. The result is typed into the test agent `<AM_ID>` when it rests.
+Action: this creates one Claude agent with a harmless task and costs one short model turn. The result is typed into the test agent `<TEST_AGENT_ID>` when it rests.
 
 Set the request id, once only. It must be lowercase. Running this again makes a new id, and the request below would then create a second agent:
 
 ```bash
-export RID=$(uuidgen | tr 'A-F' 'a-f')
+export RID=$(node -p 'require("crypto").randomUUID()')
 ```
 
 Send the request. Pasting it again with the same `RID` resumes the same agent:
 
 ```bash
-curl -sS --fail-with-body --max-time 100 -X POST "$AM_URL/api/agents?cli=claude&name=release-check&from=$AM_ID" -H 'X-AM-Request: 1' -H 'Content-Type: application/json' -d "{\"requestId\":\"$RID\",\"prompt\":\"release check: reply with the word done\",\"completion\":\"notify\"}"
+curl -sS --fail-with-body --max-time 100 -X POST "$AM_URL/api/agents?cli=claude&name=release-check&from=$TEST_AGENT_ID" -H 'X-AM-Request: 1' -H 'Content-Type: application/json' -d "{\"requestId\":\"$RID\",\"prompt\":\"release check: reply with the word done\",\"completion\":\"notify\"}"
 ```
 
 Expected: `201` with an `id`, `"completionSubscribed":true` and a `delegation`. After the child answers:
 
 ```bash
-curl -sS -H 'X-AM-Request: 1' "$AM_URL/api/delegations/$RID?from=$AM_ID"
+curl -sS -H 'X-AM-Request: 1' "$AM_URL/api/delegations/$RID?from=$TEST_AGENT_ID"
 ```
 
-Expected: `"outcome":"completed"`, then `delivery.state` `delivered`, and the result text appears in `<AM_ID>`'s pane. `409 input-not-ready` means the new pane shows a dialog; clear it and run the same command again with the same `RID`.
+Expected: `"outcome":"completed"`, then `delivery.state` `delivered`, and the result text appears in `<TEST_AGENT_ID>`'s pane. `409 input-not-ready` means the new pane shows a dialog; clear it and run the same command again with the same `RID`.
 
 ### 3. Archive the child
 
@@ -102,7 +108,7 @@ Action: archives only the agent check 2 created. Set `CHILD_ID` to the `id` from
 
 ```bash
 export CHILD_ID=<CHILD_ID>
-curl -sS --fail-with-body -X POST -H 'X-AM-Request: 1' "$AM_URL/api/agents/$CHILD_ID/archive?from=$AM_ID"
+curl -sS --fail-with-body -X POST -H 'X-AM-Request: 1' "$AM_URL/api/agents/$CHILD_ID/archive?from=$TEST_AGENT_ID"
 ```
 
 Expected: `{"ok":true,...,"archived":true}`. `409 agent-busy` means the child is still working; `409 delegation-active` means the callback has not landed yet. In both cases wait and repeat.
@@ -112,7 +118,7 @@ Expected: `{"ok":true,...,"archived":true}`. `409 agent-busy` means the child is
 Action: deletes only the test agent, for good.
 
 ```bash
-curl -sS --fail-with-body -X DELETE -H 'X-AM-Request: 1' "$AM_URL/api/sessions/$CHILD_ID?from=$AM_ID"
+curl -sS --fail-with-body -X DELETE -H 'X-AM-Request: 1' "$AM_URL/api/sessions/$CHILD_ID?from=$TEST_AGENT_ID"
 ```
 
 Expected: `{"ok":true}` within about 12 seconds. `409 session-sweep-pending` means a process could not be ended yet; run the command again.
@@ -197,7 +203,8 @@ No data needs deleting.
 - The helper process list for idle stop was recorded from one snapshot with no MCP servers running. A pane with helpers that are not listed is kept, never stopped.
 - A process that detached from its pane and then cleared its environment or rewrote its process title is not found by stop.
 - Processes of shared Codex tasks run on the shared server and are not ended.
-- If Agent Manager exits during the up to 12 seconds a stop waits, the kill is not sent. A later archive or delete of the session tries again. Starting the session again does not end what an earlier launch left.
+- If Agent Manager exits during the up to 12 seconds a stop waits, the kill is not sent. A later archive or delete of the session tries again. Starting the session again does not end what an earlier launch left; stopping it afterwards does.
+- Without `/proc`, stop ends only the pane.
 - A running MCP server usually counts as another process, so its agent is not stopped for idleness.
 - Idle stop ends a timer or wake-up that the CLI keeps inside itself.
 - A prompt with a `requestId` to an agent that never started, whose CLI then fails to launch, is reported `delivered`, and the text runs at the next start.

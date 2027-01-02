@@ -2,9 +2,12 @@
 // AM_LOCAL, where the operator's live board is stored: it must not open it.
 // Run with: node test/boards-config.test.mjs
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { boardsConfig } from '../src/boards.js';
+import { boardsConfig, createBoards } from '../src/boards.js';
 import { suiteEnv } from '../../scripts/run-suites.mjs';
 
 const at = { dataDir: '/x/data', stateDir: '/x/data/state' };
@@ -42,4 +45,33 @@ test('no suite that starts a server can open the live board when it is run from 
   assert.deepEqual(open.map((file) => file.pathname.split('/test/')[1]), []);
   // Its users override the environment, so it switches the board off itself, before their values.
   assert.match(fs.readFileSync(new URL('./fake-pane-server.mjs', import.meta.url), 'utf8'), /AM_PERSONAL_BOARD: '0'[^}]*\.\.\.extra/);
+});
+
+const started = async (env) => {
+  const lines = [], add = (line) => lines.push(String(line));
+  const boards = createBoards(boardsConfig(env, { dataDir: '/nonexistent/data', stateDir: '/nonexistent/state' }),
+    { log: { log: add, warn: add, error: add } });
+  await boards.start();
+  return lines;
+};
+
+test('a board that AM_ID alone switched off says so at start, and how to keep it', async () => {
+  const lines = await started({ AM_LOCAL: '/x/local', AM_ID: 'agent-1' });
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /personal board is off.*AM_ID.*AM_BOARD_DATA/);
+  assert.doesNotMatch(lines[0], /agent-1|\/x\/local/);
+  assert.deepEqual(await started({ AM_LOCAL: '/x/local', AM_ID: 'agent-1', AM_PERSONAL_BOARD: '0' }), [], 'switched off on request');
+});
+
+test('a pane is not handed the board folder of the server', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'am-boards-config-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    const runner = await import(${JSON.stringify(new URL('../src/runner.js', import.meta.url).href)});
+    process.stdout.write(JSON.stringify([process.env.AM_BOARD_DATA, runner.TERM_ENV.AM_BOARD_DATA ?? null]), () => process.exit(0));
+  `], { env: { ...process.env, DATA_DIR: root, AM_VIBE_SPAWN_GUARD: '0', AM_BOARD_DATA: '/x/own-board' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  await new Promise((resolve) => child.on('close', resolve));
+  assert.deepEqual(JSON.parse(out.slice(out.lastIndexOf('['))), ['/x/own-board', null]);
 });

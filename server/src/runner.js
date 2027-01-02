@@ -56,7 +56,8 @@ delete process.env.AM_LAUNCH;
 // AM_CLAUDE_MODEL_PROBE lets this server start the signed-in Claude Code to
 // read its model picker (model-catalog.js). A session must not pass that on
 // to a test or dev server it starts, so it is not part of a session's env.
-const { AM_CLAUDE_MODEL_PROBE: _probe, ...SERVER_ENV } = process.env;
+// Nor is AM_BOARD_DATA: such a server would open this server's board with it.
+const { AM_CLAUDE_MODEL_PROBE: _probe, AM_BOARD_DATA: _board, ...SERVER_ENV } = process.env;
 // Every session's env starts from this, so the CPU-count hints for
 // quota-limited containers (resources.js) reach every CLI and shell.
 export const TERM_ENV = withCpuHints({
