@@ -7,6 +7,23 @@ const fileFor = (directory, id) => path.join(
 
 export const TERMINAL_HISTORY_VERSION = 8;
 
+// History file -> its writes still in flight, also of a checkpoint whose pane has gone.
+const writes = new Map();
+
+/** Resolves when no write for this session is in flight. */
+export async function historySettled(directory, id) {
+  const file = fileFor(directory, id);
+  while (writes.has(file)) await Promise.all(writes.get(file));
+}
+
+export function removeTerminalHistory(directory, id) {
+  // fileFor() maps other characters to `_`, which would name another session's file.
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(id) || /^\.+$/.test(id)) {
+    throw new Error(`not a session id: ${JSON.stringify(id)}`);
+  }
+  fs.rmSync(fileFor(directory, id), { force: true });
+}
+
 const validAnsi = (ansi, text) => typeof ansi === 'string'
   && ansi.replace(/\x1b\[[0-9;]*m/g, '') === text;
 
@@ -68,6 +85,13 @@ export function createTerminalHistoryCheckpoint({
         writing = null;
         if (pending) writePending();
       });
+    const done = writing;
+    const inFlight = writes.get(target) || new Set();
+    writes.set(target, inFlight.add(done));
+    done.then(() => {
+      inFlight.delete(done);
+      if (!inFlight.size) writes.delete(target);
+    });
   };
 
   const waitIdle = () => (writing ? writing.then(waitIdle) : Promise.resolve());

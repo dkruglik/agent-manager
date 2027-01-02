@@ -1,3 +1,4 @@
+import IdleStopSetting from './IdleStopSetting';
 import CodexSharedSessions from './CodexSharedSessions';
 import { MessengersSection } from './MessengersSection';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -849,6 +850,7 @@ export default function SettingsView({
                     </div>
                   </span>
                 </div>
+                <IdleStopSetting value={cfg.idleStop} onChange={(idleStop) => setCfg({ ...cfg, idleStop })} />
               </>
             )}
 

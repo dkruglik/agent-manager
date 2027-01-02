@@ -73,11 +73,12 @@ A re-pin of the Cursor pane to another chat (AM following the marker, or the
 normal re-pin) does not make the job stale: a Cursor target's identity is
 compared without its chat id.
 
-Identity is checked on every tick. Renaming a session never makes a job stale.
-A new conversation id (for example after `/clear`) on a Claude, Cursor or Vibe
-parent pane does not either, and neither does one on a Cursor or Vibe target.
-Still stale: a different pane, a different CLI, a new conversation id on a
-Claude target, a changed shared Codex thread or binding, a deleted session. The
+Identity is checked on every tick. Renaming a session changes nothing. A new
+conversation id (for example after `/clear`) on a Claude, Cursor or Vibe parent
+pane does not either, and neither does one on a Cursor or Vibe target. A parent
+that is lost or changed (a different pane or CLI, a changed shared Codex thread
+or binding, an archived or deleted session) ends the job `stale`, with no
+callback. A target that is lost or changed does not: see "Target gone". The
 sender name in the typed attribution line is the one stored with the job (pane
 targets), so a rename between create and a retry does not break the match.
 
@@ -96,12 +97,13 @@ typed. AM types it when the target rests, up to the 24 h expiry (then
 `input-line-busy`, re-reads the transcript pin and the expected text just
 before typing, so a pane cleared meanwhile is watched in its new session. A
 re-prepare that finds the target busy again counts no attempt. One that fails
-with a decision error (stale identity, unsupported pair, no trace) ends the job
-(`stale`, or `dispatch-uncertain` with the error code). Any other failure
-(timeout, socket or file error) keeps the prompt and retries after 5 s, 15 s,
-then every 60 s, up to the attempt cap; nothing is typed meanwhile. Still `409`: an
-incompatible active job (`delegation-busy` from another job), limits,
-self-delegation, an id conflict and an unsupported pair.
+with a decision error (unsupported pair, no trace) ends the job
+`dispatch-uncertain` with `outcome: uncertain`, `dispatch-not-confirmed`, and
+the parent gets its callback. Any other failure (timeout, socket or file error)
+keeps the prompt and retries after 5 s, 15 s, then every 60 s, up to the
+attempt cap; nothing is typed meanwhile. Still `409`: an incompatible
+outstanding job (`delegation-busy`), limits, self-delegation, an id conflict
+and an unsupported pair.
 
 Read `GET /api/delegations/ID?from=$AM_ID` for status/result. Cancel with
 `POST /api/delegations/ID/cancel?from=$AM_ID` (parent only; refused while the
@@ -118,6 +120,185 @@ fails closed. An active parent waits until available. An archived/deleted/remapp
 parent cannot receive the callback. A result may expire; inspect the status rather
 than assuming success. Unsupported parent/child types are refused; do not promise
 notification.
+
+### When a target is free again
+
+A target takes a new delegation, from any parent, once its job:
+
+- has `outcome` `completed` or `failed`, even if the callback is still waiting;
+- or lost its target (see "Target gone"), whatever the outcome;
+- or reached a final state (`delivered`, `cancelled`, `expired`, `stale`,
+  `notification-uncertain`, `notification-review`, `failed`).
+
+A job with `outcome` `blocked` or `uncertain` keeps its target busy until it is
+final, because the child may still be working or showing a question.
+
+The parent side has its own two rules. An agent that is owed a callback (parent
+of a job that is not final) cannot be made the target of a new job. An agent
+that is the target of a job that is not final cannot delegate or spawn with a
+callback, even after that job's outcome, unless its own conversation is gone.
+Both refusals are `409 delegation-busy`. At most 100 jobs may be outstanding
+(`delegation-limit`), and jobs that only wait for their callback count.
+
+### Target gone
+
+A target is gone when it was deleted or archived, or its conversation or CLI
+changed (for example `/clear` in a Claude pane). The job then ends with
+`outcome: uncertain` and reason `target-gone`, and the parent gets its callback.
+A job that already has an outcome keeps it. Before deciding, AM reads the
+transcript once more, so an answer written just before the target went away
+still counts. Nothing is typed into a gone target. The parent can read the job
+and cancel it. The callback names the sender stored on the job.
+
+A stopped target is not gone. A `/clear` in a Cursor or Vibe target does not
+change its identity; that job ends `target-chat-changed`.
+
+### One callback to a parent at a time
+
+AM types at most one callback into a parent per tick (the tick runs every 5 s),
+and none while another callback to that parent is still being typed. Several
+finished jobs reach the parent one after another.
+
+### Spawn an agent and get its result back
+
+`POST /api/agents` accepts `completion:"notify"`. It creates a Claude agent and
+delegates the task to it:
+
+```sh
+curl -sS --fail-with-body --max-time 100 -X POST \
+  "http://localhost:${AM_PORT:-7860}/api/agents?cli=claude&name=reviewer&from=$AM_ID" \
+  -H 'X-AM-Request: 1' -H 'Content-Type: application/json' \
+  --data-binary @spawn-request.json
+```
+
+The file contains `{"requestId":"a saved UUID","prompt":"the task",
+"completion":"notify"}`. The query takes the same `name`, `group`, `path`,
+`model` and `effort` as a plain spawn.
+
+Only `cli=claude` is offered. The task is not put on the launch command; it is
+typed once the new pane shows an empty prompt, and then watched in the child's
+transcript. That needs a CLI whose empty prompt AM can recognise, a readable
+transcript, and a transcript that can be pinned before it exists. Only Claude
+has passed the live check for the last part. Cursor's check has not been run,
+Vibe has no prompt detector, and shared Codex creation refuses the option.
+
+The answer is `201` with `id`, `name`, `cli`, `path`, `workdir`, `group`,
+`completionSubscribed:true` and `delegation` (the job, whose id is the
+`requestId`). The agent records the caller as `spawnedBy`.
+
+AM waits up to 30 s (`AM_INPUT_READY_TIMEOUT_MS`) for the empty prompt. If it
+does not appear (a login, trust or update dialog), the answer is `409
+input-not-ready` with the new `id`. No job exists then and nothing will be typed
+on its own. Clear the dialog, then repeat the same request.
+
+Refusals that create nothing:
+
+| Status and code | Meaning |
+|---|---|
+| `400 completion-unsupported-cli` | `cli` is not `claude`. |
+| `400 invalid-launch-option` | Used with adopt or shared Codex creation. |
+| `400 invalid-input` | `requestId` is not a UUID, the prompt is over 40000 characters, or the group or folder is not valid. |
+| `403 sender-mismatch` | `from` does not match the audited origin. |
+| `409 delegation-unsupported` | This caller cannot receive a callback. |
+| `409 delegation-busy`, `delegation-limit` | See "When a target is free again". |
+| `409 delegation-conflict` | The `requestId` belongs to other work. |
+| `503 delegation-unavailable` | The delegation journal did not open. |
+
+#### Repeating a spawn request
+
+AM reserves the `requestId` on disk before it creates the session. A repeat
+never creates a second agent. It is the same request when the caller, the prompt
+and the query values `cli`, `name`, `group`, `path`, `model` and `effort` are
+the same; anything else under that id is `409 delegation-conflict`.
+
+| What happened before | Answer to the repeat |
+|---|---|
+| The job exists | `201` with the job as it is now. |
+| The agent exists, the task was not delegated yet | AM starts it if needed, waits for the prompt and delegates. |
+| The agent was deleted or archived before that | `409 spawn-session-gone` with `id`. |
+| The first attempt ended in `launch-failed` or `spawn-session-gone` | `409 spawn-failed` with `id`, and the same `launchCode` as the first `503 launch-failed`, if it had one. A new task needs a new `requestId`. |
+| The job was already pruned | `201` with `delegation.state:"unknown"`. |
+
+`input-not-ready`, `delegation-busy`, `delegation-limit` and `503
+prepare-timeout` after the agent was created carry its `id`; repeat the same
+request to resume. Reservations are removed 30 days after their last change.
+
+### A fresh Claude pane: the prompt gate
+
+A Claude pane that has no transcript yet can still show a login, trust or update
+dialog, where an Enter would answer the dialog. AM types a delegated task into
+such a pane only when it shows an empty prompt. This applies to the spawn above
+and to a `completion:"notify"` prompt sent to a Claude agent that has no
+transcript yet (new, or just cleared). A job that has to wait is `dispatch-pending`; its
+`reason` says why: `delegation-busy` (the target works), `input-required` (it
+waits for an answer), `input-not-ready` (no empty prompt yet) or `launch-failed`
+(it could not be started). While the target rests, `reason` can also be the code
+of the last attempt that typed nothing, for example `input-line-busy`,
+`input-pane-view` or the error code of a failed re-prepare; once the target
+works or asks a question, the two reasons above replace it. AM starts a stopped
+target for such a job. After 24 h without an
+empty prompt the job ends `uncertain` (`dispatch-not-confirmed`) and the parent
+gets its callback. A pane that keeps exiting or failing to start is tried at most 60
+times, about an hour; then the job ends the same way. Once typed, the 5-minute match deadline
+below applies.
+
+### Archive an agent you spawned
+
+```sh
+curl -sS --fail-with-body -X POST -H 'X-AM-Request: 1' \
+  "http://localhost:${AM_PORT:-7860}/api/agents/$ID/archive?from=$AM_ID"
+```
+
+It stops the agent and archives it, as the operator's archive does, and answers
+`{ok, id, name, archived:true}`. A shared Codex child is archived without a
+stop. Delete stays with the operator.
+
+| Status and code | Meaning |
+|---|---|
+| `403 sender-mismatch` | `from` does not match the audited origin. |
+| `404 not-found` | No such agent. |
+| `409 not-spawned-by-caller` | Another agent or the operator created it, or it is older than `spawnedBy`. |
+| `409 agent-pinned` | The operator pinned it or its group. |
+| `409 agent-busy` | It is working, waiting for an answer or receiving input. |
+| `409 delegation-active` | A job that is not final, or a queued prompt, has it as sender or target. Wait for the callback. |
+| `409 session-deleting` | It is being deleted. |
+| `409 session-sweep-pending` | A process it started could not be ended. The child is stopped, but not archived. The server log's `[sweep]` line names the process or the cause; try again in some seconds. If repeating does not help, the operator ends the named process on the host (agents never do that themselves). |
+| `503 delegation-unavailable`, `outbox-unavailable` | A journal is down. |
+
+An adopted conversation has no `spawnedBy` and cannot be archived this way.
+
+### Launch failure
+
+When the CLI cannot be started, `POST /api/agents` and `POST /api/sessions`
+answer `503 launch-failed` with the session `id`. A prompt without `requestId`
+to an agent that never started answers the same only for a CLI that takes its
+first prompt on the launch command (Claude, Codex, Antigravity, Cursor, Vibe,
+opencode and pi); for other CLIs, such as Hermes, it answers `500
+internal-error`. The session stays, stopped, and the task is dropped, so a later
+open does not run it. Prompt that `id` again once the cause is fixed, archive it
+if you spawned it, or delete it with `DELETE
+/api/sessions/$ID?ifNeverStarted=1&from=$AM_ID`. A CLI that starts and exits at
+once is not a launch failure: the answer is `201` and the pane shows as
+stopped.
+
+A spawn with `completion:"notify"` answers `503 launch-failed` with `id` too.
+On every route `launchCode` is present only when AM itself refused the start
+with a code; any other failure has none, and the server log names the cause.
+
+A prompt with a `requestId` to a pane goes through the outbox instead (below).
+There a failed first launch is reported as `delivery.state:"delivered"`, and the
+stored text runs the next time the agent starts. Read the agent's state.
+
+### Damaged journal files
+
+A job or spawn reservation file that cannot be read or parsed is left in place
+and its id stays reserved (`409 delegation-conflict`). Other jobs load and work.
+The server log names the file and a code: `[delegations] quarantined
+<file>: <code>`. Reading a delegation whose job file is damaged answers
+`409 delegation-quarantined`. The task may already have reached the target, so
+read the target before you send it again. A damaged spawn reservation with no
+job answers `404 not-found` on that read, and a repeat of the spawn answers
+`409 delegation-conflict`.
 
 A timeout is not permission to send again with a new UUID. Query the saved ID and,
 if necessary, retry the exact same request with the same UUID. Never resend work
@@ -143,7 +324,15 @@ repainted within 5 minutes is `uncertain` (`target-never-started`); a target
 relaunched after the dispatch is `uncertain` (`target-restarted`); a stopped
 process is `failed`. A confirmed job of either tier with no outcome at its 24 h
 expiry resolves `uncertain` (`still-running-at-expiry`) and still gets its
-callback.
+callback. If AM was down when a transcript-tier job passed its expiry, it reads
+the transcript once more first, so a turn that ended meanwhile is reported as it
+ended; this also covers a job left in `dispatching` or `dispatch-uncertain`,
+which is still never typed again. A read that hangs delays this by one tick at
+most. For a Claude or Codex target this last look reads at most 4 MiB of
+transcript that AM had not read yet. With more than that, the job can still end
+`uncertain` (`still-running-at-expiry`, or `dispatch-not-confirmed` for an
+unconfirmed job whose prompt it did not reach) although the target finished, so
+read the target before you send the task again.
 
 ### Dispatch states and callback window
 
@@ -266,7 +455,8 @@ observation ID and timestamps, explicitly `taskCorrelated:false` and
 
 A shell watcher exiting or writing a local status file **does not wake an idle
 shared Codex conversation after its turn ends**. Use the subscription above for
-that. Do not promise a callback from an ordinary prompt, agent creation, `/wait`,
+that. Do not promise a callback from an ordinary prompt, agent creation without
+`completion:"notify"`, `/wait`,
 or a background `exec_command` process. For synchronous inspection while you are
 still working, use `/wait` rather than a polling/sleep loop and inspect the native
 final result before declaring completion. If an old task has no subscription,

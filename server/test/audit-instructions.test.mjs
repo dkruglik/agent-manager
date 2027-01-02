@@ -117,6 +117,10 @@ try {
   assert.match(delegate, /Claude parent can target an existing Cursor session/);
   assert.match(delegate, /\{"type":"turn_ended"\}/);
   assert.match(delegate, /does not write an in-progress turn/);
+  // Every reason a waiting job can show.
+  const waits = delegate.slice(delegate.indexOf('While a job waits'), delegate.indexOf('Still 409'));
+  for (const reason of ['delegation-busy', 'input-required', 'input-not-ready', 'launch-failed', 'input-line-busy', 'input-pane-view']) assert.ok(waits.includes(`\`${reason}\``), reason);
+  assert.match(waits, /code of the last attempt that typed nothing/);
 
   // Artifact links go through the Hub page, whatever the visibility: a direct
   // *.static.hf.space link to a private Space only works right after visiting

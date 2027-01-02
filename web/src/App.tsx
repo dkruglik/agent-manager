@@ -14,7 +14,6 @@ import LazyPanel from './components/LazyPanel';
 import SettingsSaveAlert from './components/SettingsSaveAlert';
 import NewSession from './components/NewSession';
 import LayoutPicker from './components/LayoutPicker';
-import ShareDialog from './components/ShareDialog';
 import StateLogo from './components/StateLogo';
 import Overview from './components/Overview';
 import Locked from './components/Locked';
@@ -61,6 +60,7 @@ const HealthBanners = lazy(() => import('./components/HealthBanners').catch(() =
 const loadFilesPane = () => import('./components/FilesPane');
 const loadTracePane = () => import('./components/TracePane');
 const loadSettingsView = () => import('./components/SettingsView');
+const loadShareDialog = () => import('./components/ShareDialog');
 
 // Phone-sized viewport: the app becomes two full-screen views (list ⇄ pane).
 function useIsMobile() {
@@ -1127,6 +1127,8 @@ export default function App() {
       // stopped session created before an upload), so a second generic toast
       // obscures the useful error and makes one failure look like two.
       console.error('Couldn’t quickstart the agent', e);
+      // A failed launch leaves its agent in the list.
+      void refresh();
       throw e;
     }
   };
@@ -1214,9 +1216,16 @@ export default function App() {
   // The server refuses to delete anything that has not been archived, and says
   // so in words worth passing on — a generic toast here would leave the reader
   // guessing at a rule the UI is meant to be teaching.
-  const deleteSession = (id: string) => api.deleteSession(id)
-    .then(() => { if (activeRef === `s:${id}`) setActiveRef(null); refresh(); refreshBoards(); })
-    .catch((e: unknown) => showErr(e instanceof Error && e.message ? e.message : 'Couldn’t delete the agent')(e));
+  // The server answers once the session's processes have ended, which can take seconds.
+  const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const deleteSession = (id: string) => {
+    setDeletingIds((ids) => new Set(ids).add(id));
+    return api.deleteSession(id)
+      // By then another view may be open: only the deleted one is closed.
+      .then(() => { setActiveRef((ref) => (ref === `s:${id}` ? null : ref)); refresh(); refreshBoards(); })
+      .catch((e: unknown) => showErr(e instanceof Error && e.message ? e.message : 'Couldn’t delete the agent')(e))
+      .finally(() => setDeletingIds((ids) => { const next = new Set(ids); next.delete(id); return next; }));
+  };
   const shareTrace = async (id: string) => {
     const pane = sessById[id];
     if (!pane || pane.cli !== 'trace') return;
@@ -1623,10 +1632,13 @@ export default function App() {
         onOpen={() => { setSettingsPage('general'); setSettingsOpen(true); }}
       />
       {shareId && sessById[shareId] && (
-        <ShareDialog
-          session={sessById[shareId]}
-          onClose={() => { setShareId(null); refresh(); }}
-        />
+        <LazyPanel load={loadShareDialog} what="the share dialog" className="welcome-backdrop" onClose={() => setShareId(null)}
+          render={(m) => (
+            <m.default
+              session={sessById[shareId]}
+              onClose={() => { setShareId(null); refresh(); }}
+            />
+          )} />
       )}
       {traceShare && (
         <div className="welcome-backdrop" onClick={() => setTraceShare(null)}>
@@ -1676,6 +1688,7 @@ export default function App() {
         onArchiveSession={archiveSession}
         onUnarchiveSession={unarchiveSession}
         onDeleteSession={deleteSession}
+        deletingIds={deletingIds}
         onMove={doMove}
         onDragState={setSessionDrag}
         onOpenSettings={() => setSettingsOpen(true)}

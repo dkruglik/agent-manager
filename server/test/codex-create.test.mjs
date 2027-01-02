@@ -44,3 +44,15 @@ test('agent creation receipts bind the source independently of its display name'
  for(const agentSourceId of ['source-b',null])await assert.rejects(f.creator.create({...f.request,agentSourceId}),e=>e.code==='codex-creation-conflict');
  assert.equal(f.calls.filter(x=>x==='thread/start').length,1);
 });
+
+test('a creation records spawnedBy only as the route verified it, also when it is resumed',async()=>{
+ for(const [agentSourceId,spawnedBy] of [['source-a','source-a'],['source-a',undefined],[null,undefined]]){const f=fixture(),made=[];
+  f.client.call=async(method)=>method==='thread/name/set'?{}:{thread:{id:f.threadId,cwd:f.cwd}};
+  // Stops at the record: what follows binds the thread and is not about who spawned it.
+  f.creator.store={list:()=>[],createCodexReference:(fields)=>{made.push(fields);throw Error('recorded');}};
+  const request={...f.request,agentSourceId,...(spawnedBy?{spawnedBy}:{})};
+  await assert.rejects(f.creator.create(request),/recorded/);
+  await assert.rejects(f.creator.create(request),/recorded/);
+  assert.deepEqual(made.map(x=>x.spawnedBy),[spawnedBy,spawnedBy]);
+ }
+});

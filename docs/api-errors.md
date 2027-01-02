@@ -12,9 +12,13 @@ top-level `error` string used by copied shell/agent clients, and add `code`:
 Expected exceptions use `ApiError`. Arbitrary exceptions (including library
 errors carrying their own `status`) do not authorize exposing their messages.
 Unexpected errors return a generic 500. Legacy local 5xx JSON replies are also
-sanitized before the audit recorder sees them. An optional `requestId` is a
-server-generated UUID, never a request-supplied identifier. No exception body,
-stack, upstream response or new secret-bearing diagnostic is logged here.
+sanitized before the audit recorder sees them. Every 5xx answer from this
+handler carries `errorId`, a random server-generated UUID, never a
+request-supplied identifier. The server logs one line per `errorId` with the
+status, the error code and type, the method and the route pattern. The logged
+code is the original error's, when it has one, so it can differ from the code in
+the answer (which may be `internal-error`). No message, exception body, stack,
+upstream response or request content is logged with it.
 
 ## Status and code contract
 
@@ -26,20 +30,29 @@ stack, upstream response or new secret-bearing diagnostic is logged here.
 | 400 | `request-aborted` | Upload/body interrupted before a response was committed |
 | 403 | `locked` | `reason: public-space`; health/info/visibility remain accessible |
 | 403 | `forbidden`, `no-access`, `no-hf-token`, `backup-unavailable` | Expected access/capability refusal |
+| 403 | `sender-mismatch` | `from` does not match the audited origin |
 | 404 | `not-found`, `api-not-found` | Missing item versus nonexistent API route |
 | 404 | `no-trace`, `unsupported-harness`, `trace-not-user-conversation` | Expected Reader availability, not a failed fetch substituted with empty content |
 | 409 | `conflict`, `not-archived`, `input-not-ready`, `input-pane-view`, `invalid-workspace`, `remote-agent`, `cron-unavailable`, `backup-running`, `no-transcript` | Action cannot run in the current state; not permission to replay it |
+| 409 | `session-sweep-pending` | Delete or archive: a process of the session could not be ended yet. The session is stopped, but it is not archived or deleted. The server log's `[sweep]` line names the process or the cause; try again in some seconds. If repeating does not help, the operator ends the named process on the host (agents never do that themselves). |
+| 409 | `session-deleting` | The session is being deleted |
+| 409 | `spawn-failed` | The first attempt of a spawn with a callback failed; `id` names its session, `launchCode` as on `launch-failed` |
+| 409 | `delegation-quarantined` | The journal file of this delegation cannot be used; the task may already have reached the target |
+| 409 | `not-spawned-by-caller`, `agent-pinned`, `agent-busy`, `delegation-active` | An agent may not archive this agent now ([details](agent-delegation-workflow.md#archive-an-agent-you-spawned)) |
 | 409 | `messenger-offline` | A messenger action needs a connected adapter; reconnecting is the operator's step, not a retry |
 | 409 | `file-changed` | Existing `mtime` preserved; browser also retains `tag`/`currentTag` when supplied by file-save endpoints |
 | 409 | `redaction-blocked` | Existing `hits` rule/count map preserved |
 | 409 | `conflict` on paused remote messages | Existing `stop` and `reason` retained, plus additive `error`/`code` |
 | 413 / 415 / 429 | `payload-too-large` / `unsupported-media-type` / `rate-limited` | Body limits, media/encoding policy, existing rate limits |
-| 5xx | `internal-error` | Generic safe message; optional bounded `requestId`; a settings write may name its validated data-root-relative file in `details: [{field:"path",message}]` |
+| 503 | `launch-failed` | The CLI could not be started; the session stays, stopped, and `id` names it. `launchCode`, present only when AM refused the start with a code, is that code |
+| 503 | `delegation-unavailable`, `outbox-unavailable` | The delegation or queued-prompt journal did not open |
+| 503 | `prepare-timeout` | The delegation target could not be inspected in time; nothing was typed. A spawn answer carries `id` |
+| 5xx | `internal-error` | Every other 5xx from the local error handler: generic safe message; `errorId`; a settings write may name its validated data-root-relative file in `details: [{field:"path",message}]` |
 
 `reason`, `hint`, `hits`, `mtime`, `tag`, `currentTag`, `retryAfter`, and
 `details` are optional, not universally present. A 5xx never carries an absolute
 path or exception text; the settings filename is relative to the durable data
-root (for example, `am-config.json`). The browser retains these
+root (for example, `am-config.json`). The browser retains `errorId` and these
 allowlisted fields in `ApiError.data`, with bounded strings/collections. It
 retains `status` even for an unreadable proxy response. No automatic retry,
 new timeout policy, mutation replay or delivery guarantee is added.
@@ -65,14 +78,15 @@ and audit-filter work is not reimplemented here.
 | GET `health`, `info`, `visibility`, `clis`, `tree`, `sessions`, `next-name` | JSON | Health/public lock exceptions unchanged; next-name validates CLI |
 | GET `usage`, `operations`, `traces`, `meta`, `meta/:id` | JSON | Provider enum; operation limit 1–1000, existing timestamp cursor; optional provider/digest subsystem fallbacks remain local |
 | POST `push/subscribe`, `push/unsubscribe`, `notify` | JSON command | Subscription structure, endpoint and notification fields validated before dispatch; notification zero-device/per-device partial outcomes remain **200 `ok:false`** |
-| POST `sessions` | JSON creation, 201 | CLI required; optional name/prompt/path; blank name retains generated default, blank path retains workspace root; group must exist; optional prompt still starts asynchronous work |
+| POST `sessions` | JSON creation, 201 | CLI required; optional name/prompt/path; blank name retains generated default, blank path retains workspace root; group must exist; optional prompt still starts asynchronous work. A launch that fails is `503 launch-failed` with `id` |
 | PUT `sessions/:id` | JSON selected-field update | Display name only, no folder rename |
 | POST `sessions/:id/input`, `attachments/insert` | JSON command | Text / attachment ID types checked before resolution or agent input; existing attachment limits and insertion acknowledgement unchanged |
 | POST `sessions/:id/attachments` | Raw bytes, 201 JSON metadata | Any file media type, including JSON, bypasses JSON parser; existing quotas, image validation and cancellation retained |
 | DELETE `sessions/:id/attachments/:attachmentId`; GET `…/raw` | JSON command; binary stream | Stream errors before headers are JSON, after headers terminate; disconnect destroys file source |
 | GET `agents`, `agents/:id`, `…/tail`, `…/subagents`, `…/subagents/:agentId` | JSON | Tail line integer validation with existing 2000-line clamp (including clients requesting more), trace query validation; roster/trace distinctions retained |
 | GET `agents/:id/wait` | JSON long poll | State list, timeout 1–300 s, settle 0–60 s; existing wait/deadline behavior retained, disconnect stops polling |
-| POST `agents`, `agents/:id/prompt`, `agents/:id/stop` | Text body **or** JSON `prompt` / `text`; `from` body/query, launch CLI/name/path/group query aliases | Preserve curl's non-JSON default content type as literal prompt text, not form decoding. Sender, target, installed CLI, self-target and group resolution checks remain before action |
+| POST `agents`, `agents/:id/prompt`, `agents/:id/stop` | Text body **or** JSON `prompt` / `text`; `from` body/query, launch CLI/name/path/group query aliases | Preserve curl's non-JSON default content type as literal prompt text, not form decoding. Sender, target, installed CLI, self-target and group resolution checks remain before action. A launch that fails can be `503 launch-failed` with `id` ([details](agent-delegation-workflow.md#launch-failure)) |
+| POST `agents/:id/archive` | JSON command; `from` body/query | An agent archives an agent it spawned. `403 sender-mismatch`, `404 not-found`, the `409` refusals above, `503 delegation-unavailable` / `outbox-unavailable` |
 | GET `remote/:name/ping`, `…/messages`, `sessions/:id/remote`; POST `remote/:name/hello`, `sessions/:id/remote/paused` | JSON | Remote peer strings/paused boolean; scalar sequence cursor; existing remote-origin fallback unchanged |
 | POST `remote/:name/messages`; GET `…/prompt`, `…/stream` | Text/JSON message command; plain-text instructions; heartbeat/NDJSON long poll | Paused poll's **200 stop result** is deliberate; paused message is 409. Stream sends connected/heartbeat/one JSON line, never JSON error appended after bytes. Wait remains 5–1800 s, no global short timeout |
 | POST `demo`, `welcome/seen`, `relaunch`, `update`; GET `update/check` | JSON commands/status | Demo boolean. `no-space`, `no-token`, `cooldown`, `busy`, `upstream-unreachable` and upstream refusal capability results remain **200 `ok:false`**; thrown request failures now return safe 500 |
@@ -90,7 +104,7 @@ and audit-filter work is not reimplemented here.
 | GET/POST `sessions/:id/share`; GET/POST `share/access` | JSON | Visibility/name/user lists validated; redaction 409 and successful share's `granted`/`grantErrors` retained. Partial grant errors get a safe message/code; best-effort access-list lookups remain unchanged |
 | POST `trace/import`; GET `trace/bundles` | JSON | Bare repo or pasted dataset URL still supported; known domain codes kept. No safe re-import/transaction changes |
 | GET `trace/:id`, `…/location`, `files/:id/trace`; PUT `trace/:id/source` | JSON trace pages/windows/summary; selected source update | Trace modes mutually exclusive; safe nonnegative integer cursors, v1/v2; existing page/window-size clamps retained (500 turns / 8 MiB). Source kind enum, ref/target checks before storing |
-| POST `sessions/:id/archive`, `…/unarchive`, `…/stop`; DELETE `sessions/:id` | JSON commands | Existing archive/delete and `ifNeverStarted=1` rules unchanged; optional attachment cleanup remains isolated |
+| POST `sessions/:id/archive`, `…/unarchive`, `…/stop`; DELETE `sessions/:id` | JSON commands | Delete needs an archived session, or `ifNeverStarted=1` for one that never ran. It ends the session's processes first and answers when they ended: `409 session-sweep-pending` or `session-deleting`. Archive also answers `409 session-sweep-pending` while a process that survived an earlier stop still runs. After that answer the session is stopped, but not archived or deleted: the server log's `[sweep]` line names the process or the cause; try again in some seconds. If repeating does not help, the operator ends the named process on the host (agents never do that themselves). Delete also removes the saved terminal history; optional attachment cleanup remains isolated |
 | GET `messengers`; POST `messengers/bindings`; PUT/DELETE `messengers/bindings/:id`; POST `…/test`; POST `messengers/claude-hook` | JSON; creation 201 | Binding fields validated with `details[].field`; group/session scope must exist; PUT patches selected fields, adapter fixed. Adapter status reports `configured`/`connected` only, never tokens. Hook long-poll: answers within the bridge's decision timeout (120 s); `{output:null}` means no chat decision; `{output:null}` also for a non-Claude session; an unknown origin is `400 unknown-origin` (middleware), a bad body `400 invalid-input`, an unknown session `404 not-found`, and only the pane's live launch (runId) may ask (`409 conflict` otherwise). See [messengers](messengers.md) |
 | `/ws` | WebSocket terminal protocol | Not JSON wrapped; framing, origin admission and terminal lifecycle unchanged |
 | Other `/api` paths; static assets and SPA paths | API 404 JSON; ordinary static/SPA responses | API errors never fall through to an HTML application page; non-API failures remain Express/static concerns |

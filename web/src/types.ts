@@ -48,6 +48,8 @@ export interface Session {
   // and exempts it from the idle window — never from a deliberate archive,
   // which clears it.
   pinnedAt?: string;
+  /** The agent that spawned this one, which may archive it. */
+  spawnedBy?: string;
   /** Native CLI event says an interactive TUI dialog is currently pending. */
   inputRequired?: InputRequired | null;
   /** A prompt to it finally failed after every retry (server index.js

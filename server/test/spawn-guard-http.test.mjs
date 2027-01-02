@@ -60,7 +60,7 @@ async function boot(t, { withClaude = false, withVibe = false, vibeHook = false,
   const vibeEnv = withVibe ? { VIBE_HOME: path.join(home, '.vibe'), MISTRAL_API_KEY: 'test-key', AM_VIBE_SPAWN_GUARD: vibeHook ? '1' : '0', ...(vibeHook ? { AM_ID: '' } : {}) } : {}; // AM_ID: this suite may itself run inside a pane, which alone refuses the install
   const basePath = cleanCliPath(root, BASE_ENV.PATH, noJq ? ['jq'] : []); // no real agent CLI; `noJq` also hides jq
   const server = spawn(process.execPath, [...(movableClock ? ['--import', preload] : []), 'src/index.js'], {
-    env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent', AM_LIVE_HOME: home, ...vibeEnv }, // not the operator's home: the disk check runs `du` over it
+    env: { ...BASE_ENV, PATH: bin ? `${bin}:${basePath}` : basePath, PORT: String(port), BIND_HOST: '127.0.0.1', DATA_DIR: dataDir, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir, AM_BASHRC: '/nonexistent', AM_LIVE_HOME: home, AM_PERSONAL_BOARD: '0', ...vibeEnv }, // not the operator's home: the disk check runs `du` over it
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', () => {});

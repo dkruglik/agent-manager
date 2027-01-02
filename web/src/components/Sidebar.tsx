@@ -23,6 +23,7 @@ import { PinGlyph, SlidersGlyph, SunGlyph, MoonGlyph, CloseGlyph, PencilGlyph, S
 
 import { dropZone, backgroundAnchor, isBackgroundTarget } from './sidebar-dnd';
 import type { Zone, Kind } from './sidebar-dnd';
+import { ApiError } from '../apiResponse';
 
 export interface QuickStartAttachmentOptions {
   sessionId: string | null;
@@ -50,7 +51,7 @@ const fmtAgo = (ts?: number) => {
 export default function Sidebar({
   clis, tree, activeRef, defaultPath, ages, unread, settling,
   onActivate, onOpenSession, onNewSession, onNewGroup, onRenameGroup, onRenameSession, onDeleteGroup,
-  onArchiveSession, onUnarchiveSession, onSetRemotePaused, onDeleteSession, onTraceHandover, handoverFor, onHandoverHandled, onMove, onDragState, onOpenSettings, previewBar, theme, onToggleTheme, onQuickStart,
+  onArchiveSession, onUnarchiveSession, onSetRemotePaused, onDeleteSession, deletingIds, onTraceHandover, handoverFor, onHandoverHandled, onMove, onDragState, onOpenSettings, previewBar, theme, onToggleTheme, onQuickStart,
   onPrepareQuickStart,
   onAbandonQuickStart,
   archived, retired, showArchived, onToggleArchived,
@@ -83,6 +84,8 @@ export default function Sidebar({
   onUnarchiveSession: (id: string) => void;
   onSetRemotePaused: (id: string, paused: boolean) => void;
   onDeleteSession: (id: string) => void;
+  /** Sessions whose delete has not answered yet. */
+  deletingIds?: ReadonlySet<string>;
   // Continuing from a trace is triggered on the trace's own pane now, but the
   // prefilled create panel it opens lives here — so the request arrives as an
   // id, and is handed back once this has acted on it.
@@ -462,6 +465,9 @@ export default function Sidebar({
     try {
       setQuickError(null);
       const loc = await onTraceHandover(s.id);
+      // A handover is new work: it must not be sent to the agent an earlier
+      // attempt prepared, or one whose launch failed.
+      resetQuickTarget();
       const selected = quickable.find((c) => c.available && c.ready)
         || quickable.find((c) => c.available);
       setQuickCli(selected?.id || null);
@@ -496,6 +502,7 @@ export default function Sidebar({
     }
     setQuickSending(true);
     setQuickError(null);
+    const generation = quickGenerationRef.current;
     try {
       const isBoardLinkable = quickCli !== 'shell' && !isPassive(quickCli);
       const boardChoice = isBoardLinkable ? buildBoardChoice() : undefined;
@@ -514,6 +521,9 @@ export default function Sidebar({
       setQuickBoardIds(defaultBoardIds());
       completePanel();
     } catch (error) {
+      // The agent exists although it did not start: the retry prompts it instead of creating another.
+      if (error instanceof ApiError && error.code === 'launch-failed' && error.data.id
+        && generation === quickGenerationRef.current) rememberQuickSession(error.data.id);
       setQuickError(error instanceof Error ? error.message : 'could not quickstart the agent');
     } finally { setQuickSending(false); }
   };
@@ -640,6 +650,7 @@ export default function Sidebar({
     const active = !nested && activeRef === ref;
     const mark = rowMark(s, !!unread?.has(s.id), !!settling?.has(s.id));
     const attention = mark === 'blocked' || mark === 'unread';
+    const deleting = !!deletingIds?.has(s.id);
     return (
       <div
         key={s.id}
@@ -667,11 +678,12 @@ export default function Sidebar({
           <span className="name">{s.name}</span>
         )}
         <DeprecatedNotice note={noticeOf(s.cli)?.note} label={noticeOf(s.cli)?.label} />
-        <span className="age">{fmtAgo(ages?.[s.id])}</span>
+        {/* Outside the hover strip, so it stays readable without the pointer on the row. */}
+        {deleting ? <span className="deleting">Deleting…</span> : <span className="age">{fmtAgo(ages?.[s.id])}</span>}
         {/* One button on a live row, and it files the agent away. Start was the
-            row's own onClick spelled twice; stop went because an idle CLI costs
-            nothing and a runaway one is interrupted in its pane, where Ctrl-C
-            has the CLI's own semantics. A remote agent keeps its connection
+            row's own onClick spelled twice; stop went because an idle CLI can be
+            left running (Settings can stop idle ones) and a runaway one is
+            interrupted in its pane, where Ctrl-C has the CLI's own semantics. A remote agent keeps its connection
             pair: that is a line to another machine, not a local process. */}
         <span className="row-actions">
           {isRemote(s.cli) && (
@@ -717,10 +729,11 @@ export default function Sidebar({
             // promise a start that unarchiving deliberately does not do.
             retired.has(s.id) ? (
               <>
-                <button className="mini-btn" title="Restore to the working list" aria-label="Restore"
-                  onClick={(e) => { e.stopPropagation(); onUnarchiveSession(s.id); }}><UpGlyph /></button>
-                {!s.codexShared && !s.codexSharedOnly && <button className="mini-btn danger-hover" title="Delete — the folder on disk is kept" aria-label="Delete"
-                  onClick={(e) => { e.stopPropagation(); onDeleteSession(s.id); }}><TrashGlyph /></button>}
+                {/* aria-disabled, not disabled: the pressed button keeps the keyboard focus. */}
+                <button className="mini-btn" title="Restore to the working list" aria-label="Restore" aria-disabled={deleting || undefined}
+                  onClick={(e) => { e.stopPropagation(); if (!deleting) onUnarchiveSession(s.id); }}><UpGlyph /></button>
+                {!s.codexShared && !s.codexSharedOnly && <button className="mini-btn danger-hover" title="Delete — the folder on disk is kept" aria-label="Delete" aria-disabled={deleting || undefined}
+                  onClick={(e) => { e.stopPropagation(); if (!deleting) onDeleteSession(s.id); }}><TrashGlyph /></button>}
               </>
             ) : (
               <button className="mini-btn" title={s.codexShared || s.codexSharedOnly ? "Archive in AM — work continues in Codex" : "Quiet for a while. Archive it to stop it and be able to delete it."} aria-label="Archive"
@@ -1178,6 +1191,10 @@ export default function Sidebar({
       {/* Quick-add utilities: created instantly with a default name (double-
           click to rename afterwards). Both open at the workspaces root. */}
       <RowMarkLegend />
+      {/* Always mounted: a live region announces only what changes inside it. */}
+      <div className="sr-only" role="status">
+        {tree.sessions.filter((s) => deletingIds?.has(s.id)).map((s) => `Deleting ${s.name}…`).join(' ')}
+      </div>
     </aside>
   );
 }

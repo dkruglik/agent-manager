@@ -13,7 +13,8 @@ import { fxSessionForPid } from './fx-process.js';
 import { cursorChatForPid, cursorRepin } from './cursor-conversation.js';
 import { vibeSessionForPid, vibeRepin, vibeSessionDir, vibeHome, vibeApprovalPoll } from './vibe-conversation.js';
 import { procIdentity } from './proc-util.js';
-import { cliById, cliVersion, isRemote, launchFlags, INTERNAL_HOST, PORT, STATE_DIR, WORKSPACES_DIR } from './config.js';
+import { launchProcesses, memberAlive, procStat, stillMember } from './proc-launch.js';
+import { cliById, cliVersion, isRemote, launchFlags, sweepExclude, INTERNAL_HOST, PORT, STATE_DIR, WORKSPACES_DIR } from './config.js';
 import { update, list } from './sessions.js';
 import { captureOpencodeSession, opencodeSessionExists, opencodeSessionInfo, readTrace,
   captureFxSession } from './traces.js';
@@ -24,6 +25,7 @@ import {
 import {
   createTerminalHistoryCheckpoint, loadTerminalHistory, TERMINAL_HISTORY_VERSION,
   traceHistoryLines,
+  historySettled, removeTerminalHistory,
 } from './history-store.js';
 import { createTerminalModeTracker } from './terminal-modes.js';
 import { createInputRequiredTracker } from './input-required.js';
@@ -47,10 +49,15 @@ try {
   console.error('[runner] libghostty-vt unavailable:', ghosttyError);
 }
 
+// A server started from a pane inherits that pane's launch marker. Anything it then starts outside a
+// pane (the message board) would carry it too, and a later stop of that pane would end it.
+delete process.env.AM_LAUNCH;
+
 // AM_CLAUDE_MODEL_PROBE lets this server start the signed-in Claude Code to
 // read its model picker (model-catalog.js). A session must not pass that on
 // to a test or dev server it starts, so it is not part of a session's env.
-const { AM_CLAUDE_MODEL_PROBE: _probe, ...SERVER_ENV } = process.env;
+// Nor is AM_BOARD_DATA: such a server would open this server's board with it.
+const { AM_CLAUDE_MODEL_PROBE: _probe, AM_BOARD_DATA: _board, ...SERVER_ENV } = process.env;
 // Every session's env starts from this, so the CPU-count hints for
 // quota-limited containers (resources.js) reach every CLI and shell.
 export const TERM_ENV = withCpuHints({
@@ -2322,6 +2329,55 @@ const SES_ID = /^ses_[A-Za-z0-9_-]+$/;
 // <ms>-<ns>-<16 hex>), and that set is exactly what is safe to interpolate.
 const FX_ID = /^[A-Za-z0-9._-]{1,255}$/;
 
+// The one rule for "does the next launch come back on this pane's own conversation": commandFor
+// builds its resume line from it and idle stop (F11) stops only a pane it says yes to. Null means
+// no. `test` is the shell condition the launch line puts around the resume (null: it resumes
+// without asking); `now()` answers the same question from Node.
+export function resumeDecision(session) {
+  const id = session.sessionUuid;
+  if (session.cli === 'claude') {
+    if (!id || !session.everStarted) return null;
+    const projects = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"';
+    return {
+      test: `[ -n "$(find ${projects} -name '${id}*' -print -quit 2>/dev/null)" ]`,
+      now: () => claudeConversationExists(id),
+    };
+  }
+  const decided = { test: null, now: () => true };
+  if (session.cli === 'cursor') return UUID.test(id || '') ? decided : null;
+  if (session.cli === 'vibe') return UUID.test(id || '') && fs.existsSync(vibeSessionDir(id)) ? decided : null;
+  if (session.cli === 'codex') {
+    // A shared task attaches to its server; it does not resume from a rollout.
+    if (session.codexSharedOnly || sharedBinding(session)) return null;
+    const rollout = session.codexRollout;
+    if (!session.codexSessionId || !rollout) return null;
+    return { test: `[ -f '${rollout}' ]`, now: () => path.isAbsolute(rollout) && isFile(rollout) };
+  }
+  return null;
+}
+
+const isFile = (file) => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+
+// `find <projects> -name '<id>*'` in Node: any depth, a linked folder is matched by name but not
+// entered, and an unreadable folder does not end the search.
+function claudeConversationExists(id) {
+  const base = process.env.CLAUDE_CONFIG_DIR || `${process.env.HOME || ''}/.claude`;
+  if (!path.isAbsolute(base)) return false;
+  const root = `${base}/projects`;
+  try { if (!fs.lstatSync(root).isDirectory()) return false; } catch { return false; }
+  const folders = [root];
+  while (folders.length) {
+    const folder = folders.pop();
+    let entries;
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (entry.name.startsWith(id)) return true;
+      if (entry.isDirectory()) folders.push(path.join(folder, entry.name));
+    }
+  }
+  return false;
+}
+
 export function commandFor(session) {
   assertCodexLaunchAllowed(session);
   const cli = cliById(session.cli) || cliById('shell');
@@ -2348,6 +2404,7 @@ export function commandFor(session) {
   const f = launchFlags(session);
   const run = cli.run?.(f);
   const firstCommand = () => cli.withPrompt(q0, q0Images, f);
+  const resume = resumeDecision(session);
 
   // Claude keys conversations by working directory, so grouped sessions sharing
   // a folder would all `--continue` onto the SAME most-recent conversation. Pin
@@ -2359,10 +2416,8 @@ export function commandFor(session) {
   // branch keeps `|| exec claude` as a last resort for an unsupported flag.
   if (cli.id === 'claude' && session.sessionUuid) {
     const fresh = `${run} --session-id ${session.sessionUuid}${q0 ? ` ${q0}` : ''} || exec ${run}`;
-    if (!session.everStarted) return fresh;
-    const projects = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"';
-    const hasTranscript = `[ -n "$(find ${projects} -name '${session.sessionUuid}*' -print -quit 2>/dev/null)" ]`;
-    return `if ${hasTranscript}; then exec ${cli.resume(session.sessionUuid, f)}; else ${fresh}; fi`;
+    if (!resume) return fresh;
+    return `if ${resume.test}; then exec ${cli.resume(session.sessionUuid, f)}; else ${fresh}; fi`;
   }
 
   // Cursor keys `--continue` by working directory, so grouped sessions sharing a
@@ -2378,7 +2433,7 @@ export function commandFor(session) {
   // or malformed one is not interpolated: it launches unpinned (`run`, or the
   // withPrompt line when a first prompt is queued).
   if (cli.id === 'cursor') {
-    if (!UUID.test(session.sessionUuid || '')) return `exec ${q0 ? firstCommand() : run}`;
+    if (!resume) return `exec ${q0 ? firstCommand() : run}`;
     return `exec ${cli.resume(session.sessionUuid, f)}${q0 ? ` -- ${q0}` : ''}`;
   }
 
@@ -2392,10 +2447,8 @@ export function commandFor(session) {
   // after `--` so a prompt reading `--yolo` or `--version` is sent as text,
   // not parsed as a flag. Never `--continue`.
   if (cli.id === 'vibe') {
-    const id = session.sessionUuid || '';
-    if (!UUID.test(id)) return `exec ${q0 ? firstCommand() : run}`;
-    if (!fs.existsSync(vibeSessionDir(id))) return `exec ${q0 ? firstCommand() : run}`;
-    return `exec ${cli.resume(id, f)}${q0 ? ` -- ${q0}` : ''}`;
+    if (!resume) return `exec ${q0 ? firstCommand() : run}`;
+    return `exec ${cli.resume(session.sessionUuid, f)}${q0 ? ` -- ${q0}` : ''}`;
   }
 
   if (cli.id === 'pi') {
@@ -2421,8 +2474,8 @@ export function commandFor(session) {
   // Claude, so a purged rollout starts fresh honestly and a crash ends the
   // pane instead of respawning. Unpinned sessions fall through to the generic
   // `resume --last` below (correct while the agent has its folder to itself).
-  if (cli.id === 'codex' && session.codexSessionId && session.codexRollout) {
-    return `if [ -f '${session.codexRollout}' ]; then exec ${cli.resume(session.codexSessionId, f)}; else exec ${run}; fi`;
+  if (cli.id === 'codex' && resume) {
+    return `if ${resume.test}; then exec ${cli.resume(session.codexSessionId, f)}; else exec ${run}; fi`;
   }
 
   // opencode (seen on 1.17.13): at startup it creates a DIRECTORY named
@@ -2529,6 +2582,8 @@ export function commandFor(session) {
  * exactly the same path.
  */
 export function ensureRunning(session, cols = 120, rows = 34) {
+  // A viewer or a prompt must not relaunch the pane while its delete waits.
+  refuseWhileDeleting(session.id);
   assertCodexLaunchAllowed(session);
   // Nothing to start: a remote agent starts itself, on its own machine. Both
   // callers guard this too; keep the refusal here so no future one can spawn
@@ -2595,6 +2650,9 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     AM_NAME: session.name,
     AM_ID: session.id,
     AM_RUN_ID: runId,
+    // Marks every process of this launch for the stop (proc-launch.js). Separate from AM_RUN_ID,
+    // which AM's OpenCode plugin blanks for tool shells.
+    AM_LAUNCH: runId,
     AM_CLI: session.cli,
     ...(vibeSeenDir ? { AM_VIBE_SEEN_DIR: vibeSeenDir } : {}),
     // The server's own interpreter, for the repin hook's launcher check. The
@@ -2615,13 +2673,14 @@ export function ensureRunning(session, cols = 120, rows = 34) {
   let term;
   try {
     if (session.cli === 'claude') trustWorkspaceDir(realWork, realRoot);
-    term = pty.spawn('bash', ['-lc', full], {
+    term = testPorts.launch ? testPorts.launch(session) : pty.spawn('bash', ['-lc', full], {
       name: 'xterm-256color', cols, rows, cwd: workdir, env,
     });
   } catch (e) {
     removeVibeSeenDir(vibeSeenDir); // no pane process, so no exit would remove it
     throw e;
   }
+  recordRunId(session.id, runId);
   if (vibeSeenDir) term.onExit(() => removeVibeSeenDir(vibeSeenDir));
   const vt = ghostty.createTerminal({ cols, rows, scrollbackLimit: SCROLLBACK_BYTES });
   const loadedHistory = loadTerminalHistory(HISTORY_DIR, session.id);
@@ -2646,6 +2705,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     id: session.id,
     cli: session.cli,
     runId,
+    rootStart: procStat(term.pid, testPorts.procRoot)?.start, // tells the root from a later process with its pid
     spawnGuardHook: spawnGuardLaunchStatus(session.cli), // true, or the reason the pane is not limited
     spawnGuardDetail: session.cli === 'vibe' && !vibeSpawnGuardInstalled ? vibeSpawnGuardSkip : null,
     pty: term,
@@ -2675,6 +2735,7 @@ export function ensureRunning(session, cols = 120, rows = 34) {
     inputSeen: !session.everStarted && !!(session.pendingPrompt || session.pendingImagePaths?.length),
     bells: 0,
   };
+  host.lastInputAt = host.startedAt;
   host.inputRequired = createInputRequiredTracker({
     id: session.id, runId, cli: session.cli,
     native: nativeInputPoll(session, host),
@@ -2764,7 +2825,8 @@ export function ensureRunning(session, cols = 120, rows = 34) {
       try { host.resizeCapture.vt.dispose(); } catch {}
       host.resizeCapture = null;
     }
-    host.historyCheckpoint.flush();
+    // A pane that outlived its delete writes the file again; remove it after that write.
+    host.historyCheckpoint.flush().then(() => { if (host.deleted) dropHistory(host.id); });
     try { host.vt.dispose(); } catch {}
     for (const sub of host.subs) sub.onExit();
     host.subs.clear();
@@ -2835,6 +2897,7 @@ export function attach(session, cols, rows, { watch = false } = {}) {
       // held back: a TUI waiting on a device report would stall.
       if (terminalReply) { try { host.pty.write(d); } catch {} return; }
       host.inputRequired.observeInput();
+      host.lastInputAt = paneNow();
       // Checking the line, typing the prompt and pressing Enter is one
       // transaction. A keystroke landing inside it would be submitted by our
       // own Enter — the same merge, just later. Held, not dropped: it is
@@ -3192,7 +3255,10 @@ const VIEW_TEXT = {
 };
 const viewText = (view) => VIEW_TEXT[view] || `the CLI's ${view}`;
 const shapeNow = (host) => {
-  try { return composerShape(host.vt.snapshot({ includeCells: false })); } catch { return null; }
+  try {
+    testPorts.beforeSnapshot?.(host.id);
+    return composerShape(host.vt.snapshot({ includeCells: false }));
+  } catch { return null; }
 };
 
 /**
@@ -3226,9 +3292,11 @@ function notePaneInput(host, data) {
     lineTouched.add(id);
   }
   // A submit empties the line again, whoever pressed it — but only if nothing
-  // was typed after it in the same chunk.
-  const lastBreak = Math.max(text.lastIndexOf('\r'), text.lastIndexOf('\n'));
-  if (lastBreak === text.length - 1) lineTouched.delete(id);
+  // was typed after it in the same chunk. Esc+Enter is no submit: it is what the
+  // web terminal sends for Shift/Ctrl+Enter, a new line in the draft. So is a
+  // line feed (Ctrl+J, or the end of a paste), except in a shell, which runs the line.
+  const submitted = text.endsWith('\r') ? !text.endsWith('\x1b\r') : text.endsWith('\n') && host.cli === 'shell';
+  if (submitted) lineTouched.delete(id);
 }
 
 /** Forget the line: it was submitted by us, or the pane is gone. */
@@ -3389,6 +3457,9 @@ export function unsubmittedInput(id) {
   if (!verdict) lineTouched.delete(id);
   return verdict;
 }
+
+/** True while a prompt is being typed into the pane, or a failed one waits for its retry. */
+export const inputInFlight = (id) => !!hosts.get(id)?.sendInFlight || retryPending.has(id);
 
 /** Type a line into the session's terminal (works with no browser attached). */
 export async function sendInput(id, text, opts = {}) {
@@ -3574,6 +3645,7 @@ async function typeAndSubmitSteps(host, id, text, { confirmEcho = false } = {}, 
       `this session's terminal shows ${viewText(view)}, so nothing was typed. Go back to the conversation in the terminal (Esc), then try again.`);
   }
   host.inputRequired.observeInput();
+  host.lastInputAt = paneNow();
   host.inputSeen = true;
   // OpenCode can paint a stable first screen before its input handler works
   // (below). Until one send to THIS launch has been echoed back, every send
@@ -3807,6 +3879,7 @@ export function pasteInput(id, text) {
   const value = String(text || '');
   if (!value) return;
   host.inputRequired.observeInput();
+  host.lastInputAt = paneNow();
   notePaneInput(host, value);
   const payload = value.includes('\n') ? `\x1b[200~${value.replace(PASTE_MARKS, '')}\x1b[201~` : value;
   host.pty.write(payload);
@@ -3827,6 +3900,16 @@ export async function waitForInputReady(id, timeoutMs = INPUT_READY_TIMEOUT_MS) 
     const host = hosts.get(id);
     if (!host) throw new ApiError(409, 'input-not-ready', 'session stopped while waiting for input readiness');
     if (settledForInput(host)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
+/** waitForInputReady for a CLI whose empty prompt AM can recognise (promptReady). */
+export async function waitForEmptyPrompt(id, timeoutMs = INPUT_READY_TIMEOUT_MS) {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (Date.now() < deadline) {
+    if (!hosts.has(id)) throw new ApiError(409, 'input-not-ready', 'session stopped while waiting for input readiness');
+    if (promptReady(id)) return true;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return false;
@@ -3976,10 +4059,15 @@ export function stop(id) {
   if (stopTarget?.cli === 'vibe') refreshVibePin(id);
   stopping.add(id);
   let outcome = 'sent';
-  try { host.pty.kill(); } catch (e) {
-    outcome = 'kill-failed';
-    console.warn(`killing the pane ${id} failed: ${e && e.message ? e.message : e}`);
-  }
+  const hangup = () => {
+    try { host.pty.kill(); } catch (e) {
+      outcome = 'kill-failed';
+      console.warn(`killing the pane ${id} failed: ${e && e.message ? e.message : e}`);
+    }
+  };
+  const ids = [...new Set([...recordedRunIds(stopTarget), host.runId])];
+  // Calls `hangup` before it returns, then ends the rest of the launch on its own timers.
+  runSweep({ id }, ids, { pid: host.pty.pid, start: host.rootStart, hangup });
   escalateStop(id, host);
   return outcome;
 }
@@ -3995,6 +4083,381 @@ function escalateStop(id, host) {
     if (hosts.get(id) !== host) return; // exited, or already relaunched
     try { host.pty.kill('SIGKILL'); } catch {}
   }, stopEscalateMs()).unref();
+}
+
+// ---------- ending a launch (plan flow F8) ----------
+
+/** The least wait before SIGKILL for a process outside the pane's group: it may be saving. */
+export const DETACHED_KILL_FLOOR_MS = 12_000;
+const SWEEP_POLL_MS = 100;
+/** How long a sweep looks for the end of what it sent SIGKILL. */
+const SWEEP_CONFIRM_MS = 2000;
+/** How often a sweep tries a listing of /proc before it takes it as failed. */
+const LIST_TRIES = 3;
+/** The wait between those tries. */
+const LIST_RETRY_MS = 50;
+const MAX_RUN_IDS = 20;
+const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); }) };
+
+const recordedRunIds = (session) => (Array.isArray(session?.lastRunIds) ? session.lastRunIds : []);
+
+// The ids say which launches may still have processes, also after the pane or AM is gone.
+function recordRunId(id, runId) {
+  const session = list().find((s) => s.id === id);
+  if (!session) return;
+  let ids = [...recordedRunIds(session), runId];
+  if (ids.length > MAX_RUN_IDS) {
+    try {
+      const live = new Set(launchProcesses({ runIds: ids, exclude: [], procRoot: testPorts.procRoot }).members.map((m) => m.marker));
+      ids = ids.filter((each) => each === runId || live.has(each));
+    } catch (e) {
+      // Where nothing can ever be listed no sweep will clear an id either, so only the newest are kept.
+      if (!procListable()) ids = ids.slice(-MAX_RUN_IDS);
+      else console.warn(`[sweep] ${id}: cannot list processes, keeping every launch id (${e.message})`);
+    }
+  }
+  update(id, { lastRunIds: ids });
+}
+
+// macOS has no /proc: there nothing can ever be listed, so no sweep could ever clear an id.
+const procListable = () => fs.existsSync(testPorts.procRoot || '/proc');
+
+const pending = new Map(); // session id -> Set of sweeps still running
+// What still ran when a sweep gave up, by session: each member with its pid and start time. One
+// without the marker is found by no later listing, so the next sweep starts from these. In memory only.
+const survivors = new Map(); // session id -> Map `pid:start` -> member
+function keepSurvivors(id, known, procRoot) {
+  const alive = new Map([...(survivors.get(id) || []), ...known].filter(([, m]) => memberAlive(m, procRoot)));
+  if (alive.size) survivors.set(id, alive); else survivors.delete(id);
+}
+const sweptClean = new Map(); // session id -> launch ids found ended while another sweep was pending
+// A delete and a refused archive have stopped the session by the time this is answered.
+const sweepPending = (state, what) => new ApiError(409, 'session-sweep-pending',
+  `processes of this session ${state}; the session is stopped but not ${what}d. The server log's [sweep] line names the process or the cause; try the ${what} again in some seconds`);
+const STILL_RUNNING = 'may still be running';
+/** Refuses while a process a sweep gave up on still runs; one that has ended no longer counts. */
+// The refusal says the session is stopped: the caller must have stopped it, or stop it.
+export function refuseWhileSurvivors(id, what) {
+  keepSurvivors(id, [], testPorts.procRoot);
+  if (survivors.has(id)) throw sweepPending(STILL_RUNNING, what);
+}
+/** The sweeps of this session that have not finished; none of them rejects. */
+export function pendingSweeps(id) {
+  return [...(pending.get(id) || [])];
+}
+
+/** Sweep the recorded launches of a session without a pane (archive, delete). */
+export function sweepLeftovers(id) {
+  if (hosts.has(id)) return; // its stop() sweeps
+  const ids = recordedRunIds(list().find((s) => s.id === id));
+  if (ids.length || survivors.has(id)) runSweep({ id }, ids);
+}
+
+/**
+ * End every process of the launches `runIds`, and of the running pane `root` ({pid, start,
+ * hangup}) when given. Lists, hangs up the root and sends SIGTERM before it returns (when that
+ * first listing fails, only a root with its own hangup is hung up by then, the rest follows a
+ * later try); SIGKILL follows after stopEscalateMs() for the pane's group and after the detached wait for the rest.
+ * The swept ids leave the record only once nothing of them can still run: of several sweeps of one
+ * session the last to finish decides. Never rejects.
+ */
+export function sweepLaunches(session, runIds, root = null, {
+  kill = (target, signal) => process.kill(target, signal), detachedFloorMs = DETACHED_KILL_FLOOR_MS,
+  exclude = sweepExclude, protect = [], procRoot = '/proc', clock = realClock,
+} = {}) {
+  const ids = [...runIds];
+  const failed = (e) => console.warn(`[sweep] ${session.id}: ${e && e.message ? e.message : e}`);
+  const signal = (target, name) => {
+    try { kill(target, name); } catch (e) { if (e?.code !== 'ESRCH') failed(e); }
+  };
+  const listNow = () => launchProcesses({ runIds: ids, rootPid: root?.pid, rootStart: root?.start, exclude, protect, procRoot });
+  let listFailed = false;
+  // Null when every try failed; said once for the whole sweep.
+  const tryList = async (tries = LIST_TRIES) => {
+    for (let left = tries; left; left--) {
+      try { return listNow(); } catch (e) {
+        if (left === 1) { if (!listFailed) { listFailed = true; failed(e); } } else await clock.sleep(LIST_RETRY_MS);
+      }
+    }
+    return null;
+  };
+  const known = new Map();
+  // The union of all listings; a member keeps every rule that ever found it.
+  const merge = ({ members, spared }) => {
+    for (const [key, member] of known) if (spared.has(member.pid)) known.delete(key);
+    const added = [];
+    for (const m of members) {
+      const key = `${m.pid}:${m.start}`;
+      const old = known.get(key);
+      if (!old) { known.set(key, m); added.push(m); continue; }
+      for (const rule of ['marker', 'group', 'session', 'descent']) old[rule] ||= m[rule];
+    }
+    return added;
+  };
+  const terminate = (members) => {
+    for (const m of members) {
+      if (m.pid === root?.pid || (m.carried && !stillMember(m, { procRoot }))) continue;
+      signal(m.pid, 'SIGTERM');
+    }
+  };
+  const groupAlive = (pgid) => {
+    try { kill(-pgid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
+  };
+
+  const started = clock.now();
+  // Only the start and uid of a carried member can be checked again, as for one found by descent.
+  for (const [key, m] of survivors.get(session.id) || []) known.set(key, { ...m, carried: true, descent: true });
+  // The first try runs before this returns: a listing made after the hangup may find less.
+  let first = null;
+  try { first = listNow(); } catch {}
+  if (first) merge(first);
+  // The runner hangs up through its pty; otherwise only a root the listing accepted is signalled.
+  const hangupRoot = (listing) => {
+    try {
+      if (root?.hangup) root.hangup();
+      else if (listing?.root) signal(listing.root, 'SIGHUP');
+    } catch (e) { failed(e); }
+  };
+  if (first || root?.hangup) hangupRoot(first);
+  if (first) terminate(known.values());
+
+  const escalation = stopEscalateMs();
+  const detached = Math.max(escalation, detachedFloorMs);
+  const killTimes = root ? [...new Set([escalation, detached])] : [detached];
+  const killed = new Set(); // the known members a SIGKILL was sent to, also with their group
+  const forceKill = (listing, groupOnly) => {
+    const pgid = listing.root;
+    if (pgid && !listing.keepGroup && listing.members.some((m) => m.group) && groupAlive(pgid)) {
+      signal(-pgid, 'SIGKILL');
+      for (const m of listing.members) if (m.group) killed.add(`${m.pid}:${m.start}`);
+    }
+    for (const [key, m] of known) {
+      if (groupOnly && procStat(m.pid, procRoot)?.pgrp !== root.pid) continue;
+      if (stillMember(m, { rootPid: pgid, procRoot })) { killed.add(key); signal(m.pid, 'SIGKILL'); }
+    }
+  };
+  const anyAlive = () => [...known.values()].some((m) => memberAlive(m, procRoot));
+  // Pid and command name only: a command line may hold secrets.
+  const reportLeft = (miss) => {
+    const left = [...known].filter(([, m]) => memberAlive(m, procRoot));
+    const why = miss ? ` (pid ${miss.pid}: ${miss.code})` : '';
+    if (!left.length) return failed(`cannot tell that every process ended${why}, keeping the launch ids`);
+    const names = left.map(([, m]) => `${m.pid} (${String(m.comm ?? '?').replace(/[\x00-\x1f\x7f]/g, '?')})`).join(', ');
+    const after = left.every(([key]) => killed.has(key)) ? ' after SIGKILL' : '';
+    failed(`processes still run${after}, keeping the launch ids: ${names}`);
+  };
+  const nothingLeft = (listing) => !!listing && !listing.members.length && !listing.unsure && !anyAlive();
+  // A SIGKILL proves nothing: it may have failed, the process may sleep uninterruptibly, or it
+  // forked just before. False when something may still run.
+  const confirm = async () => {
+    let miss = null;
+    for (const end = clock.now() + SWEEP_CONFIRM_MS; ;) {
+      const last = clock.now() >= end;
+      // While a known member runs it is enough to poll those: /proc is listed once they ended,
+      // and at the end of the wait for what else there is.
+      if (last || !anyAlive()) {
+        const listing = await tryList();
+        if (listing) merge(listing);
+        if (nothingLeft(listing)) return true;
+        miss = listing?.miss;
+        if (last) break;
+      }
+      await clock.sleep(SWEEP_POLL_MS);
+    }
+    reportLeft(miss);
+    return false;
+  };
+  // Waits until `at` ms after the start. True when every process ended before that.
+  const endedBefore = async (at) => {
+    for (;;) {
+      await clock.sleep(Math.max(0, Math.min(SWEEP_POLL_MS, started + at - clock.now())));
+      if (clock.now() - started >= at) return false;
+      if (anyAlive()) continue;
+      // Before finishing: a shutdown handler may have started something new.
+      const listing = await tryList();
+      if (!listing) continue;
+      terminate(merge(listing));
+      if (nothingLeft(listing)) return true;
+    }
+  };
+  // Without a listing the members already known are still killed; the group as a whole is not,
+  // since nothing says who is in it now.
+  const killDue = async () => {
+    const listing = await tryList() || { root: first.root, members: [], spared: new Set(), keepGroup: true };
+    merge(listing);
+    forceKill(listing, clock.now() - started < detached);
+  };
+  // True once nothing of the launches can still run.
+  const run = async () => {
+    if (!first) {
+      // The first listing failed: try again before giving up, then go on as if it had been the first.
+      await clock.sleep(LIST_RETRY_MS);
+      first = await tryList(LIST_TRIES - 1);
+      if (!root?.hangup) hangupRoot(first);
+      if (!first) return false; // nothing listed: the ids stay for the next sweep
+      merge(first);
+      terminate(known.values());
+    }
+    if (!known.size && !first.unsure && !(first.root && groupAlive(first.root))) return true;
+    for (const at of killTimes) {
+      if (await endedBefore(at)) return true;
+      await killDue();
+    }
+    return confirm();
+  };
+  const done = run().then((gone) => {
+    keepSurvivors(session.id, known, procRoot);
+    const clean = sweptClean.get(session.id) || new Set();
+    if (gone) for (const id of ids) clean.add(id);
+    // One still pending may track a process this one never saw, so the last one decides.
+    const others = pending.get(session.id);
+    others?.delete(done);
+    if (others?.size) { sweptClean.set(session.id, clean); return; }
+    sweptClean.delete(session.id);
+    if (!gone || survivors.has(session.id)) return;
+    const record = list().find((s) => s.id === session.id);
+    if (record) update(session.id, { lastRunIds: recordedRunIds(record).filter((id) => !clean.has(id)) });
+  }).catch(failed);
+  return track(session.id, done);
+}
+
+function track(id, done) {
+  const sweeps = pending.get(id) || new Set();
+  pending.set(id, sweeps.add(done));
+  done.finally(() => {
+    sweeps.delete(done);
+    if (!sweeps.size) pending.delete(id);
+  });
+  return done;
+}
+
+// Only a module loaded with `node --import` can reach this: no setting, variable or route does.
+const testPorts = {};
+export function setTestPorts(ports) {
+  Object.assign(testPorts, ports);
+}
+const runSweep = (session, runIds, root) => (testPorts.sweepLaunches
+  ? track(session.id, testPorts.sweepLaunches(session, runIds, root))
+  : sweepLaunches(session, runIds, root));
+
+// ---------- idle stop (F11, REQ-9) ----------
+
+export const paneNow = () => testPorts.now?.() ?? Date.now();
+export const paneProcRoot = () => testPorts.procRoot;
+
+/** Someone is giving this pane work, possibly before a single key reaches it. */
+export function noteInput(id) {
+  const host = hosts.get(id);
+  if (host) host.lastInputAt = paneNow();
+}
+
+// A prompt AM typed but could not confirm may still be painted, so an empty-looking line proves
+// nothing until the operator has worked it (unsubmittedInput).
+const heldLine = (id) => (lineTouched.has(id) && lineEmpty.get(id) === UNSENT_LINE && !unsentSeen.has(id) ? { code: 'input-line-busy' } : null);
+
+// Input was seen and the line cannot be read now: nothing shows that it is empty.
+const unreadLine = (host) => (lineTouched.has(host.id) && !shapeNow(host) ? { code: 'input-line-busy' } : null);
+
+/** What idle stop reads of a pane, all held by this process: null when none runs or its session is being deleted. */
+export function idlePane(session) {
+  const id = session.id;
+  const host = hosts.get(id);
+  if (!host || stopping.has(id) || deleting.has(id)) return null;
+  const changedAt = host.screenChangedAt || host.startedAt;
+  return {
+    state: deriveState(session, { age: Math.round((paneNow() - changedAt) / 1000) }),
+    changedAt,
+    lastInputAt: host.lastInputAt,
+    inputRequired: !!host.inputRequired.get(),
+    viewers: host.subs.size,
+    inputInFlight: inputInFlight(id),
+    busyLine: busyLine(id) || heldLine(id) || unreadLine(host),
+    rootPid: paneRootPid(id),
+    rootStart: host.rootStart,
+    runId: host.runId,
+  };
+}
+
+/** Would stopping this pane lose nothing of its conversation: does the next launch resume it? */
+export function paneResumes(session) {
+  assertCodexLaunchAllowed(session); // a launch that would be refused brings nothing back
+  if (!resumeDecision(session)?.now()) return false;
+  // Cursor: the chat the pane holds must be the pinned one, or the resume would leave it behind.
+  return session.cli !== 'cursor'
+    || cursorChatForPid(paneRootPid(session.id), { procRoot: testPorts.procRoot })?.id === session.sessionUuid;
+}
+
+// ---------- delete (plan flow F9) ----------
+
+/** The most a delete waits for a history write; a write that lands later is removed then. */
+const DELETE_HISTORY_WAIT_MS = 10_000;
+
+const deleting = new Set();
+
+export const isDeleting = (id) => deleting.has(id);
+
+export function refuseWhileDeleting(id) {
+  if (deleting.has(id)) throw new ApiError(409, 'session-deleting', 'this session is being deleted');
+}
+
+// True when `promise` settled within `ms`.
+async function within(promise, ms) {
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(resolve, ms, false); });
+  try { return await Promise.race([promise.then(() => true), late]); } finally { clearTimeout(timer); }
+}
+
+function dropHistory(id) {
+  try { removeTerminalHistory(HISTORY_DIR, id); } catch (e) { console.warn(`[delete] ${id}: ${e.message}`); }
+}
+
+// The sweeps of the session, also one that starts while we wait.
+async function swept(id) {
+  while (pendingSweeps(id).length) await Promise.all(pendingSweeps(id));
+}
+
+function forget(id) {
+  launched.delete(id);
+  pinWarnLast.delete(id);
+  survivors.delete(id);
+}
+
+/**
+ * Stop the session, wait until nothing of it can run or write, remove its history and then let
+ * `remove` drop the record. A sweep ends by its own timers; should one not, or should the record
+ * still hold launch ids after it (something survived, or /proc could not be listed), the delete
+ * is refused and the record keeps them for the next try, which sweeps again. Without /proc the
+ * ids can never be cleared and do not hold the delete.
+ */
+export async function withDeletion(id, remove, {
+  exitLimitMs = stopEscalateMs() + 1000,
+  historyLimitMs = DELETE_HISTORY_WAIT_MS,
+  sweepLimitMs = Math.max(stopEscalateMs(), DETACHED_KILL_FLOOR_MS) + 5000,
+} = {}) {
+  refuseWhileDeleting(id);
+  deleting.add(id);
+  try {
+    const host = hosts.get(id);
+    stop(id);
+    sweepLeftovers(id); // without a pane; takes its ids now, before the record goes
+    if (host) await within(host.exitPromise, exitLimitMs);
+    await within(historySettled(HISTORY_DIR, id), historyLimitMs);
+    if (!await within(swept(id), sweepLimitMs)) {
+      throw sweepPending('are still being ended', 'delete');
+    }
+    // A sweep keeps the ids of what may still run; the record is the only way to find it again.
+    if (recordedRunIds(list().find((s) => s.id === id)).length && procListable()) {
+      throw sweepPending(STILL_RUNNING, 'delete');
+    }
+    refuseWhileSurvivors(id, 'delete');
+    dropHistory(id); // a file that cannot be removed must not make the session undeletable
+    if (host) host.deleted = true;
+    historySettled(HISTORY_DIR, id).then(() => dropHistory(id));
+    forget(id);
+    return await remove();
+  } finally {
+    deleting.delete(id);
+  }
 }
 
 function findClaudeTranscriptIn(projectsRoot, uuid, preferredSlug) {

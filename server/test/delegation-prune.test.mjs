@@ -1,10 +1,10 @@
-// Terminal jobs and their callback receipts are pruned after 30 days; a corrupt journal file is named in the load error.
+// Terminal jobs and their callback receipts are pruned after 30 days; a corrupt journal file is left in place.
 // Run with: node test/delegation-prune.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { randomUUID } from 'node:crypto';
 import { Delegations } from '../src/delegations.js';
-import { JOB_RETENTION_MS, PRUNE_EVERY_MS, pruneJobs, journalErrorLine, startupErrorLine } from '../src/delegation-prune.js';
+import { JOB_RETENTION_MS, PRUNE_EVERY_MS, pruneJobs, startupErrorLine } from '../src/delegation-prune.js';
 import { resetLogOnce } from '../src/log-once.js';
 
 const DAY = 86400000;
@@ -14,7 +14,7 @@ function fixture(t, assertWritable = () => {}) {
   const dir = path.join(root, 'journal'); fs.mkdirSync(path.join(dir, 'notify'), { recursive: true });
   const clock = { now: NOW };
   const job = (state, updatedAt) => { const id = randomUUID(), callbackId = randomUUID();
-    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ version: 1, id, parentId: 'p', targetId: 't', state, createdAt: 1, updatedAt, callbackId, evidence: {} }));
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ version: 1, id, parentId: 'p', targetId: 't', parentIdentity: 'p', targetIdentity: 't', cli: 'claude', key: 'k', state, createdAt: 1, expiresAt: 2, updatedAt, callbackId, evidence: {} }));
     fs.writeFileSync(path.join(dir, 'notify', callbackId + '.json'), '{}');
     return { id, callbackId }; };
   const has = (id) => fs.existsSync(path.join(dir, id + '.json')), hasReceipt = (c) => fs.existsSync(path.join(dir, 'notify', c + '.json'));
@@ -68,18 +68,15 @@ test('pruning runs at most once an hour and not while the space is locked', asyn
   f.clock.now += 1; await d.tick(); assert.equal(f.has(b.id), false);
 });
 
-test('a corrupt job file is named, with its error code, in the load error and the boot log line', (t) => {
+test('a corrupt job file no longer fails the load: it is left in place and its id stays reserved', (t) => {
   const f = fixture(t);
-  const bad = randomUUID() + '.json'; fs.writeFileSync(path.join(f.dir, bad), '{not json');
-  let e; try { f.open(); } catch (x) { e = x; }
-  assert.match(e.message, /^Invalid delegation journal/); assert.equal(e.file, bad); assert.equal(e.code, 'invalid-json');
-  assert.equal(journalErrorLine(e), `[delegations] journal unavailable (${bad}: invalid-json); automatic follow-up disabled`);
-  fs.rmSync(path.join(f.dir, bad));
-  const id = randomUUID(); fs.writeFileSync(path.join(f.dir, id + '.json'), JSON.stringify({ version: 2, id }));
-  try { f.open(); assert.fail('should throw'); } catch (x) { e = x; }
-  assert.equal(e.file, id + '.json'); assert.equal(e.code, 'invalid-journal'); assert.match(e.message, /^Invalid delegation journal/);
-  assert.equal(journalErrorLine(new Error('x')), '[delegations] journal unavailable; automatic follow-up disabled');
-  assert.equal(journalErrorLine({ file: '../../etc/x', code: 'a b' }), '[delegations] journal unavailable; automatic follow-up disabled');
+  const bad = randomUUID(); fs.writeFileSync(path.join(f.dir, bad + '.json'), '{not json');
+  const old = randomUUID(); fs.writeFileSync(path.join(f.dir, old + '.json'), JSON.stringify({ version: 2, id: old }));
+  const good = f.job('watching', NOW);
+  const d = f.open();
+  assert.deepEqual([...d.jobs.keys()], [good.id]);
+  assert.equal(d.claims(bad), true); assert.equal(d.claims(old), true);
+  assert.equal(f.has(bad), true); assert.equal(f.has(old), true);
 });
 
 test('a startup error that is not a journal load error names its type and code, never its message or path', () => {

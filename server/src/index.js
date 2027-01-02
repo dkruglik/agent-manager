@@ -17,13 +17,13 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { createRequestPolicy, requestAdmission, terminalUpgrade, REQUEST_HEADERS, admissionFailure } from './request-admission.js';
-import { boardsConfig, createBoards } from './boards.js';
+import { boardsConfig, createBoards, oneLine } from './boards.js';
 import { frameAncestors, frameAncestorOrigins } from './framing.js';
 import {
   PORT, BIND_HOST, INTERNAL_HOST, PUBLIC_DIR, DATA_DIR, MESSENGERS, WORKSPACES_DIR, SKILLS_DIR, STATE_DIR,
   ensureDirs, cliCatalog, cliById, slugify, workspacePath, cleanRelPath, refreshVersions, PASSIVE_CLIS, isAgentCli, isRemote, launchChoice, chatCredentialValues,
 } from './config.js';
-import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE } from './config.js';
+import { AM_CONFIG_PATH, cursorCliConfigPath, CURSOR_PERMISSIONS_STATE, idleHelpers } from './config.js';
 import { agentResources, createCodexTotalCache } from './agent-resources.js';
 import { createResourceGuardKeeper, checkResourceGuard, dropRetiredKeys, normalizeResourceGuard, checkStoredResourceGuard, RESOURCE_GUARD_DEFAULTS, checkOverride, effectiveResourceGuard, guardSwitchSource } from './resource-guard-config.js';
 import { normalizeAgentPermissions, checkAgentPermissions, applyCursorPermissions } from './agent-permissions.js';
@@ -36,6 +36,8 @@ import { cliUpdateStatus, startCliUpdate, configureCliUpdate } from './cli-updat
 import * as remote from './remote.js';
 import { deliverToSession, readyAfterRevive, bootRevive, commitPendingPrompt } from './delivery-outcome.js';
 import * as store from './sessions.js';
+import { mayArchive } from './agent-retire.js';
+import { createIdleStop, normalizeIdleStop } from './idle-stop.js';
 import * as groups from './groups.js';
 import * as order from './order.js';
 import * as demo from './demo.js';
@@ -45,9 +47,9 @@ import { sourceKey } from './output-id.js';
 import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
-  attach, agentInfo, deriveState, stop, stopAll, ensureRunning, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
-  waitForInputReady, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
-  promptReady, hasPromptDetector, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
+  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, refuseWhileSurvivors, pendingSweeps, isDeleting, inputInFlight, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
+  waitForInputReady, waitForEmptyPrompt, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
+  promptReady, hasPromptDetector, idlePane, paneResumes, paneNow, paneProcRoot, noteInput, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
   refreshVibePin, adoptVibeSession, setResourceGuardSource,
 } from './runner.js';
@@ -82,8 +84,8 @@ import { classifyDispatchError } from './delegation-dispatch.js';
 import { AgentOutbox } from './agent-outbox.js';
 import { uuid as outboxUuid } from './agent-outbox-store.js';
 import { Delegations, traceCheckpoint } from './delegations.js';
-import { journalErrorLine, startupErrorLine } from './delegation-prune.js';
-import { makePrepare, makeNotify, dispatchText } from './delegation-ports.js';
+import { startupErrorLine } from './delegation-prune.js';
+import { makePrepare, makeNotify, makeCheckParent, makeLocate, makeSpawnDelegation, dispatchText } from './delegation-ports.js';
 import { findByName, filterAgentsByGroup, normalizeName } from './agent-list.js';
 import { fileLinkRoots, fileLinksRouter } from './file-links.js';
 import { checkAdoption, ADOPT_NOTE } from './claude-adopt.js';
@@ -264,11 +266,13 @@ await Promise.race([
 // told Agent Manager is stopping instead of hanging until its own timeout.
 let shutdownStarted = false;
 let stopMessengers = async () => {};
+let stopIdleTimer = () => {};
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {
     if (shutdownStarted) return;
     shutdownStarted = true;
     try { await Promise.race([stopMessengers(), new Promise((r) => setTimeout(r, 2000).unref())]); } catch {}
+    stopIdleTimer();
     try { await Promise.all([stopAll(), boards.stop()]); } catch {}
     process.exit(0);
   });
@@ -535,7 +539,7 @@ api.post('/api/codex/import', async (req, res) => {
       store, isRunning, signal: controller.signal,
       beforeCommit: () => { if (isLocked()) throw new ApiError(403, 'space-locked', 'Space is locked.'); },
     });
-    res.set('Cache-Control', 'no-store').json({ ...result, launchMode: 'shared-client' });
+    res.set('Cache-Control', 'no-store').json({ ...result, session: store.publicRecord(result.session), launchMode: 'shared-client' });
   } catch (error) { throw contextError(error); }
   finally { codexImportPending = false; res.off('close', abort); }
 });
@@ -552,6 +556,7 @@ const delegationState = async (id) => {
   return info?.inputRequired ? 'input-required' : deriveState(s,info);
 };
 let delegations;
+let spawnDelegation;
 let outbox = null;
 try {
   delegations = new Delegations({
@@ -560,7 +565,11 @@ try {
     state:delegationState,
     // State tier: the pane's quiet clock, launch time and screen verdict, read-only; null for shared Codex and a pane that is gone.
     observe:async id=>{const s=store.get(id);return s && !sessionRuntime.shared(s) ? stateObservation(id) : null;},
-    locate:async (cli,id)=>cli==='vibe' ? vibeTranscriptPath(id) : cursorTranscriptPath(id),
+    locate:makeLocate({traceLocation,cursorTranscriptPath,vibeTranscriptPath}),
+    checkParent:makeCheckParent({store,shared:session=>sessionRuntime.shared(session),codexInput}),
+    // A spawned job and a fresh Claude pane are typed only into an empty prompt; the tick starts a stopped one.
+    promptReady:id=>promptReady(id),
+    ensureRunning:id=>{const s=store.get(id);if(s)ensureRunning(s);},
     // Live: re-read the chat/session the pane holds open rather than wait for the 20 s watcher.
     cursorChat:id=>refreshCursorPin(id) ?? null,
     vibeChat:id=>refreshVibePin(id) ?? null,
@@ -596,8 +605,15 @@ try {
     },
     notify:makeNotify({store,shared:session=>sessionRuntime.shared(session),codexInput,deliver:(...args)=>deliver(...args),dir:path.join(DATA_DIR,'delegations')}),
   });
+  // Spawn with a callback: the session is made without a prompt, and the task is delegated into its empty prompt.
+  spawnDelegation=makeSpawnDelegation({delegations,
+    checkCreation:options=>{assertCliAvailable(options.cli);const checked=checkCreation(options);if(!checked || checked.error)throw new ApiError(400,'invalid-input',checked?.error || 'bad path');},
+    newSessionId:options=>store.newId(options.name || nextName(options.cli)),
+    createSession:options=>createSession(options),
+    ensureRunning:delegations.ensureRunning,promptReady:delegations.promptReady,getSession:id=>store.get(id),isDeleting,
+    readyTimeoutMs:INPUT_READY_TIMEOUT_MS});
   delegations.start();
-} catch(e) {console.error(e?.file ? journalErrorLine(e) : startupErrorLine(e));}
+} catch(e) {console.error(startupErrorLine(e));}
 
 // The prompt outbox boots in its own block: a corrupt agent-outbox file takes down only the outbox.
 try {
@@ -606,7 +622,7 @@ try {
     identity: (id) => JSON.stringify(codexInput.agentSource(id)),
     state: delegationState,
     assertWritable: () => { if (isLocked()) throw lockedError(); },
-    claimedElsewhere: (id) => delegations ? delegations.claims(id) : fs.existsSync(path.join(DATA_DIR, 'delegations', id + '.json')),
+    claimedElsewhere: (id) => delegations ? delegations.claims(id) : ['delegations', 'delegations/spawn'].some((dir) => fs.existsSync(path.join(DATA_DIR, dir, id + '.json'))),
     targetBusy: (id) => !!delegations?.creating.has(id),
     deliver: (row, { signal, onCommitted }) => {
       const target = store.get(row.targetId), parent = store.get(row.parentId);
@@ -616,6 +632,27 @@ try {
   });
   outbox.start();
 } catch (e) { outbox = null; console.error(`[outbox] journal unavailable; queued prompts disabled (${e?.code || 'error'})`); }
+
+// Idle stop (F11). The setting is read on every pass and is `never` unless the operator chose a time.
+// A journal that is not there answers null, which keeps every pane.
+stopIdleTimer = createIdleStop({
+  settings: () => loadAmConfig().idleStop,
+  sessions: () => store.list(),
+  ports: {
+    pane: (id) => idlePane(store.get(id)),
+    resumes: paneResumes,
+    groupOf: (id) => groups.groupOf(id),
+    jobs: () => delegations?.jobs.values() ?? null,
+    creating: () => delegations?.creating.values() ?? null,
+    outboxRows: () => outbox?.rows.values() ?? null,
+    // Claude and Vibe run subagents inside their own processes: without the spawn hook nothing counts them, so zero says nothing.
+    liveSubagents: (s) => (['claude', 'vibe'].includes(s.cli) && spawnGuardInstalled(s.id) !== true ? null : spawnGuard.read(s).alive),
+    helpers: (cli) => idleHelpers[cli] || [],
+    now: paneNow,
+    get procRoot() { return paneProcRoot(); },
+  },
+  stop,
+}).start();
 
 const codexCreation=new CodexCreation({store,bindings:codexBindings,input:codexInput,isRunning,
  nextName:()=>nextName('codex'),place:(s,groupId)=>{if(groupId&&groups.get(groupId))groups.attach(groupId,s.id);else order.prepend(`s:${s.id}`);},
@@ -914,13 +951,14 @@ const operatorName = () => process.env.SPACE_AUTHOR_NAME || process.env.AM_USER 
  * agent-to-agent API) go through here, which is what makes remote agents
  * reachable from everywhere the local ones are without duplicating either path.
  */
-async function deliver(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, outcome = null, onCommitted = null } = {}) {
+async function deliver(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, outcome = null, onCommitted = null, afterStart = false } = {}) {
   // The same prompt again while it is still being delivered — or, under the
   // same explicit requestId, just after it landed — is answered from that
   // delivery instead of being typed twice (deliveryKey). The case: a woken session can take 30 s + the 96 s
   // cool-off + 10 s, longer than an agent's Bash tool waits for its curl; the
   // curl is killed, the server delivers anyway, and the agent's retry would
   // otherwise arrive as a second copy.
+  noteInput(session.id); // work on its way: it may wait long for the pane before a key reaches it
   const key = deliveryKey(session, text, attachments, agentSourceId, requestId);
   if (key) {
     const now = Date.now();
@@ -928,12 +966,12 @@ async function deliver(session, { text, attachments = [] }, from, { signal = nul
     const seen = recentDeliveries.get(key);
     if (seen) {
       const state = seen.deliveredAt ? 'delivered' : 'pending';
-      console.warn(`[input] ${session.id}: duplicate prompt from ${from || 'the operator'} (${state}); not typed again`);
+      console.warn(`[input] ${session.id}: duplicate prompt from ${oneLine(from || 'the operator')} (${state}); not typed again`);
       if (outcome) outcome.duplicate = state;
       return seen.promise;
     }
     const entry = { deliveredAt: 0, promise: null };
-    entry.promise = deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted });
+    entry.promise = deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted, afterStart });
     recentDeliveries.set(key, entry);
     // Landed: remembered only under the caller's own requestId. Without one,
     // the same text again is a new prompt ("yes", "continue", a reminder).
@@ -942,7 +980,7 @@ async function deliver(session, { text, attachments = [] }, from, { signal = nul
     entry.promise.then(() => { if (requestId) entry.deliveredAt = Date.now(); else forget(); }, forget);
     return entry.promise;
   }
-  return deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted });
+  return deliverOnce(session, { text, attachments }, from, { signal, agentSourceId, requestId, runId, onCommitted, afterStart });
 }
 
 // How long a delivered prompt is remembered for deduplication (deliver()).
@@ -969,7 +1007,7 @@ function deliveryKey(session, text, attachments, agentSourceId, requestId) {
   return `${session.id}\0${agentSourceId}\0${hash}`;
 }
 
-async function deliverOnce(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, onCommitted = null } = {}) {
+async function deliverOnce(session, { text, attachments = [] }, from, { signal = null, agentSourceId = null, requestId = null, runId = null, onCommitted = null, afterStart = false } = {}) {
   // The privacy lock cancels admitted-but-uncommitted work: every effect below
   // is preceded by this check, so a prompt that was still waiting for its agent
   // to become ready is dropped when the lock lands — not typed a moment later
@@ -979,7 +1017,7 @@ async function deliverOnce(session, { text, attachments = [] }, from, { signal =
   const scope = lockScope();
   const cancelled = () => { if (scope.signal.aborted || signal?.aborted) throw lockedError(); };
   try {
-    const result = await deliverInner(session, { text, attachments }, from, { cancelled, signal: scope.signal, agentSourceId, requestId, runId, onCommitted });
+    const result = await deliverInner(session, { text, attachments }, from, { cancelled, signal: scope.signal, agentSourceId, requestId, runId, onCommitted, afterStart });
     clearDeliveryError(session.id);
     return result;
   } catch (e) {
@@ -998,7 +1036,8 @@ async function deliverOnce(session, { text, attachments = [] }, from, { signal =
  * in its pane, by stopping or archiving it, or by dismissing it
  * (POST /api/sessions/:id/delivery-error/dismiss). Only failures that leave the
  * prompt undelivered count; a refusal (input-line-busy) answers its caller at
- * once and changes nothing on the session.
+ * once and changes nothing on the session. A first prompt is the exception: its
+ * caller already has the 201 (firstPromptFailed).
  */
 const DELIVERY_FAILURES = {
   'input-not-confirmed': 'the text may be on its input line, unsent',
@@ -1006,23 +1045,44 @@ const DELIVERY_FAILURES = {
   'input-not-ready': 'nothing was typed',
 };
 // The same codes after the text was already typed (error.data.typed): a
-// restart during the re-check, or an OpenCode echo that never came.
+// restart during the re-check.
 const TYPED_FAILURE = 'the text was typed but never confirmed; check its input line';
-function markDeliveryFailed(id, from, error) {
+function markDeliveryFailed(id, from, error, refusal = null) {
   if (!store.get(id)) return;
   const retries = Number.isInteger(error?.data?.retries) ? error.data.retries : 0;
   const sender = from || 'the operator';
   const deliveryError = {
-    code: error.code,
+    code: error?.code || 'first-prompt-failed',
     from: sender,
     at: new Date().toISOString(),
     retries,
-    typed: !!error?.data?.typed || error.code !== 'input-not-ready',
-    summary: `Prompt from ${sender} not delivered (${error.code}${retries ? `, ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''}): ${error?.data?.typed ? TYPED_FAILURE : DELIVERY_FAILURES[error.code]}`,
-    message: String(error.message || ''),
+    typed: refusal ? refusal.typed ?? (error?.typed === true || !!error?.data?.typed) : !!error?.data?.typed || error.code !== 'input-not-ready',
+    summary: `Prompt from ${sender} not delivered (${error?.code || 'first-prompt-failed'}${retries ? `, ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''}): ${refusal ? refusal.summary : error?.data?.typed ? TYPED_FAILURE : DELIVERY_FAILURES[error.code]}`,
+    // A refusal's own message can quote the operator's unsent text.
+    message: refusal ? refusal.message : String(error.message || ''),
   };
-  console.warn(`[input] ${id}: delivery failed — ${deliveryError.summary}`);
+  console.warn(`[input] ${id}: delivery failed — ${oneLine(deliveryError.summary, 500)}`); // a sender's name may hold line breaks
   store.update(id, { deliveryError });
+}
+// A first prompt typed after the 201 has nobody left to answer, so every failure that deliverOnce did
+// not mark is marked too, with fixed text. A busy input line is known to have taken nothing.
+const FIRST_PROMPT_BUSY = { typed: false, summary: 'nothing was typed', message: 'The first prompt was refused: the input line held unsent text.' };
+// Its `typed` is the error's own.
+const FIRST_PROMPT_FAILED = { summary: 'it may be on its input line; check before sending it again', message: 'The first prompt could not be delivered. The server log names the cause.' };
+// The frames of a stack without its message, which may quote the prompt; none when the two cannot be told apart.
+function stackFrames(error) {
+  const stack = String(error?.stack ?? ''), message = String(error?.message ?? '');
+  const at = stack.indexOf(message);
+  return at < 0 ? [] : stack.slice(at + message.length).split('\n').filter((line) => line.trimStart().startsWith('at '));
+}
+/** The message of any other error may quote the prompt: only ids, codes, a system error's message and stack frames are logged. */
+function firstPromptFailed(id, from, error) {
+  const cause = error?.code || error?.name || 'unknown';
+  const frames = error?.syscall || error instanceof ApiError ? [] : stackFrames(error);
+  console.error([`[quickstart] ${id}: first prompt not delivered (${cause}${error?.syscall ? `: ${oneLine(error.message, 200)}` : ''})`, ...frames].join('\n'));
+  // Dropped by the privacy lock on purpose; the others here are marked by deliverOnce.
+  if (error?.code === 'locked' || DELIVERY_FAILURES[error?.code]) return;
+  markDeliveryFailed(id, from, error, error?.code === 'input-line-busy' ? FIRST_PROMPT_BUSY : FIRST_PROMPT_FAILED);
 }
 function clearDeliveryError(id) {
   if (store.get(id)?.deliveryError) store.update(id, { deliveryError: undefined });
@@ -1030,7 +1090,9 @@ function clearDeliveryError(id) {
 
 // `runId` pins the delivery to one launch of the pane (boot revival's
 // message): it never starts the pane, and a replacement does not receive it.
-async function deliverInner(session, { text, attachments }, from, { cancelled, signal, agentSourceId, requestId, runId, onCommitted }) {
+// `afterStart`: the caller has just started the pane, so the wait for readiness
+// still applies although ensureRunning() here finds it running.
+async function deliverInner(session, { text, attachments }, from, { cancelled, signal, agentSourceId, requestId, runId, onCommitted, afterStart }) {
   cancelled();
   assertCodexLaunchAllowed(session);
   if (sessionRuntime.shared(session)) {
@@ -1065,11 +1127,22 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
         : undefined,
       onCommitted,
     });
-    return ensureRunning(store.get(session.id) || session);
+    try { return ensureRunning(store.get(session.id) || session); } catch (e) {
+      // A caller told of the commit counts the prompt as handed over (commitPendingPrompt). Any other
+      // is told of the failure and may ask again, so a later open must not run the prompt as well.
+      if (onCommitted) throw e;
+      store.update(session.id, { pendingPrompt: undefined, pendingImagePaths: undefined });
+      if (e instanceof ApiError) throw e;
+      console.error(`[launch] ${session.id}:`, e && e.message);
+      throw new ApiError(503, 'launch-failed', 'The agent could not be started.', { id: session.id });
+    }
   }
   if (runId && runIdOf(session.id) !== runId) throw new ApiError(409, 'input-not-ready', 'session was stopped or restarted before this could be delivered');
   const started = runId ? false : ensureRunning(session);
-  if (started) {
+  if (started || afterStart) {
+    // A first prompt nobody is watching: where AM can recognise an empty prompt,
+    // a quiet screen alone (also a trust or login dialog) is not enough.
+    const waitReady = afterStart && hasPromptDetector(session.cli) ? waitForEmptyPrompt : waitForInputReady;
     // Stop waiting the moment the lock lands rather than at readiness.
     const aborted = new Promise((resolve) => { if (signal.aborted) resolve(false); else signal.addEventListener('abort', () => resolve(false), { once: true }); });
     // Pending from the first wait on: another prompt meanwhile is refused
@@ -1083,13 +1156,13 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
     const schedule = PROMPT_RETRY_SCHEDULE_MS;
     const t0 = Date.now();
     try {
-      ready = await Promise.race([waitForInputReady(session.id), aborted]);
+      ready = await Promise.race([waitReady(session.id), aborted]);
       cancelled();
       for (let n = 0; !ready && n < schedule.length; n++) {
         const tag = `retry ${n + 1}/${schedule.length}`;
         beginDeliveryRetry(session.id, `waiting for it to become ready for input, ${tag}`);
         console.warn(`[input] ${session.id}: not ready for input; ${tag}, waiting up to ${schedule[n]} ms more`);
-        ready = await Promise.race([waitForInputReady(session.id, schedule[n]), aborted]);
+        ready = await Promise.race([waitReady(session.id, schedule[n]), aborted]);
         cancelled();
         console.warn(`[input] ${session.id}: ${tag}: ${ready ? `ready after ${Date.now() - t0} ms more; delivering` : 'still not ready'}`);
       }
@@ -1107,7 +1180,7 @@ async function deliverInner(session, { text, attachments }, from, { cancelled, s
     await sleep(500);
   }
   cancelled();
-  await sendInput(session.id, prompt, { confirmEcho: started && session.cli === 'opencode', runId });
+  await sendInput(session.id, prompt, { confirmEcho: (started || afterStart) && session.cli === 'opencode', runId });
   return started;
 }
 
@@ -1647,7 +1720,7 @@ api.get('/api/delegations/:id', (req,res)=>{
   const from=sender(req);if(from.error)throw new ApiError(400,'invalid-sender',from.error);
   if(!delegations)throw new ApiError(503,'delegation-unavailable','Delegation journal unavailable.');
   const result=delegations.get(req.params.id,from.session.id);
-  if(!delegations.valid(delegations.jobs.get(req.params.id)))throw new ApiError(409,'delegation-stale','Session identity changed.');
+  if(!delegations.parentValid(delegations.jobs.get(req.params.id)))throw new ApiError(409,'delegation-stale','Session identity changed.');
   res.json(result);
 });
 api.post('/api/delegations/:id/cancel', (req,res)=>{
@@ -1655,7 +1728,7 @@ api.post('/api/delegations/:id/cancel', (req,res)=>{
   if(req.operationOrigin?.id!==from.session.id)throw new ApiError(403,'sender-mismatch','The sender must match the audited origin.');
   if(!delegations)throw new ApiError(503,'delegation-unavailable','Delegation journal unavailable.');
   delegations.get(req.params.id,from.session.id);
-  if(!delegations.valid(delegations.jobs.get(req.params.id)))throw new ApiError(409,'delegation-stale','Session identity changed.');
+  if(!delegations.parentValid(delegations.jobs.get(req.params.id)))throw new ApiError(409,'delegation-stale','Session identity changed.');
   res.json(delegations.cancel(req.params.id,from.session.id));
 });
 
@@ -1701,37 +1774,76 @@ api.post('/api/agents/adopt', promptBody, (req, res) => {
   adoptFromAgent(req, res, from);
 });
 
+// Where a spawned agent goes when the request does not say.
+function spawnPlace(q, caller) {
+  const g = groups.resolveSpawnGroup(q.group, caller.id);
+  if (g.error) return g;
+  // Default to the caller's own folder: peers usually work on the same thing.
+  // When a root-level caller (path: '') spawns into a group with a non-empty
+  // effectivePath, inherit the group's folder instead of the workspaces root.
+  const callerPath = caller.path ?? caller.id;
+  const groupFolder = g.groupId ? groups.effectivePath(g.groupId) : undefined;
+  const path = typeof q.path === 'string' && q.path.trim()
+    ? q.path
+    : (callerPath === '' && groupFolder ? groupFolder : callerPath);
+  return { groupId: g.groupId, path };
+}
+
+// completion:"notify" on a spawn: the task is a delegation, typed once the new pane shows an empty prompt.
+async function spawnWithCallback(req, res, from, cli) {
+  const q = req.query;
+  if (cli === 'codex' && sharedCreationEnabled()) throw new ApiError(400, 'invalid-launch-option', 'completion is not available for shared Codex tasks.');
+  if (!spawnDelegation) throw new ApiError(503, 'delegation-unavailable', 'Delegation journal unavailable.');
+  const text = bodyText(req, 'prompt');
+  if (!text) return res.status(400).json({ error: 'a spawned agent needs a task — send the prompt as the request body' });
+  const asked = (key) => (typeof q[key] === 'string' ? q[key].trim() : '');
+  // Only what the caller sent: a repeat stays the same work when the caller has since changed group or folder.
+  const options = { cli, name: asked('name'), group: asked('group'), path: asked('path'), model: asked('model'), effort: asked('effort') };
+  const resolve = () => {
+    const place = spawnPlace(q, from.session);
+    if (place.error) throw new ApiError(400, 'invalid-input', place.error);
+    return { cli, name: options.name, groupId: place.groupId, path: place.path, model: options.model, effort: options.effort };
+  };
+  const { sessionId, session, delegation } = await spawnDelegation({ parentId: from.session.id,
+    requestId: req.body?.requestId ?? req.headers['x-am-message-id'], text, options, resolve });
+  const group = session ? groups.groupOf(sessionId) : null;
+  const def = cliById(cli);
+  res.status(201).json({
+    id: sessionId,
+    ...(session ? { name: session.name, cli: session.cli, path: session.path, workdir: workspacePath(session.path), group: group?.name ?? null } : {}),
+    completionSubscribed: true, delegation,
+    ...(cliCatalog().find((c) => c.id === cli)?.ready ? {} : { warning: `${def.label} has no credential configured — it may stop at a sign-in prompt` }),
+  });
+}
+
 // Launch a peer, already working on the prompt you give it.
 api.post('/api/agents', promptBody, async (req, res) => {
   const from = sender(req);
   if (from.error) return res.status(400).json({ error: from.error });
   const q = req.query;
+  const notify = req.body?.completion === 'notify';
+  if (notify && req.operationOrigin?.id !== from.session.id) throw new ApiError(403, 'sender-mismatch', 'The sender must match the audited origin.');
   if (q.adoptSessionUuid !== undefined) {
+    if (notify) throw new ApiError(400, 'invalid-launch-option', 'completion is not available for an adopted conversation.');
     if (q.cli !== undefined && q.cli !== 'claude') return res.status(400).json({ error: 'only a Claude conversation can be adopted (cli=claude)', code: 'adopt-cli' });
     return adoptFromAgent(req, res, from);
   }
   const cli = String(q.cli || '').trim();
   const def = cliById(cli);
   if (!def || !promptable({ cli })) return res.status(400).json({ error: `unknown agent cli '${cli}' — see clis[] in GET /api/agents` });
+  if (notify) return spawnWithCallback(req, res, from, cli);
   assertCreatable(cli);
   if (isRemote(cli)) return res.status(400).json({ error: 'a remote agent has to be created by the operator — it needs its prompt pasted onto another machine. Message an existing one instead.' });
   const cat = cliCatalog().find((c) => c.id === cli);
-  if (!cat.available) return res.status(400).json({ error: `${def.label} is not installed here` });
+  assertCliAvailable(cli);
   const prompt = bodyText(req, 'prompt');
   if (!prompt) return res.status(400).json({ error: 'a spawned agent needs a task — send the prompt as the request body' });
   // …and into the caller's own group, by the same reasoning: a peer spawned to
   // work alongside you belongs beside you in the sidebar, not loose at the top
   // of it. ?group= overrides (id or display name); ?group=none opts out.
-  const g = groups.resolveSpawnGroup(q.group, from.session.id);
+  const g = spawnPlace(q, from.session);
   if (g.error) return res.status(400).json({ error: g.error });
-  // Default to the caller's own folder: peers usually work on the same thing.
-  // When a root-level caller (path: '') spawns into a group with a non-empty
-  // effectivePath, inherit the group's folder instead of the workspaces root.
-  const callerPath = from.session.path ?? from.session.id;
-  const groupFolder = g.groupId ? groups.effectivePath(g.groupId) : undefined;
-  const where = typeof q.path === 'string' && q.path.trim()
-    ? q.path
-    : (callerPath === '' && groupFolder ? groupFolder : callerPath);
+  const where = g.path;
   const creation = {
     name: typeof q.name === 'string' ? q.name : '',
     cli,
@@ -1754,10 +1866,16 @@ api.post('/api/agents', promptBody, async (req, res) => {
     creation.path = chosen;
     creation.requestId = req.body?.requestId ?? req.headers['x-am-message-id'];
     creation.agentSourceId = from.session.id;
+  } else {
+    creation.from = from.session.name;
   }
+  // Recorded only when the audited origin is the sender. `?from=` supplies both, so this
+  // stops mistakes (a sender named in the body of someone else's request), it is not
+  // access control: any attributed caller may stop or archive an agent.
+  if (req.operationOrigin?.id === from.session.id) creation.spawnedBy = from.session.id;
   const s = shared
     ? await codexCreation.create(creation, {signal: res.locals.lockSignal})
-    : createSession(creation);
+    : createAndLaunch(creation);
   if (!s) return res.status(400).json({ error: 'bad path' });
   if (s.error) return res.status(400).json({ error: s.error });
   const joined = g.groupId ? groups.get(g.groupId) : null;
@@ -1779,6 +1897,24 @@ api.post('/api/agents/:id/stop', promptBody, (req, res) => {
   if (s.id === from.session.id) return res.status(400).json({ error: 'cannot stop yourself' });
   stop(s.id);
   res.json({ ok: true, id: s.id, name: s.name });
+});
+
+// Retire a child: archive an agent the caller spawned, once nothing is owed to or from it (F10).
+api.post('/api/agents/:id/archive', promptBody, async (req, res) => {
+  const from = sender(req);
+  if (from.error) return res.status(400).json({ error: from.error });
+  if (req.operationOrigin?.id !== from.session.id) throw new ApiError(403, 'sender-mismatch', 'The sender must match the audited origin.');
+  const verdict = await mayArchive({ callerId: from.session.id, targetId: req.params.id }, {
+    getSession: store.get, groupOf: groups.groupOf, shared: (s) => sessionRuntime.shared(s), state: delegationState, inputInFlight,
+    jobs: () => delegations?.jobs.values() ?? null, creating: () => delegations?.creating.values() ?? null,
+    outboxRows: () => outbox?.rows.values() ?? null,
+  });
+  // No await from here on: what the verdict read still holds when the child is stopped.
+  if (!verdict.ok) throw new ApiError(verdict.status, verdict.code, verdict.message);
+  const s = store.get(req.params.id);
+  refuseWhileDeleting(s.id);
+  if (!s.archivedAt || isRunning(s.id)) archiveSession(s); // a repeat on an archived child changes nothing
+  res.json({ ok: true, id: s.id, name: s.name, archived: true });
 });
 
 // ---------- remote agents (/api/remote) — docs/remote-agents.md §5 ----------
@@ -2427,6 +2563,8 @@ function normalizeAmConfig(saved, guard = resourceGuardKeeper.current()) {
     // Rules for every agent of a CLI, per CLI (agent-permissions.js). Claude
     // reads them on each launch; Cursor has them written to its own file.
     agentPermissions: normalizeAgentPermissions(saved.agentPermissions),
+    // Stop the process of a pane left idle this long (idle-stop.js).
+    idleStop: normalizeIdleStop(saved.idleStop),
     // Subagent limit (resource-guard-config.js), already resolved by
     // the caller (guardOfFile), so a damaged file never reaches the keeper here.
     resourceGuard: guard,
@@ -2513,6 +2651,7 @@ api.put('/api/config', async (req, res) => {
     // one keeps it: a client must not reset what it did not send. The stored
     // value is read inside the revision-guarded commit.
     commit = commitSettings(AM_CONFIG_FILE, cfg, baseOf(req), (stored) => {
+      cfg.idleStop = normalizeIdleStop(b.idleStop ?? stored?.idleStop); // a save without it keeps it
       storedGuardInvalid = !!checkStoredResourceGuard(stored?.resourceGuard);
       // No good value yet and none sent: the stored (invalid) one stays as it is,
       // so the operator still sees the problem; nothing is derived from the placeholder.
@@ -2870,9 +3009,10 @@ Read \`state\` before you do anything:
 ### Delegate with a durable completion reply
 
 For a supported parent delegating to an existing child, request completion
-delivery explicitly when dispatching the task. A shared Codex parent can target
-an existing Claude session, a shared Codex session, or a Cursor session. A
-Claude parent can target an existing Cursor session. Other pairs are refused.
+delivery explicitly when dispatching the task. Support is by capability: any
+pane or shared Codex thread that takes a prompt can be parent or target, so a
+Claude parent can target an existing Cursor session, and also a Claude, Vibe or
+shared Codex one. Remote agents and shells are refused.
 First resolve your own exact thread with \`am-context resolve\`. A resolved mapping
 is an association, not permission to send: check \`archivedAt\` and
 \`messaging.allowed\` when provided. An archived AM session may still be active in
@@ -2922,19 +3062,38 @@ outcome is \`uncertain\` with reason \`target-chat-changed\`; a turn that alread
 ended in the old chat is still reported as completed.
 
 A notify prompt to a working target or one that needs input is accepted: 202,
-state \`dispatch-pending\`, reason \`delegation-busy\`, nothing typed; AM types
-it when the target rests (up to the 24 h expiry, then \`dispatch-not-confirmed\`).
-Still 409: an incompatible active job, limits, self-delegation, an id conflict,
+state \`dispatch-pending\`, nothing typed; AM types it when the target rests (up
+to the 24 h expiry, then \`dispatch-not-confirmed\`). While a job waits, its
+\`reason\` says why: \`delegation-busy\` (the target works), \`input-required\`
+(it waits for an answer), \`input-not-ready\` (no empty prompt yet) or
+\`launch-failed\` (it could not be started). While the target rests, \`reason\`
+can also be the code of the last attempt that typed nothing, for example
+\`input-line-busy\` (its input line holds text), \`input-pane-view\` (its terminal
+shows another view) or the error code of a failed re-prepare.
+Still 409: an incompatible outstanding job, limits, self-delegation, an id conflict,
 an unsupported pair. For a Claude, Vibe or shared Codex target, a prompt not seen
 in the child's transcript within 5 minutes of the confirmed dispatch ends
 \`uncertain\` (\`turn-not-matched\`) and the callback is sent; read the child
 before relying on it. Cursor targets keep the 24 h rule. A confirmed job with no
 outcome at its 24 h expiry ends \`uncertain\` (\`still-running-at-expiry\`) and
 still gets its callback. Renaming a session, or a new conversation id (\`/clear\`)
-on a parent pane or a Cursor or Vibe target, does not make a job stale. A failed
+on a parent pane or a Cursor or Vibe target, changes nothing. A failed
 callback is retried after 5 s, 15 s, then every 60 s for 24 h. Terminal jobs are
 deleted 30 days after their last update, so a requestId is idempotent for about
 30 days.
+
+A child takes a new task once its job's outcome is \`completed\` or \`failed\`
+(even if the callback is still waiting), once the job is final, or once the
+child's conversation is gone. \`blocked\` and \`uncertain\` keep it busy until the
+job is final. You cannot be made a target while a callback is owed to you, and
+as the target of a job that is not final you cannot delegate or spawn with a
+callback: \`409 delegation-busy\`. A child that was deleted or archived, or a
+Claude child that was cleared, ends the job \`uncertain\` (\`target-gone\`) and you
+get the callback. Callbacks arrive one at a time. A Claude child with no
+transcript yet is typed into only when its pane shows an empty prompt; after
+24 h without one the job ends \`dispatch-not-confirmed\`. A pane that keeps
+exiting or failing to start is tried at most 60 times, about an hour; then the
+job ends the same way.
 
 Read \`GET /api/delegations/ID?from=$AM_ID\` for status/result. Cancel with
 \`POST /api/delegations/ID/cancel?from=$AM_ID\` (parent only; refused while the
@@ -2943,7 +3102,9 @@ the callback: \`delivery.state\` (pending, delivered, uncertain or not-delivered
 \`reason\`, \`attempts\` and \`lastAttemptAt\`. Once the outcome is known and the
 callback has not landed, \`reason\` is the delivery's (for example
 \`delegation-notify-uncertain\`); the child's own reason is always
-\`outcomeReason\`. The job's \`state\` is its lifecycle (watching, notifying,
+\`outcomeReason\`. A delegation whose journal file is damaged answers \`409
+delegation-quarantined\` to both: the task may already have reached the target,
+so read the target before you send it again. The job's \`state\` is its lifecycle (watching, notifying,
 delivered, notification-uncertain, ...). Inspect \`outcome\` separately:
 completed, blocked, failed or uncertain. Completion is a correlated native final,
 not proof the deliverable is correct: validate it. Native input, binding or
@@ -2970,7 +3131,7 @@ observation ID and timestamps, explicitly \`taskCorrelated:false\` and
 
 A shell watcher exiting or writing a local status file **does not wake an idle
 shared Codex conversation after its turn ends**. Use the subscription above for
-that. Do not promise a callback from an ordinary prompt, agent creation, \`/wait\`,
+that. Do not promise a callback from an ordinary prompt, agent creation without \`completion:"notify"\`, \`/wait\`,
 or a background \`exec_command\` process. For synchronous inspection while you are
 still working, use \`/wait\` rather than a polling/sleep loop and inspect the native
 final result before declaring completion. If an old task has no subscription,
@@ -3061,10 +3222,41 @@ shell pane) as a stopped Claude session, run from inside it
 \`POST /api/agents/adopt?adoptSessionUuid=<uuid>&path=…&from=$AM_ID\`). It starts
 nothing; exit that original \`claude\` before opening the new session in AM.
 
-The response carries the new agent's \`id\`. Creation starts the initial task but does not subscribe to a completion callback. Observe that initial task while your turn remains active: it is a
+The response carries the new agent's \`id\`. Without \`completion\`, creation starts
+the initial task but does not subscribe to a completion callback. Observe that
+initial task while your turn remains active: it is a
 dispatch and the rule under **Send an ordinary message** applies —
 start the background \`wait\` loop right then, and read its screen before you
-call the job done. For later work on the now-existing peer, use the durable delegation endpoint above when supported. Never resend the initial task merely to add a callback.
+call the job done. For later work on the now-existing peer, use the durable
+delegation endpoint above when supported. Never resend the initial task merely
+to add a callback.
+
+**Spawn and get the result back** (\`cli=claude\` only). Send JSON with a saved
+UUID:
+
+\`\`\`sh
+curl -sS --fail-with-body --max-time 100 -H 'X-AM-Request: 1' -X POST \\
+  "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/agents?cli=claude&name=reviewer&from=$AM_ID" \\
+  -H 'Content-Type: application/json' \\
+  --data-binary '{"requestId":"a saved UUID","prompt":"the task","completion":"notify"}'
+\`\`\`
+
+\`201\` with \`completionSubscribed:true\` means the task is delegated; the result
+arrives as for any delegation, so do not start a \`wait\` loop or send the task
+again. The task is typed once the new pane shows an empty prompt. Repeating the
+exact same request (same prompt, query values and UUID) never creates a second
+agent: use it after a timeout, after \`409 input-not-ready\` (a dialog held the
+pane; nothing is typed until you repeat), and after \`delegation-busy\`,
+\`delegation-limit\` or \`prepare-timeout\` answered with an \`id\`. \`409
+spawn-failed\` or \`spawn-session-gone\` ends that UUID. \`409 delegation-conflict\`
+means the UUID belongs to other work.
+
+**Launch failure.** \`503 launch-failed\` with an \`id\` means the CLI did not
+start; \`launchCode\`, when present, says why. The agent stays, stopped, and the
+task is dropped. Archive it, or prompt
+that id again once the cause is fixed. A prompt that carries a \`requestId\` to a
+never-started agent reports \`delivered\` instead and runs at its next start, so
+check its state.
 
 **Into a NEW group** — e.g. "start four agents in a group called taskforce".
 \`group=\` only ever selects a group that already exists; an unknown name is
@@ -3086,11 +3278,30 @@ returned id over the name here: nothing stops two groups sharing a name, and
 it carries \`?from=$AM_ID\` like every other mutating agent call; this preserves
 the origin for the operation log.
 
+### Archive an agent you spawned
+\`\`\`sh
+curl -sS --fail-with-body -H 'X-AM-Request: 1' -X POST "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/agents/$ID/archive?from=$AM_ID"
+\`\`\`
+When its work is done and you have the result. It stops the agent, ends every
+process it started, and archives it (a shared Codex agent is archived without a
+stop). Delete stays with the operator. \`409
+not-spawned-by-caller\` (not yours), \`agent-pinned\` (the operator pinned it:
+leave it), \`agent-busy\` (still working or waiting for an answer),
+\`delegation-active\` (a callback or queued prompt is still open: wait),
+\`session-sweep-pending\` (a process it started could not be ended: the agent is
+stopped but not archived; the server log's \`[sweep]\` line names the process
+or the cause; try again in some seconds. If repeating does not help, tell the
+operator, who ends the named process on the host; never do that yourself).
+
 ### Stop an agent
 \`\`\`sh
 curl -s -H 'X-AM-Request: 1' -X POST "http://\${AM_HOST:-${INTERNAL_HOST}}:\${AM_PORT:-${PORT}}/api/agents/$ID/stop?from=$AM_ID"
 \`\`\`
-**Only when the operator asked you to.** It kills that agent's CLI mid-thought.
+**Only when the operator asked you to.** It kills that agent's CLI mid-thought and
+every process it started, background ones too.
+It does nothing when the CLI has already exited (what that left running stays
+until the agent is archived or deleted), and a Codex agent on the shared server
+is not stopped (\`409 codex-shared-stop-unsupported\`).
 Files and conversation survive, and a later prompt resumes it, but work in
 flight is lost. Never stop an agent just because it looks busy or stuck.
 
@@ -3725,7 +3936,7 @@ function sessionsWithState() {
   return store.list().map((s) => {
     const state = deriveState(s, info.get(s.id));
     const runtime = sessionRuntime.presentation(s, bindings);
-    return { ...s, terminalRunning: isRunning(s.id), codexShared: s.cli === 'codex' && (s.codexSharedOnly || shared.has(s.id)), state, running: state !== 'stopped', inputRequired: info.get(s.id)?.inputRequired || null, ...runtime };
+    return { ...store.publicRecord(s), terminalRunning: isRunning(s.id), codexShared: s.cli === 'codex' && (s.codexSharedOnly || shared.has(s.id)), state, running: state !== 'stopped', inputRequired: info.get(s.id)?.inputRequired || null, ...runtime };
   });
 }
 
@@ -3832,10 +4043,9 @@ api.get('/api/next-name', (req, res) => {
   res.json({ cli, name: nextName(cli) });
 });
 
-// Create a session and (optionally) start it on an initial prompt. Shared by
-// the UI's POST /api/sessions and the agent API's spawn — one creation path, so
-// quickstart behaves identically whoever asked. Returns null for a bad path.
-function createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal = true }) {
+// Everything createSession refuses, before anything is stored: a spawn asks first, so a refusal reserves nothing.
+// Returns null for a bad path, { error }, or what createSession goes on with.
+function checkCreation({ name, cli, path: reqPath, model, effort }) {
   assertLegacyCodexCreationAllowed(cli);
   assertCreatable(cli);
   // Checked before anything is created: a refused model leaves no session.
@@ -3858,7 +4068,23 @@ function createSession({ name, cli, groupId, path: reqPath, prompt, model, effor
   if (!remoteSlug && (chosen === remote.REMOTE_FOLDER || chosen.startsWith(`${remote.REMOTE_FOLDER}/`))) {
     return { error: `${remote.REMOTE_FOLDER}/ holds remote agents' message logs — pick another folder` };
   }
-  const s = store.create({ name: finalName, cli, path: chosen, ...launch });
+  return { launch, finalName, remoteSlug, chosen };
+}
+
+// A CLI this machine cannot start. createSession leaves it to its callers: a cron answers it differently.
+function assertCliAvailable(cli) {
+  if (!cliCatalog().find((c) => c.id === cli)?.available) throw new ApiError(400, 'bad-request', `${cliById(cli).label} is not installed here`);
+}
+
+// Create a session and (optionally) start it on an initial prompt. Shared by
+// the UI's POST /api/sessions and the agent API's spawn — one creation path, so
+// quickstart behaves identically whoever asked. Returns null for a bad path.
+function createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal = true, id, spawnedBy,
+  from = null, onLaunchError = (e) => console.error('[quickstart]', e && e.message) }) {
+  const checked = checkCreation({ name, cli, path: reqPath, model, effort });
+  if (!checked || checked.error) return checked;
+  const { launch, finalName, remoteSlug, chosen } = checked;
+  const s = store.create({ name: finalName, cli, path: chosen, ...launch, id, spawnedBy });
   if (remoteSlug) {
     remote.ensureFolder(remoteSlug);
     store.update(s.id, { remote: { name: remoteSlug, paused: false, peer: null } });
@@ -3877,25 +4103,40 @@ function createSession({ name, cli, groupId, path: reqPath, prompt, model, effor
     // what makes "name it, type the task, copy the prompt" work in one step.
     if (remoteSlug) {
       remote.append(remoteSlug, { role: 'user', from: operatorName(), text });
-    } else if (cliById(cli).withPrompt || cli === 'claude') {
-      store.update(s.id, { pendingPrompt: text });
-      try { ensureRunning(store.get(s.id) || s); } catch (e) { console.error('[quickstart]', e && e.message); }
     } else {
-      (async () => {
-        // Detached: the response is long gone when the typing happens, so the
-        // lock scope is this task's own.
-        const scope = lockScope();
-        try {
-          ensureRunning(s);
-          await new Promise((r) => setTimeout(r, 4000));
-          if (scope.signal.aborted) return; // locked meanwhile: the agent runs, the prompt is dropped
-          await sendInput(s.id, text);
-        } catch (e) { console.error('[quickstart]', e && e.message); }
-        finally { scope.release(); }
-      })();
+      // A CLI with an initial-prompt flag gets the prompt on its launch command.
+      const onCommand = !!cliById(cli).withPrompt || cli === 'claude';
+      if (onCommand) store.update(s.id, { pendingPrompt: text });
+      let launched = false;
+      try {
+        ensureRunning(store.get(s.id) || s);
+        launched = true;
+      } catch (e) {
+        // Dropped, so neither a later open nor a replacement runs the task twice.
+        store.update(s.id, { pendingPrompt: undefined });
+        onLaunchError(e);
+      }
+      // Only the typing is detached. A lock meanwhile drops the prompt (deliver()).
+      if (launched && !onCommand && !PASSIVE_CLIS.includes(cli)) {
+        deliver(s, { text }, from, { afterStart: true }).catch((e) => firstPromptFailed(s.id, from, e));
+      }
     }
   }
   boards.sessionCreated(s, { personal: boardsPersonal });
+  return s;
+}
+
+// createSession for a route: a launch that throws is the caller's 503, naming the
+// session that stays behind so it can be deleted or prompted again, and the code of
+// the refusal when there is one.
+function createAndLaunch(options) {
+  let failure = null;
+  const s = createSession({ ...options, onLaunchError: (e) => { failure = e; } });
+  if (failure) {
+    console.error(`[launch] ${s.id}: ${failure.code ? `${failure.code} ` : ''}${failure.message}`);
+    throw new ApiError(503, 'launch-failed', 'The agent could not be started.',
+      { id: s.id, ...(failure instanceof ApiError ? { launchCode: failure.code } : {}) });
+  }
   return s;
 }
 
@@ -3920,7 +4161,7 @@ api.post('/api/sessions', async (req, res) => {
     if (groupId && !groups.get(groupId)) return res.status(400).json({ error: 'the destination group no longer exists' });
     const s = adoptClaudeSession({ name, groupId, path: reqPath, adoptSessionUuid, prompt });
     if (s.error) return res.status(s.status).json({ error: s.error, code: s.code });
-    return res.status(201).json({ ...s, running: false, state: 'stopped', adopted: true, note: ADOPT_NOTE });
+    return res.status(201).json({ ...store.publicRecord(s), running: false, state: 'stopped', adopted: true, note: ADOPT_NOTE });
   }
   if(cli==='codex'&&sharedCreationEnabled()){
     requireReaderOperator(req);
@@ -3932,13 +4173,13 @@ api.post('/api/sessions', async (req, res) => {
     if(chosen===null||chosen===remote.REMOTE_FOLDER||chosen.startsWith(`${remote.REMOTE_FOLDER}/`))throw new ApiError(400,'invalid-input','Choose a valid workspace folder.');
     if(groupId&&!groups.get(groupId))throw new ApiError(400,'invalid-input','The destination group no longer exists.');
     const s=await codexCreation.create({requestId:req.body.requestId,name,path:chosen,groupId,prompt},{signal:res.locals.lockSignal});
-    await sessionRuntime.refresh(s);return res.status(201).json({...s,codexShared:true,terminalRunning:isRunning(s.id),...sessionRuntime.presentation(s)});
+    await sessionRuntime.refresh(s);return res.status(201).json({...store.publicRecord(s),codexShared:true,terminalRunning:isRunning(s.id),...sessionRuntime.presentation(s)});
   }
   // `boards: {personal: false}` keeps this one session off the personal board.
-  const s = createSession({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal: req.body?.boards?.personal !== false });
+  const s = createAndLaunch({ name, cli, groupId, path: reqPath, prompt, model, effort, boardsPersonal: req.body?.boards?.personal !== false });
   if (!s) return res.status(400).json({ error: 'bad path' });
   if (s.error) return res.status(400).json({ error: s.error });
-  res.status(201).json({ ...s, running: false, state: 'stopped' });
+  res.status(201).json({ ...store.publicRecord(s), running: false, state: 'stopped' });
 });
 
 // ---------- scheduled prompts (/api/crons) ----------
@@ -4086,7 +4327,8 @@ api.put('/api/sessions/:id', (req, res) => {
   if (typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'bad name' });
   const existing = store.get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'not found' });
-  res.json(store.update(existing.id, { name: name.trim() }));
+  refuseWhileDeleting(existing.id);
+  res.json(store.publicRecord(store.update(existing.id, { name: name.trim() })));
 });
 
 // Per-agent override of the resource guard: { maxLiveSubagents }, or null to clear.
@@ -4125,18 +4367,33 @@ api.post('/api/agents/:id/spawn-guard', async (req, res) => {
 api.post('/api/sessions/:id/archive', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
+  res.json(store.publicRecord(archiveSession(s)));
+});
+
+// The one archive path, for the operator's route and an agent retiring its child. Synchronous.
+function archiveSession(s) {
   // Shared archive only changes AM visibility. Codex owns the task and its
   // clients elsewhere; keep the binding, transcript and work intact.
-  if (sessionRuntime.shared(s)) return res.json(store.setArchived(s.id, true));
+  if (sessionRuntime.shared(s)) return store.setArchived(s.id, true);
   // Archiving a legacy session stops its agent. Putting it away while its CLI keeps
   // running is how you end up paying for work behind a row you can no longer
   // see. A remote agent has no process here — its connection is a separate
   // control that stays where it is, so archiving one only files it away.
-  if (!isRemote(s.cli) && !PASSIVE_CLIS.includes(s.cli)) stop(s.id);
+  const local = !isRemote(s.cli) && !PASSIVE_CLIS.includes(s.cli);
+  // Not while a process an earlier sweep gave up on still runs. The refused call still stops a running
+  // pane, whose sweep takes the survivors along; without one they are swept again, one sweep at a time.
+  try { refuseWhileSurvivors(s.id, 'archive'); } catch (e) {
+    if (local && isRunning(s.id)) stop(s.id);
+    else if (!pendingSweeps(s.id).length) sweepLeftovers(s.id);
+    throw e;
+  }
+  if (local) stop(s.id);
+  // A CLI that already exited may have left processes behind.
+  sweepLeftovers(s.id);
   // Archiving a pinned session is allowed and clears the pin: see the pin
   // routes below for why the two cannot both be true.
-  res.json(store.update(s.id, { archivedAt: new Date().toISOString(), pinnedAt: undefined, deliveryError: undefined }));
-});
+  return store.update(s.id, { archivedAt: new Date().toISOString(), pinnedAt: undefined, deliveryError: undefined });
+}
 
 // ---------- pinning ----------
 //
@@ -4154,6 +4411,7 @@ api.post('/api/sessions/:id/archive', (req, res) => {
 api.post('/api/sessions/:id/pin', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
+  refuseWhileDeleting(s.id);
   // The other half of the same invariant groups.js keeps: a member cannot hold
   // a pin. Membership clears one that already exists; this refuses to write a
   // new one. Without it the API can still park a value on a member that only
@@ -4163,13 +4421,13 @@ api.post('/api/sessions/:id/pin', (req, res) => {
   if (groups.groupOf(s.id)) {
     return res.status(409).json({ error: 'a session in a group cannot be pinned — pin the group instead' });
   }
-  res.json(store.update(s.id, { pinnedAt: new Date().toISOString() }));
+  res.json(store.publicRecord(store.update(s.id, { pinnedAt: new Date().toISOString() })));
 });
 
 api.post('/api/sessions/:id/unpin', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
-  res.json(store.update(s.id, { pinnedAt: undefined }));
+  res.json(store.publicRecord(store.update(s.id, { pinnedAt: undefined })));
 });
 
 // A group is pinned as a whole. Its members inherit the exemption from the idle
@@ -4195,7 +4453,8 @@ api.post('/api/groups/:id/unpin', (req, res) => {
 api.post('/api/sessions/:id/unarchive', (req, res) => {
   const s = store.get(req.params.id);
   if (!s) return res.status(404).json({ error: 'not found' });
-  return res.json(sessionRuntime.shared(s) ? store.setArchived(s.id, false) : store.update(s.id, { archivedAt: undefined }));
+  refuseWhileDeleting(s.id);
+  return res.json(store.publicRecord(sessionRuntime.shared(s) ? store.setArchived(s.id, false) : store.update(s.id, { archivedAt: undefined })));
 });
 
 api.post('/api/sessions/:id/stop', (req, res) => {
@@ -4522,17 +4781,20 @@ api.delete('/api/sessions/:id', async (req, res) => {
       code: 'not-archived',
     });
   }
-  stop(s.id);
-  // Close the agent's poll and drop the in-memory log, so a pane later created
-  // with the same name reads the folder fresh instead of inheriting a ghost.
-  // The folder itself stays on disk, like every other session's files.
-  if (isRemote(s.cli) && s.remote?.name) remote.forget(s.remote.name);
-  groups.detachSession(s.id);
-  order.drop(`s:${s.id}`);
-  boards.sessionRemoved(s.id);
-  store.remove(s.id);
-  terminalAttachmentInsertions.delete(s.id);
-  try { await removeSessionAttachments(s.id); } catch (e) { console.error('[attachments.remove]', e && e.message); }
+  // Stops it, waits for its processes and last history write, then removes the record.
+  await withDeletion(s.id, async () => {
+    sessionRuntime.forget(s.id);
+    // Close the agent's poll and drop the in-memory log, so a pane later created
+    // with the same name reads the folder fresh instead of inheriting a ghost.
+    // The folder itself stays on disk, like every other session's files.
+    if (isRemote(s.cli) && s.remote?.name) remote.forget(s.remote.name);
+    groups.detachSession(s.id);
+    order.drop(`s:${s.id}`);
+    boards.sessionRemoved(s.id);
+    store.remove(s.id);
+    terminalAttachmentInsertions.delete(s.id);
+    try { await removeSessionAttachments(s.id); } catch (e) { console.error('[attachments.remove]', e && e.message); }
+  });
   res.json({ ok: true });
 });
 

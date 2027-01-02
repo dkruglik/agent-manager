@@ -116,7 +116,7 @@ test('marker search ignores stale files', async () => {
   assert.equal(await vibeTranscriptWithMarker({ root: f.root, marker, since: Date.now() - 1000 }), null);
 });
 
-test('vibeNewestJournal picks the last journal file', () => {
+test('vibeNewestJournal picks the last journal file', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-journal-'));
   const root = path.join(tmp, '.vibe', 'logs', 'session', 'unified');
   const journal = (id, name, text) => {
@@ -126,11 +126,11 @@ test('vibeNewestJournal picks the last journal file', () => {
     fs.writeFileSync(f, text);
     return f;
   };
-  assert.equal(vibeNewestJournal(A, { HOME: tmp }), null);
+  assert.equal(await vibeNewestJournal(A, { HOME: tmp }), null);
   journal(A, '0000000000000001.jsonl', 'a\n');
   const f2 = journal(A, '0000000000000002.jsonl', 'b\n');
-  assert.equal(vibeNewestJournal(A, { HOME: tmp }), f2);
-  assert.equal(vibeNewestJournal('not-a-uuid', { HOME: tmp }), null);
+  assert.equal(await vibeNewestJournal(A, { HOME: tmp }), f2);
+  assert.equal(await vibeNewestJournal('not-a-uuid', { HOME: tmp }), null);
 });
 
 test('journal record shapes', () => {

@@ -142,14 +142,15 @@ try {
   });
   await stopBackend();
 
-  console.log('\n# a corrupt delegation file leaves the outbox running (REQ-25)');
+  console.log('\n# a corrupt delegation file is quarantined and both stores run (REQ-5)');
   fs.rmSync(bad);
   fs.mkdirSync(DELEGATIONS, { recursive: true });
-  fs.writeFileSync(path.join(DELEGATIONS, randomUUID() + '.json'), '{garbage');
+  const badJob = path.join(DELEGATIONS, randomUUID() + '.json'); fs.writeFileSync(badJob, '{garbage');
   await boot();
-  await check('the delegation routes answer 503 and a prompt with a requestId is still queued and delivered', async () => {
+  await check('the delegation routes work, the file is quarantined and a prompt with a requestId is still queued and delivered', async () => {
     const d = await get(`/api/delegations/${randomUUID()}?from=${parent.id}`);
-    assert.equal(d.status, 503);
+    assert.equal(d.status, 404, 'delegations should be running (404 not-found, not 503)');
+    assert.equal(fs.readFileSync(badJob, 'utf8'), '{garbage');
     const o = await get(`/api/outbox/${randomUUID()}?from=${parent.id}`);
     assert.equal(o.status, 404);
     const p = await prompt(target.id, { text: runs('STILLOK'), requestId: randomUUID() });

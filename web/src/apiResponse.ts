@@ -1,5 +1,9 @@
 export type ErrorData = {
   reason?: string; hint?: string; requestId?: string; retryAfter?: number;
+  // The random id of a 5xx answer; the server log has the same one.
+  errorId?: string;
+  // The session a failed launch left behind (launch-failed): a retry prompts it.
+  id?: string;
   mtime?: number; tag?: string | null; currentTag?: string | null;
   hits?: Record<string, number>; details?: { field: string; message: string }[];
   // A failed session share: which step stopped it and what became of the dataset.
@@ -30,7 +34,7 @@ const fallbackMessage = (status: number) => ({
 export function httpError(status: number, body: unknown): ApiError {
   const b = record(body) ? body : {};
   const data: ErrorData = {};
-  for (const key of ['reason', 'hint', 'requestId'] as const) if (safeText(b[key])) data[key] = b[key];
+  for (const key of ['reason', 'hint', 'requestId', 'errorId', 'id'] as const) if (safeText(b[key])) data[key] = b[key];
   for (const key of ['mtime', 'retryAfter'] as const) if (typeof b[key] === 'number' && Number.isFinite(b[key])) data[key] = b[key];
   for (const key of ['tag', 'currentTag'] as const) {
     const value = b[key];

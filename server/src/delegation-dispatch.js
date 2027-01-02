@@ -31,11 +31,17 @@ export const pastExpiry=(d,j)=>j.state==='dispatch-pending' ? d.now()>=j.expires
 export const stateTier=j=>j.tier==='state';
 export const backoffMs=attempt=>BACKOFF_MS[Math.min(Math.max(attempt,1),BACKOFF_MS.length)-1];
 
-/** Set the outcome once and open its 24 h callback window; a second call changes nothing. */
+/** Open the 24 h callback window of an outcome, once. True when this call opened it. */
+export function openCallbackWindow(d,j) {
+  if(!j.evidence.outcome || j.evidence.outcomeAt!==undefined)return false;
+  const at=d.now();
+  j.evidence.outcomeAt=at;j.expiresAt=at+CALLBACK_WINDOW_MS;
+  return true;
+}
+/** Set the outcome once and open its callback window; a second call changes nothing. */
 export function setOutcome(d,j,outcome,reason) {
   if(j.evidence.outcome)return;
-  const at=d.now();
-  Object.assign(j.evidence,{outcome,reason,outcomeAt:at});j.expiresAt=at+CALLBACK_WINDOW_MS;
+  Object.assign(j.evidence,{outcome,reason});openCallbackWindow(d,j);
 }
 function resolveUnconfirmed(d,j) {
   setOutcome(d,j,'uncertain','dispatch-not-confirmed');
@@ -51,7 +57,7 @@ export function expireJob(d,j) {
   if(!j.evidence.outcome && UNCONFIRMED.has(j.state)){resolveUnconfirmed(d,j);return false;}
   // A confirmed job still running at its 24 h expiry keeps its state and gets its callback.
   if(!j.evidence.outcome && j.state==='watching'){setOutcome(d,j,'uncertain','still-running-at-expiry');d.save(j);return false;}
-  j.state='expired';if(j.evidence.outcomeAt)j.reason='callback-undelivered';
+  j.state='expired';if(j.evidence.outcome)j.reason='callback-undelivered';
   d.save(j);return true;
 }
 
@@ -79,10 +85,47 @@ export async function observeStateTier(d,j) {
   const state=await d.state(j.targetId),seen=(await d.observe(j.targetId)) || {};
   if(TERMINAL_STATES.has(j.state) || j.evidence.outcome)return; // a cancel or expiry that landed during the awaits wins
   const r=decideState(j.evidence.stateObs,{...seen,state,now:d.now()});
-  if(r.stale){j.state='stale';return d.save(j);}
+  if(r.stale){ // the session is unknown to the state port: the identities say what happened (F5)
+    const side=d.lostSide(j);
+    if(side==='parent'){j.state='stale';d.save(j);}else if(side==='target')await targetGone(d,j);
+    return;
+  }
   if(r.armedAt!==undefined)j.evidence.stateObs={...j.evidence.stateObs,armedAt:r.armedAt};
   if(r.outcome)setOutcome(d,j,r.outcome,r.reason);
   if(r.armedAt!==undefined || r.outcome)d.save(j);
+}
+
+// The transcript of these states may hold an answer written just before the target went.
+export const SCANNABLE=new Set(['watching','dispatching','dispatch-uncertain']);
+
+/**
+ * One more look at the transcript before AM decides without it. False when the job ended meanwhile, or while a hung
+ * read is pending: it is awaited in one more pass, then decided without.
+ */
+export async function lastLook(d,j) {
+  if(j.cursor?.chat && !j.cursor.file){ // pinned by id: the file may be there by now
+    try {j.cursor.file=await d.bounded(()=>d.locate(j.cli,j.cursor.chat)) || null;}
+    catch(e) {logOnce('delegation-locate:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
+    if(TERMINAL_STATES.has(j.state))return false;
+  }
+  if(j.cursor?.file || j.vibe?.session){
+    const waited=d.scanPending.has(j.id);
+    if(!await d.scanBounded(j) && !waited)return false;
+  }
+  return !TERMINAL_STATES.has(j.state);
+}
+
+/**
+ * F5: the target's identity is gone and the parent's holds. Records it, which releases the lock (F4), and gives a job
+ * without an outcome one after a last look at its transcript. False while that read is pending or when the job ended.
+ */
+export async function targetGone(d,j) {
+  if(j.targetGone)return true;
+  if(!j.evidence.outcome && SCANNABLE.has(j.state) && !await lastLook(d,j))return false;
+  setOutcome(d,j,'uncertain','target-gone');
+  if(j.state==='dispatch-pending' || j.state==='dispatching'){j.state='watching';delete j.reason;}
+  delete j.dispatchPayload;delete j.dispatchRetryAt;
+  j.targetGone=true;d.save(j);return true;
 }
 
 // A late settle is a fact in the record, not a success and not a state move.
@@ -109,7 +152,14 @@ export async function attemptDispatch(d,j,payload) {
   let verdict='uncertain';
   try {verdict=d.classify ? d.classify(j,failure) : 'uncertain';} catch(e) {logOnce('delegation-classify:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
   j.reason=failure?.code || 'dispatch-uncertain';
-  if(verdict==='stale')j.state='stale';
+  // `stale` is answered when either identity changed: both are looked at again, and a change that did not last is retried.
+  let lost=null;
+  if(verdict==='stale'){
+    try {lost=d.lostSide(j);} catch(e) {logOnce('delegation-identity:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});}
+    if(!lost)verdict='retry';
+  }
+  if(lost==='target'){if(!await targetGone(d,j))d.save(j);return;}
+  if(lost==='parent')j.state='stale';
   else if(verdict==='retry' && j.dispatchAttempt<MAX_DISPATCH_ATTEMPTS){
     j.state='dispatch-pending';j.dispatchPayload=payload;j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);
   } else {
@@ -126,17 +176,68 @@ export async function detach(d,run) {
   await Promise.race([p,new Promise(r=>setImmediate(r))]);
 }
 
+/** A Claude pin made by `sessionUuid` before its transcript exists: a pane that may still show a login or update dialog. */
+export const latePin=p=>p.cli==='claude' && !!p.cursor?.chat && !p.cursor.file;
+// A spawned job and a late-pinned one (`promptGated`) are typed only into a pane that positively shows an empty
+// prompt (F7), never one that is merely quiet.
+const promptMissing=(d,j)=>!!(j.spawned || j.promptGated) && d.promptReady?.(j.targetId)!==true;
+
+/**
+ * A target that could not be started, logged once per key with its cause. The message is a launch error, as the
+ * `[launch]` line of a plain spawn prints it: a start types no prompt.
+ */
+export function logStartFailure(key,e,ctx) {
+  if(logOnce(key,e,ctx))console.warn(oneLine(`[delegations] could not start ${ctx.targetId}: ${e?.message}`));
+}
+// A session name or a message with a line break must not write log lines of its own.
+const oneLine=text=>text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,' ');
+
+// Why a queued job waits now: what an earlier attempt left is replaced. A change is written at once.
+function waitsFor(d,j,reason) {
+  if(j.state!=='dispatch-pending' || j.reason===reason)return;
+  j.reason=reason;d.save(j);
+}
+
+// A stopped gated target is started and typed into on a later pass. Each start counts as a dispatch attempt with
+// its backoff, so a pane that exits at once is not started on every tick.
+async function startGated(d,j) {
+  if((j.dispatchAttempt||0)>=MAX_DISPATCH_ATTEMPTS)return resolveUnconfirmed(d,j);
+  d.assertWritable();
+  j.dispatchAttempt=(j.dispatchAttempt||0)+1;j.dispatchRetryAt=d.now()+backoffMs(j.dispatchAttempt);d.save(j);
+  try {await d.ensureRunning(j.targetId);}
+  catch(e) {
+    logStartFailure('delegation-start:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id,targetId:j.targetId});
+    waitsFor(d,j,'launch-failed');return;
+  }
+  waitsFor(d,j,'input-not-ready');
+}
+
 /** The tick's re-dispatch of a `dispatch-pending` job. Never types after expiry or when the target is not resting. */
 export async function redispatch(d,j) {
-  if(d.now()>=j.expiresAt || d.now()<(j.dispatchRetryAt||0) || d.attemptingElsewhere(j.targetId))return;
-  if(!['waiting','idle','stopped','unloaded'].includes(await d.state(j.targetId)))return;
+  if(d.now()>=j.expiresAt)return;
+  const state=await d.state(j.targetId);
+  if(!['waiting','idle','stopped','unloaded'].includes(state)){
+    if(state==='input-required' || state==='needs-input')waitsFor(d,j,'input-required');
+    else if(state==='working')waitsFor(d,j,'delegation-busy');
+    return;
+  }
+  if(d.now()<(j.dispatchRetryAt||0))return; // the backoff holds the typing, not the reason above
   if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || d.creating.has(j.targetId) || d.attemptingElsewhere(j.targetId) || !d.valid(j))return;
+  if(promptMissing(d,j)){ // without both ports nothing can show the prompt: the job waits for its expiry
+    if((state==='stopped' || state==='unloaded') && d.promptReady && d.ensureRunning)await startGated(d,j);
+    else waitsFor(d,j,'input-not-ready');
+    return;
+  }
   d.assertWritable();
   const payload=j.dispatchPayload;
   if(typeof payload!=='string')return;
   d.creating.set(j.targetId,{id:j.id,parentId:j.parentId,targetId:j.targetId});
   await detach(d,(async()=>{
-    try {if(await repin(d,j,payload))await attemptDispatch(d,j,payload);}
+    try {
+      if(!await repin(d,j,payload))return;
+      if(promptMissing(d,j)){j.reason='input-not-ready';d.save(j);} // the re-pin turned out late: remembered for the next pass and a restart
+      else await attemptDispatch(d,j,payload);
+    }
     catch(e) {
       logOnce('delegation-redispatch:'+j.id+':'+codeOf(e),e,{scope:'delegations',id:j.id});
       // Back off instead of re-running prepare on every tick; best effort, the next tick retries it anyway.
@@ -153,7 +254,7 @@ const isDecision=e=>e?.statusCode===409 || e?.status===409 || DECISION_CODES.has
 function repinFailed(d,j,e) {
   j.reason=e?.code || 'prepare-failed';
   if(isDecision(e)){
-    if(e?.code==='delegation-stale'){j.state='stale';delete j.dispatchPayload;delete j.dispatchRetryAt;d.save(j);}
+    if(e?.code==='delegation-stale')d.save(j); // both identities still hold (the caller checked): keep the prompt for the next pass
     else resolveUnconfirmed(d,j); // no pin to scan: tell the parent it was not confirmed
     return false;
   }
@@ -174,11 +275,12 @@ async function repin(d,j,payload) {
     return repinFailed(d,j,e);
   }
   if(j.state!=='dispatch-pending' || d.now()>=j.expiresAt || !d.valid(j))return false;
-  if(r?.busy){j.dispatchRetryAt=d.now()+backoffMs(1);d.save(j);return false;} // still working: no attempt is counted
+  if(r?.busy){j.reason='delegation-busy';j.dispatchRetryAt=d.now()+backoffMs(1);d.save(j);return false;} // still working: no attempt is counted
   j.expectedHash=hash(r.expectedText.trim());j.cursor=r.cursor;
+  if(r.cli)j.cli=r.cli;
+  if(latePin({cli:j.cli,cursor:j.cursor}))j.promptGated=true;else delete j.promptGated;
   if(r.vibe)j.vibe=r.vibe;else delete j.vibe;
   if(r.senderName!==undefined)j.senderName=r.senderName;
-  if(r.cli)j.cli=r.cli;
   if(r.tier==='state')j.tier='state';else delete j.tier;
   d.assertWritable();
   return true;

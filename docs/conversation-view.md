@@ -508,7 +508,7 @@ pane with nothing to render (a shell) simply stays a terminal.
 | Trace row's `Handover` | **trace pane header**, beside Share. Not the reader's `i`: that panel is `TraceInfo`, which a trace pane does not use (done, #86) |
 | Quick-add **Trace** = open a shared dataset | **Settings → Open a shared trace** (2026-08-16) |
 | `Start` | the row's own click already opened the pane (done, #86) |
-| `Stop` | **nowhere, deliberately.** An idle CLI costs nothing; a runaway one is interrupted in its pane, where Ctrl-C carries the CLI's own semantics (done, #86) |
+| `Stop` | **nowhere, deliberately.** An idle CLI can be left running, or stopped by the idle-stop setting (off by default); a runaway one is interrupted in its pane, where Ctrl-C carries the CLI's own semantics (done, #86) |
 | `Delete` | **the archived view only** — archive a session, then remove it; the server enforces it (done, #86) |
 
 The last row was `stays` until the operator asked for the sidebar's trace widget to go

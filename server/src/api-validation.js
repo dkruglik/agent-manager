@@ -107,7 +107,8 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
         && (!req.headers['content-length'] || req.headers['content-length'] === '0')) req.body = '';
       text(req.body, 'body', { empty: true }); return;
     }
-    const prompt = route === '/api/agents' || route === '/api/agents/adopt' || route === '/api/agents/:id/prompt' || route === '/api/agents/:id/stop' || route === '/api/remote/:name/messages';
+    const prompt = route === '/api/agents' || route === '/api/agents/adopt' || route === '/api/agents/:id/prompt' || route === '/api/agents/:id/stop' || route === '/api/agents/:id/archive'
+      || route === '/api/remote/:name/messages';
     const mediaType = (req.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
     // req.is() returns null for zero-byte bodies, even with a JSON content
     // type. Bodyless commands remain valid with or without that header.
@@ -120,7 +121,7 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
     if (prompt) {
       optional(b, 'from'); optional(b, route === '/api/agents' || route === '/api/agents/adopt' ? 'prompt' : 'text', text, { empty: true });
       if(b.completion !== undefined) {
-        if(route !== '/api/agents/:id/prompt')throw invalid('completion','only supported when prompting an existing session');
+        if(route !== '/api/agents/:id/prompt' && route !== '/api/agents')throw invalid('completion','only supported when prompting or spawning an agent');
         oneOf(b.completion,'completion',['notify']);
       }
       if (route === '/api/agents') { cli(q.cli, 'cli'); optional(q, 'name', text, { empty: true }); optional(q, 'path', pathText); }
@@ -129,7 +130,8 @@ export function createValidator({ cliExists, sessionExists, groupExists }) {
       return; // sender, availability, self-target and nonempty prompt checks remain in the route
     }
     if (route === '/api/config') {
-      for (const key of ['artifacts', 'jobs', 'archive', 'revive', 'agentPermissions']) optional(b, key, object);
+      for (const key of ['artifacts', 'jobs', 'archive', 'revive', 'agentPermissions', 'idleStop']) optional(b, key, object);
+      if (b.idleStop) oneOf(b.idleStop.after, 'after', ['never', '6h', '24h', '72h']);
       if (b.artifacts) { optional(b.artifacts, 'enabled', boolean); optional(b.artifacts, 'space', text, { empty: true }); optional(b.artifacts, 'visibility', oneOf, ['public', 'private']); }
       if (b.jobs) optional(b.jobs, 'askAboveUsd', number, 0, Number.MAX_SAFE_INTEGER, false);
       if (b.archive) optional(b.archive, 'after', oneOf, ['week', 'month', 'never']);

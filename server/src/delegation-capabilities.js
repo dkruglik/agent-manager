@@ -19,6 +19,12 @@ export function targetTier(target,shared){
 /** Only a transcript-tier target has a native trace that has to be pinned before delegation. */
 export const needsTrace=(target,shared)=>targetTier(target,shared)==='transcript';
 
+/**
+ * CLIs a spawn may subscribe a callback for (F7): a prompt detector, a transcript, and a late pin that passed its live
+ * check. Cursor joins when its check has run.
+ */
+export const spawnNotifyCli=cli=>cli==='claude';
+
 export function delegationSupported(parent,target,shared){
   if(!promptable(parent) || !promptable(target))return false;
   // A target without a transcript reader is watched through its pane (delegation-scan.js decideState).

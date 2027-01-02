@@ -140,6 +140,67 @@ Restart sessions after a reboot** ([details](docs/session-revive.md)).
 Without a bucket, local files and logins are temporary. For details on what is
 saved, see [state checkpoints](docs/agent-state-checkpoints.md).
 
+## Stopping, deleting and idle sessions
+
+**Stop ends what the session started.** Stop, restart, archive and delete end
+all processes of the session's launch, including background work an agent left
+running, such as a server or a `nohup` job. Each is asked to exit first. What is
+still alive is killed after about 8 seconds, or 12 seconds for a process that
+detached from the pane.
+
+Limits:
+
+- Stop does nothing when the CLI has already exited. Archive and delete still
+  end what it left behind. Starting the session again does not; stopping it
+  afterwards does.
+- Without `/proc` (macOS), stop ends only the pane, not the other processes it
+  started.
+- Shared Codex tasks are not stopped. They and their tools run on the shared
+  server.
+- A process that detached and then cleared its environment or rewrote its
+  process title is not found.
+- If Agent Manager exits during those seconds, the kill is not sent. A later
+  archive or delete of the session tries again.
+
+**Delete waits.** A delete returns once those processes have ended. The session
+shows **Deleting…** meanwhile. This takes up to about 12 seconds. Delete also
+removes the saved terminal history. While a process of the session could not be
+ended, the delete is refused (`session-sweep-pending`); archive is refused the
+same way while a process that survived an earlier stop still runs. The session is
+then stopped, but not archived or deleted. The server log's `[sweep]` line names
+the process or the cause; try again in some seconds. If repeating does not help,
+the operator ends the named process on the host (agents never do that
+themselves).
+
+**A launch that fails says so.** If a CLI cannot be started, you get an error
+instead of a session that silently does nothing. The session stays, stopped,
+and the task is not run later. Retry it or delete it. A CLI that starts and
+exits at once is not reported this way; its pane shows as stopped.
+
+**Stop idle agents.** Set **Settings → General → Stop idle agents**, or
+`idleStop.after` in `am-config.json`, to `never` (default), `6h`, `24h` or
+`72h`. An agent that has been waiting with nothing to do for that long is
+stopped, not archived. Its next prompt resumes the conversation. An agent keeps
+running while it:
+
+- is working or waiting for an answer;
+- has a delegation or queued prompt open, or a live subagent;
+- is pinned, or its group is;
+- is open in a browser tab, even a hidden one;
+- has unsent text on its input line;
+- has a process besides the CLI and its known helpers. A running MCP server
+  usually counts, so such an agent is not stopped.
+
+Stopping also ends a timer or wake-up that the CLI keeps inside itself, so it
+never fires.
+
+Only a Claude, Cursor, Vibe or local Codex session whose conversation can be
+resumed is stopped. Shells and other CLIs are never stopped this way.
+
+**Agents can retire their own helpers.** An agent may archive an agent that it
+spawned, and may spawn a Claude agent and receive its result back. See
+[Delegation and sender identity](docs/agent-delegation-workflow.md).
+
 ## Limit subagents per session
 
 The resource guard limits how many subagents a session runs at once. It is on
@@ -353,6 +414,13 @@ See also [ADR 0001](docs/adr/0001-resource-guard.md) and the
 | Inspect session operations | [API log](docs/api-audit-log.md) |
 | Run the source or deploy a development Space | [Development guide](docs/development.md) |
 | See which commit this build came from | [Build version](docs/build-version.md) |
+
+**Message board settings.** `AM_PERSONAL_BOARD=0` runs without the personal
+message board. A server started from inside an agent pane (`AM_ID` is set) also
+runs without it, unless `AM_BOARD_DATA` names a folder for its live data. A
+second server next to a live board needs four things of its own:
+`AM_BOARD_DATA`, a free `AM_BOARD_PORT` (default 8787), a free `PORT` (default
+7860) and its own `DATA_DIR`.
 
 Shared Codex sessions are a work in progress: a draft
 [proposal](docs/proposals/codex-shared-sessions.md) describes the intended
