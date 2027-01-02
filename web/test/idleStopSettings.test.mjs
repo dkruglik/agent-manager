@@ -117,7 +117,7 @@ try {
   await check('the help says what stops, that it resumes, and what keeps an agent running', async () => {
     const { page, group } = await open();
     const help = await page.locator(`#${await group.getAttribute('aria-describedby')}`).textContent();
-    for (const part of [/resumes on its next prompt/, /work in progress/, /pinned/, /browser tab/, /background process/]) assert.match(help, part);
+    for (const part of [/resumes on its next prompt/, /work in progress/, /pinned/, /browser tab/, /background process/, /unsent text on its input line/, /timer or wake-up/]) assert.match(help, part);
     await page.close();
   });
 
@@ -137,6 +137,15 @@ try {
     assert.equal(configLanded({ ...base, idleStop: { after: '24h' } }, { ...base, idleStop: { after: 'never' } }, false), false);
     assert.equal(configLanded({ ...base, idleStop: { after: '24h' } }, { ...base, idleStop: { after: '24h' } }, false), true);
     assert.equal(configLanded({ ...base, idleStop: { after: 'never' } }, base, false), true);
+  });
+
+  await check('a lost save answer: a side without idleStop is no conflict', async () => {
+    const { configLanded } = await import(path.join(tmp, 'saves.mjs'));
+    const base = { archive: { after: 'month' } };
+    // A save from a page that read no idleStop: the server keeps its stored time.
+    assert.equal(configLanded(base, { ...base, idleStop: { after: '24h' } }, false), true);
+    assert.equal(configLanded({ ...base, idleStop: { after: '24h' } }, base, false), true);
+    assert.equal(configLanded(base, { archive: { after: 'week' }, idleStop: { after: '24h' } }, false), false);
   });
 } finally {
   await browser.close();

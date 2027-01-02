@@ -83,17 +83,20 @@ type Stored = (Partial<ConfigValue> & { agentPermissions?: unknown; resourceGuar
 // Key order is not content, at any level: a form adds a key at the end, the server stores its own order.
 // Only plain objects are sorted: a list keeps its order and stays a list.
 const sortedJson = (v: unknown) => JSON.stringify(v, (_k, x) => (x?.constructor == Object ? Object.fromEntries(Object.entries(x).sort()) : x));
-const configShape = (value: unknown, guardKeys?: string[]) => {
+const configShape = (value: unknown, idleStop: boolean, guardKeys?: string[]) => {
   const c = value as Stored;
-  return sortedJson([c?.artifacts, c?.jobs, c?.archive, c?.revive, c?.agentPermissions, c?.idleStop?.after ?? 'never', guardKeys?.map((k) => c?.resourceGuard?.[k])]);
+  return sortedJson([c?.artifacts, c?.jobs, c?.archive, c?.revive, c?.agentPermissions, idleStop && c?.idleStop?.after, guardKeys?.map((k) => c?.resourceGuard?.[k])]);
 };
 /**
  * True when the stored config `read` holds what `sent` asked for. The guard counts only when it was
  * sent, and by the keys that were sent (the server adds its own); placeholders are never the guard sent.
+ * idleStop counts only when both have it: a server keeps its stored time on a save without it, and an
+ * older server has none.
  */
 export const configLanded = (sent: unknown, read: GuardState, guardSent: boolean): boolean => {
   const keys = guardSent ? Object.keys((sent as Stored)?.resourceGuard || {}) : undefined;
-  return configShape(read, keys) === configShape(sent, keys) && !(guardSent && isPlaceholder(guardOf(read)));
+  const idleStop = !!(sent as Stored)?.idleStop && !!(read as Stored)?.idleStop;
+  return configShape(read, idleStop, keys) === configShape(sent, idleStop, keys) && !(guardSent && isPlaceholder(guardOf(read)));
 };
 const notesShape = (value: unknown) => sortedJson(value || {});
 
