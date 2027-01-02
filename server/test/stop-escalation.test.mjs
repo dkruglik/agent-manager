@@ -485,6 +485,70 @@ test('a process that takes a moment to die still releases the launch ids', async
   assert.deepEqual(lines, []);
 });
 
+// ---------- a listing that fails, and entries that cannot be read ----------
+
+/** Makes `fs[name]` throw `code` for paths `when` picks, while `body` runs. */
+async function failing(name, code, when, body) {
+  const real = fs[name];
+  fs[name] = (target, ...rest) => {
+    if (when(String(target))) throw Object.assign(new Error(`synthetic ${code}`), { code });
+    return real(target, ...rest);
+  };
+  try { await body(); } finally { fs[name] = real; }
+}
+
+/** One marked fake process that dies by SIGKILL; `fails(now)` says whether a listing fails then. */
+async function sweptUnlisted(fails) {
+  const proc = fakeProc({ 100001: marked });
+  const port = fakeKill((pid, signal) => { if (signal === 'SIGKILL') proc.remove(pid); });
+  const s = session([ID]);
+  let lines;
+  await failing('readdirSync', 'EMFILE', (target) => target === proc.dir && fails(port.clock.now()), async () => {
+    lines = await warnings(() => runner.sweepLaunches(s, [ID], null, { procRoot: proc.dir, kill: port.kill, clock: port.clock }));
+  });
+  return { ids: idsOf(s), lines, signals: port.sent.map((e) => e.signal) };
+}
+
+test('a listing that fails at a kill time does not skip the SIGKILL of the members already known', async () => {
+  const { ids, lines, signals } = await sweptUnlisted((now) => now >= 11_000);
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.deepEqual(ids, [ID], 'nothing shows that they ended');
+  assert.equal(lines.filter((l) => l.includes('synthetic')).length, 1, lines.join('\n'));
+});
+
+test('a listing that fails a moment is tried again, a bounded number of times', async () => {
+  let left = 2, calls = 0;
+  const once = await sweptUnlisted(() => left-- > 0);
+  assert.deepEqual([once.signals, once.ids, once.lines], [['SIGTERM', 'SIGKILL'], [], []]);
+  const never = await sweptUnlisted(() => { calls++; return true; });
+  assert.deepEqual([never.signals, never.ids], [[], [ID]]);
+  assert.equal(calls, 3);
+});
+
+test('an entry of /proc that cannot be read is logged once, unless it ended or is not ours to read', async () => {
+  const { launchProcesses } = await import('../src/proc-launch.js');
+  const proc = fakeProc({ 100001: marked, 100002: marked });
+  const list = (code) => warnings(() => failing('readFileSync', code, (target) => target.startsWith(proc.dir) && target.endsWith('/environ'),
+    async () => { for (let i = 0; i < 2; i++) launchProcesses({ runIds: [ID], procRoot: proc.dir }); }));
+  for (const code of ['ENOENT', 'ESRCH', 'EACCES']) assert.deepEqual(await list(code), [], code);
+  const lines = await list('EIO');
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /EIO/);
+});
+
+// ---------- the server's own environment ----------
+
+test('a server started from a pane does not keep that pane\'s AM_LAUNCH, which its children would inherit', async () => {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    const runner = await import(${JSON.stringify(new URL('../src/runner.js', import.meta.url).href)});
+    process.stdout.write(JSON.stringify([process.env.AM_LAUNCH ?? null, runner.TERM_ENV.AM_LAUNCH ?? null]), () => process.exit(0));
+  `], { env: { ...process.env, AM_LAUNCH: ID }, stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  await new Promise((resolve) => child.on('close', resolve));
+  assert.deepEqual(JSON.parse(out.slice(out.lastIndexOf('['))), [null, null]);
+});
+
 // ---------- the runner: real panes ----------
 
 const pane = (name) => sessions.create({ name, cli: 'shell', path: '' });

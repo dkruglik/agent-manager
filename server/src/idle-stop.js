@@ -58,13 +58,14 @@ function judge(session,limit,ports) {
   if(!(now-pane.changedAt>=limit))return 'recent-screen';
   if(!(now-pane.lastInputAt>=limit))return 'recent-input';
   if(session.pinnedAt || ports.groupOf(session.id)?.pinnedAt)return 'pinned';
-  if(ports.resumes(session)!==true)return 'no-resume';
   const jobs=ports.jobs(),creating=ports.creating(),rows=ports.outboxRows();
   if(!jobs || !creating || inDelegation(session.id,jobs,creating))return 'delegation';
   if(!rows || inOutbox(session.id,rows))return 'outbox';
   if(ports.liveSubagents(session)!==0)return 'subagents';
   const {rootPid,rootStart,runId}=pane;
   if(!Number.isInteger(rootPid) || !rootStart || !isRunId(runId))return 'root-unknown';
+  // Only now: this one reads the disk (a Claude pane's transcript is looked for).
+  if(ports.resumes(session)!==true)return 'no-resume';
   // Read last, so it is what the stop would end: the recorded launches and the live one.
   const procRoot=ports.procRoot;
   const listing=launchProcesses({runIds:[...(session.lastRunIds || []),runId],rootPid,rootStart,procRoot});
@@ -80,24 +81,39 @@ export function idleStopVerdict(session,{after,ports}) {
 }
 
 /**
- * The 5-minute timer. The setting is read on every pass. Each session is judged and, if idle, stopped before the next
- * is looked at. `stop` must be synchronous up to the point where the pane takes no more input, as runner.stop is.
+ * The 5-minute timer. The setting is read on every pass. Each session is judged and, if idle, stopped in one step;
+ * between sessions the pass yields, so terminals stay live, and it reads the next session again afterwards. No pass
+ * starts while one runs. `stop` must be synchronous up to the point where the pane takes no more input, as runner.stop is.
  */
 export function createIdleStop({settings,sessions,ports,stop,log=console.log,timers={setInterval,clearInterval}}) {
   const logged=new Set();
+  let passing=false,ended=false;
   const failed=(id,code)=>{if(!logged.has(id+':'+code)){logged.add(id+':'+code);log(`[idle-stop] ${id} kept: ${code}`);}};
-  function sweep() {
+  function judgeAndStop(s,after) {
+    const verdict=idleStopVerdict(s,{after,ports});
+    if(verdict.code)failed(s.id,verdict.code);
+    if(!verdict.stop)return;
+    const outcome=stop(s.id);
+    if(outcome==='kill-failed')failed(s.id,outcome);
+    else log(`[idle-stop] stopped ${s.id} after ${after} idle (${outcome})`);
+  }
+  async function sweep() {
+    if(passing)return;
+    passing=true;
     try {
       const {after}=normalizeIdleStop(settings());
       if(after==='never')return;
-      for(const s of sessions()) {
+      const ids=sessions().map(s=>s.id);
+      for(const [i,id] of ids.entries()) {
+        if(i)await new Promise(setImmediate);
+        if(ended)return;
         try {
-          const verdict=idleStopVerdict(s,{after,ports});
-          if(verdict.code)failed(s.id,verdict.code);
-          if(verdict.stop){const outcome=stop(s.id);log(`[idle-stop] stopped ${s.id} after ${after} idle (${outcome})`);}
-        } catch(e) {failed(s.id,codeOf(e));}
+          const s=sessions().find(each=>each.id===id);
+          if(s)judgeAndStop(s,after);
+        } catch(e) {failed(id,codeOf(e));}
       }
     } catch(e) {failed('sweep',codeOf(e));}
+    finally {passing=false;}
   }
-  return {sweep,start() {const t=timers.setInterval(sweep,SWEEP_MS);t?.unref?.();return ()=>timers.clearInterval(t);}};
+  return {sweep,start() {const t=timers.setInterval(sweep,SWEEP_MS);t?.unref?.();return ()=>{ended=true;timers.clearInterval(t);};}};
 }

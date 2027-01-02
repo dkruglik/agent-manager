@@ -49,6 +49,10 @@ try {
   console.error('[runner] libghostty-vt unavailable:', ghosttyError);
 }
 
+// A server started from a pane inherits that pane's launch marker. Anything it then starts outside a
+// pane (the message board) would carry it too, and a later stop of that pane would end it.
+delete process.env.AM_LAUNCH;
+
 // AM_CLAUDE_MODEL_PROBE lets this server start the signed-in Claude Code to
 // read its model picker (model-catalog.js). A session must not pass that on
 // to a test or dev server it starts, so it is not part of a session's env.
@@ -4082,6 +4086,8 @@ export const DETACHED_KILL_FLOOR_MS = 12_000;
 const SWEEP_POLL_MS = 100;
 /** How long a sweep looks for the end of what it sent SIGKILL. */
 const SWEEP_CONFIRM_MS = 2000;
+/** How often a sweep tries a listing of /proc before it takes it as failed. */
+const LIST_TRIES = 3;
 const MAX_RUN_IDS = 20;
 const realClock = { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); }) };
 
@@ -4133,6 +4139,16 @@ export function sweepLaunches(session, runIds, root = null, {
     try { kill(target, name); } catch (e) { if (e?.code !== 'ESRCH') failed(e); }
   };
   const listNow = () => launchProcesses({ runIds: ids, rootPid: root?.pid, rootStart: root?.start, exclude, protect, procRoot });
+  let listFailed = false;
+  // Null when every try failed; said once for the whole sweep.
+  const tryList = () => {
+    for (let left = LIST_TRIES; left; left--) {
+      try { return listNow(); } catch (e) {
+        if (left === 1 && !listFailed) { listFailed = true; failed(e); }
+      }
+    }
+    return null;
+  };
   const known = new Map();
   // The union of all listings; a member keeps every rule that ever found it.
   const merge = ({ members, spared }) => {
@@ -4154,8 +4170,8 @@ export function sweepLaunches(session, runIds, root = null, {
   };
 
   const started = clock.now();
-  let first = null;
-  try { first = listNow(); merge(first); } catch (e) { failed(e); }
+  const first = tryList();
+  if (first) merge(first);
   // The runner hangs up through its pty; otherwise only a root the listing accepted is signalled.
   try {
     if (root?.hangup) root.hangup();
@@ -4180,9 +4196,9 @@ export function sweepLaunches(session, runIds, root = null, {
   // forked just before. False when something may still run.
   const confirm = async () => {
     for (const end = clock.now() + SWEEP_CONFIRM_MS; ;) {
-      const listing = listNow();
-      merge(listing);
-      if (!listing.members.length && !anyAlive()) return true;
+      const listing = tryList();
+      if (listing) merge(listing);
+      if (listing && !listing.members.length && !anyAlive()) return true;
       if (clock.now() >= end) break;
       await clock.sleep(SWEEP_POLL_MS);
     }
@@ -4196,13 +4212,16 @@ export function sweepLaunches(session, runIds, root = null, {
       await clock.sleep(Math.max(0, Math.min(SWEEP_POLL_MS, started + killTimes[due] - clock.now())));
       const elapsed = clock.now() - started;
       if (elapsed >= killTimes[due]) {
-        const listing = listNow();
+        // Without a listing the members already known are still killed; the group as a whole is
+        // not, since nothing says who is in it now.
+        const listing = tryList() || { root: first.root, members: [], spared: new Set(), keepGroup: true };
         merge(listing);
         forceKill(listing, elapsed < detached);
         due++;
       } else if (!anyAlive()) {
         // Before finishing: a shutdown handler may have started something new.
-        const listing = listNow();
+        const listing = tryList();
+        if (!listing) continue;
         terminate(merge(listing));
         if (!listing.members.length) return true;
       }

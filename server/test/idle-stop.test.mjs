@@ -176,10 +176,63 @@ test('the stop runs in the same synchronous step as the check: input queued behi
   assert.deepEqual(order.slice(0, 2), ['stop', 'input']);
 });
 
-test('one session whose check or stop throws does not end the sweep', (t) => {
+test('one session whose check or stop throws does not end the sweep', async (t) => {
   const x = timer(t, { sessions: () => [{ id: 'bad', cli: 'claude' }, { id: 's1', cli: 'claude', lastRunIds: [RUN] }], stop: (id) => { x.stopped.push(id); throw Object.assign(new Error('secret'), { code: 'codex-shared-stop-unsupported' }); } });
   x.f.ports.pane = (id) => { if (id === 'bad') throw new Error('boom'); return x.f.view; };
-  x.idle.sweep();
+  await x.idle.sweep();
   assert.deepEqual(x.stopped, ['s1']);
   assert.ok(!x.lines.join().includes('secret'));
+});
+
+test('a stop whose kill failed is not logged as stopped', (t) => {
+  const x = timer(t, { stop: () => 'kill-failed' });
+  x.idle.sweep();
+  assert.equal(x.lines.length, 1);
+  assert.doesNotMatch(x.lines[0], /stopped/);
+  assert.match(x.lines[0], /s1 .*kill-failed/);
+});
+
+test('the transcript is looked up only for a pane nothing in memory keeps', (t) => {
+  for (const over of [{ jobs: () => [{ parentId: 's1', targetId: 't', state: 'ready' }] }, { outboxRows: () => [{ parentId: 'p', targetId: 's1', state: 'pending' }] },
+    { liveSubagents: () => 1 }, { paneOver: { rootStart: null } }]) {
+    let looked = 0;
+    assert.equal(fixture(t, { resumes: () => { looked++; return true; }, ...over }).verdict().stop, false);
+    assert.equal(looked, 0, Object.keys(over)[0]);
+  }
+});
+
+/** Two sessions that are both idle; `log` records each check and stop in order. */
+function pair(t) {
+  const log = [], list = [{ id: 's1', cli: 'claude', lastRunIds: [RUN] }, { id: 's2', cli: 'claude', lastRunIds: [RUN] }];
+  const f = fixture(t);
+  f.ports.pane = (id) => { log.push(`check ${id}`); return f.view; };
+  const ticks = [];
+  const idle = createIdleStop({ settings: () => ({ after: '24h' }), sessions: () => list, ports: f.ports,
+    stop: (id) => { log.push(`stop ${id}`); return 'sent'; }, log: () => {},
+    timers: { setInterval: (fn) => { ticks.push(fn); return { unref() {} }; }, clearInterval: () => {} } });
+  return { log, list, idle };
+}
+
+test('a pass yields between sessions, and no second pass overlaps it', async (t) => {
+  const x = pair(t), pass = x.idle.sweep();
+  assert.deepEqual(x.log, ['check s1', 'stop s1'], 'the check and its stop in one step, the next session later');
+  await x.idle.sweep();
+  await pass;
+  assert.deepEqual(x.log, ['check s1', 'stop s1', 'check s2', 'stop s2']);
+  await x.idle.sweep();
+  assert.equal(x.log.length, 8, 'the next pass runs again');
+});
+
+test('a session that changed while the pass yielded is judged as it is then', async (t) => {
+  const x = pair(t), pass = x.idle.sweep();
+  x.list[1] = { ...x.list[1], pinnedAt: 'now' };
+  await pass;
+  assert.deepEqual(x.log.filter((l) => l.startsWith('stop')), ['stop s1']);
+});
+
+test('a stopped timer ends the pass that is running', async (t) => {
+  const x = pair(t), end = x.idle.start(), pass = x.idle.sweep();
+  end();
+  await pass;
+  assert.deepEqual(x.log, ['check s1', 'stop s1']);
 });

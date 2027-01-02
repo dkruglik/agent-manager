@@ -3,15 +3,24 @@
 // group, session and descendants. This module only lists and rechecks, it never signals.
 import fs from 'node:fs';
 import { sweepExclude } from './config.js';
+import { codeOf, logOnce } from './log-once.js';
 
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isRunId = (id) => typeof id === 'string' && RUN_ID.test(id);
+
+// An entry that cannot be read counts as absent. That is expected of a process that just ended
+// (ENOENT, ESRCH) and of one we may not look into (EACCES); anything else is said once.
+const GONE_OR_CLOSED = new Set(['ENOENT', 'ESRCH', 'EACCES']);
+function unreadable(e, absent) {
+  if (!GONE_OR_CLOSED.has(e?.code)) logOnce(`proc-unreadable ${codeOf(e)}`, e, { scope: 'sweep' });
+  return absent;
+}
 
 // comm may itself contain spaces and parens, so parse after the LAST ')'. Without a readable
 // start time a process cannot be told from a later one with its pid, so it reads as absent.
 export function procStat(pid, procRoot = '/proc') {
   let raw;
-  try { raw = fs.readFileSync(`${procRoot}/${pid}/stat`, 'utf8'); } catch { return null; }
+  try { raw = fs.readFileSync(`${procRoot}/${pid}/stat`, 'utf8'); } catch (e) { return unreadable(e, null); }
   const f = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
   const [state, ppid, pgrp, sid] = [f[0], Number(f[1]), Number(f[2]), Number(f[3])];
   if (!/^\d+$/.test(f[19] || '') || ![ppid, pgrp, sid].every(Number.isInteger)) return null;
@@ -21,14 +30,14 @@ export function procStat(pid, procRoot = '/proc') {
 const dead = (s) => s.state === 'Z' || s.state === 'X' || s.state === 'x';
 
 function ownedBy(pid, uid, procRoot) {
-  try { return fs.statSync(`${procRoot}/${pid}`).uid === uid; } catch { return false; }
+  try { return fs.statSync(`${procRoot}/${pid}`).uid === uid; } catch (e) { return unreadable(e, false); }
 }
 
 // The run id of a process, only from a whole NUL-delimited entry of its environment.
 function markerOf(pid, wanted, procRoot) {
   if (!wanted.size) return null;
   let environ;
-  try { environ = fs.readFileSync(`${procRoot}/${pid}/environ`, 'latin1'); } catch { return null; }
+  try { environ = fs.readFileSync(`${procRoot}/${pid}/environ`, 'latin1'); } catch (e) { return unreadable(e, null); }
   for (const entry of environ.split('\0')) {
     const id = wanted.get(entry);
     if (id) return id;
@@ -37,7 +46,7 @@ function markerOf(pid, wanted, procRoot) {
 }
 
 function cmdlineOf(pid, procRoot) {
-  try { return fs.readFileSync(`${procRoot}/${pid}/cmdline`, 'utf8').replace(/\0+$/, '').replaceAll('\0', ' '); } catch { return ''; }
+  try { return fs.readFileSync(`${procRoot}/${pid}/cmdline`, 'utf8').replace(/\0+$/, '').replaceAll('\0', ' '); } catch (e) { return unreadable(e, ''); }
 }
 
 // This process, the pids a caller adds, and all their ancestors: never signalled.
