@@ -34,7 +34,7 @@ upstream response or request content is logged with it.
 | 404 | `not-found`, `api-not-found` | Missing item versus nonexistent API route |
 | 404 | `no-trace`, `unsupported-harness`, `trace-not-user-conversation` | Expected Reader availability, not a failed fetch substituted with empty content |
 | 409 | `conflict`, `not-archived`, `input-not-ready`, `input-pane-view`, `invalid-workspace`, `remote-agent`, `cron-unavailable`, `backup-running`, `no-transcript` | Action cannot run in the current state; not permission to replay it |
-| 409 | `session-sweep-pending` | Delete: a process of the session could not be ended yet. The session is kept; the delete can be repeated |
+| 409 | `session-sweep-pending` | Delete or archive: a process of the session could not be ended yet. Nothing changed; the call can be repeated |
 | 409 | `session-deleting` | The session is being deleted |
 | 409 | `spawn-failed` | The first attempt of a spawn with a callback failed; `id` names its session, `launchCode` as on `launch-failed` |
 | 409 | `delegation-quarantined` | The journal file of this delegation cannot be used; the task may already have reached the target |

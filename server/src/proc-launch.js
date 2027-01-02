@@ -9,13 +9,22 @@ const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const isRunId = (id) => typeof id === 'string' && RUN_ID.test(id);
 
 // A listing takes an entry it cannot read for absent. That is expected of a process that just ended
-// (ENOENT, ESRCH) and of one we may not look into (EACCES); anything else is said once, and counted,
-// so the listing can say that it may have missed one.
+// (ENOENT, ESRCH) and of one we may not look into (EACCES, EPERM). Anything else counts only for a
+// process that may be our own user's: it is said once, and the listing can say that it may have
+// missed one. Another user's entry never counts, however long it fails.
 const GONE = new Set(['ENOENT', 'ESRCH']);
-const GONE_OR_CLOSED = new Set([...GONE, 'EACCES']);
-let missed = 0;
-function unreadable(e, absent) {
-  if (!GONE_OR_CLOSED.has(e?.code)) { missed++; logOnce(`proc-unreadable ${codeOf(e)}`, e, { scope: 'sweep' }); }
+const CLOSED = new Set(['EACCES', 'EPERM']);
+let missed = 0, lastMiss = null;
+// Not ours only when its owner says so, or it has ended.
+function mayBeOurs(pid, uid, procRoot) {
+  try { return fs.statSync(`${procRoot}/${pid}`).uid === uid; } catch (e) { return !GONE.has(e?.code); }
+}
+function unreadable(e, absent, pid, uid, procRoot) {
+  if (!GONE.has(e?.code) && !CLOSED.has(e?.code) && mayBeOurs(pid, uid, procRoot)) {
+    missed++;
+    lastMiss = { pid: Number(pid), code: codeOf(e) };
+    logOnce(`proc-unreadable ${codeOf(e)}`, e, { scope: 'sweep' });
+  }
   return absent;
 }
 /** A process that may or may not be there: it must neither count as ended nor be signalled. */
@@ -23,10 +32,10 @@ const CANNOT_TELL = Symbol('cannot tell');
 
 // comm may itself contain spaces and parens, so parse after the LAST ')'. Without a readable
 // start time a process cannot be told from a later one with its pid.
-function readStat(pid, procRoot) {
+function readStat(pid, procRoot, uid = process.getuid?.()) {
   let raw;
   try { raw = fs.readFileSync(`${procRoot}/${pid}/stat`, 'utf8'); } catch (e) {
-    unreadable(e);
+    unreadable(e, null, pid, uid, procRoot);
     return GONE.has(e?.code) ? null : CANNOT_TELL;
   }
   const f = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
@@ -45,14 +54,14 @@ export function procStat(pid, procRoot = '/proc') {
 const dead = (s) => s.state === 'Z' || s.state === 'X' || s.state === 'x';
 
 function ownedBy(pid, uid, procRoot) {
-  try { return fs.statSync(`${procRoot}/${pid}`).uid === uid; } catch (e) { return unreadable(e, false); }
+  try { return fs.statSync(`${procRoot}/${pid}`).uid === uid; } catch (e) { return unreadable(e, false, pid, uid, procRoot); }
 }
 
 // The run id of a process, only from a whole NUL-delimited entry of its environment.
-function markerOf(pid, wanted, procRoot) {
+function markerOf(pid, wanted, uid, procRoot) {
   if (!wanted.size) return null;
   let environ;
-  try { environ = fs.readFileSync(`${procRoot}/${pid}/environ`, 'latin1'); } catch (e) { return unreadable(e, null); }
+  try { environ = fs.readFileSync(`${procRoot}/${pid}/environ`, 'latin1'); } catch (e) { return unreadable(e, null, pid, uid, procRoot); }
   for (const entry of environ.split('\0')) {
     const id = wanted.get(entry);
     if (id) return id;
@@ -60,8 +69,8 @@ function markerOf(pid, wanted, procRoot) {
   return null;
 }
 
-function cmdlineOf(pid, procRoot) {
-  try { return fs.readFileSync(`${procRoot}/${pid}/cmdline`, 'utf8').replace(/\0+$/, '').replaceAll('\0', ' '); } catch (e) { return unreadable(e, ''); }
+function cmdlineOf(pid, uid, procRoot) {
+  try { return fs.readFileSync(`${procRoot}/${pid}/cmdline`, 'utf8').replace(/\0+$/, '').replaceAll('\0', ' '); } catch (e) { return unreadable(e, '', pid, uid, procRoot); }
 }
 
 // This process, the pids a caller adds, and all their ancestors: never signalled.
@@ -84,7 +93,8 @@ function withDescendants(roots, children) {
  * the root is given with its start time, sit in its group or session or descend from it.
  * `spared` are the excluded and protected pids; `keepGroup` says the root's group holds a
  * process that must not be signalled, so the group is never signalled as a whole; `unsure` says an
- * entry could not be read for a reason that does not show the process ended.
+ * entry that may be our own could not be read, for a reason other than that it had ended, that we
+ * may not look into it, or that its stat could not be parsed, and `miss` names one by pid and code.
  * Throws when /proc itself cannot be listed.
  */
 export function launchProcesses({
@@ -94,8 +104,8 @@ export function launchProcesses({
   const all = new Map();
   for (const name of fs.readdirSync(procRoot)) {
     if (!/^\d+$/.test(name)) continue;
-    const s = procStat(name, procRoot);
-    if (s) all.set(Number(name), s);
+    const s = readStat(name, procRoot, uid);
+    if (s && s !== CANNOT_TELL) all.set(Number(name), s);
   }
   const children = new Map();
   for (const [pid, { ppid }] of all) {
@@ -115,13 +125,13 @@ export function launchProcesses({
     if (!ownedBy(pid, uid, procRoot)) { foreign.add(pid); continue; }
     const member = {
       pid, start: s.start, pgrp: s.pgrp, comm: s.comm,
-      marker: markerOf(pid, wanted, procRoot),
+      marker: markerOf(pid, wanted, uid, procRoot),
       group: !!root && s.pgrp === root,
       session: !!root && s.sid === root,
       descent: descendants.has(pid),
     };
     if (member.marker || member.group || member.session || member.descent) {
-      found.push({ ...member, cmdline: cmdlineOf(pid, procRoot) });
+      found.push({ ...member, cmdline: cmdlineOf(pid, uid, procRoot) });
     }
   }
   // A shared daemon's descendants may serve other panes, so they are spared with it. Of the
@@ -129,28 +139,30 @@ export function launchProcesses({
   const excluded = withDescendants(found.filter((m) => exclude.some((p) => m.cmdline.match(p))).map((m) => m.pid), children);
   const spared = new Set([...excluded, ...protectedPids(protect, all)]);
   const keepGroup = !!root && [...all].some(([pid, s]) => s.pgrp === root && !dead(s) && (spared.has(pid) || foreign.has(pid)));
-  return { members: found.filter((m) => !spared.has(m.pid)), spared, keepGroup, root, unsure: missed > missedBefore };
+  return { members: found.filter((m) => !spared.has(m.pid)), spared, keepGroup, root, unsure: missed > missedBefore, miss: missed > missedBefore ? lastMiss : null };
 }
 
 const isSame = (s, member) => !!s && s.start === member.start && !dead(s);
 
 /**
  * May this very process (same pid and start time) still be running? A zombie is not. One that cannot
- * be read for another reason than having ended counts as running.
+ * be read for another reason than having ended counts as running, unless its pid now belongs to
+ * another user.
  */
-export function memberAlive(member, procRoot = '/proc') {
-  const s = readStat(member.pid, procRoot);
-  return s === CANNOT_TELL || isSame(s, member);
+export function memberAlive(member, procRoot = '/proc', uid = process.getuid?.()) {
+  const s = readStat(member.pid, procRoot, uid);
+  return s === CANNOT_TELL ? mayBeOurs(member.pid, uid, procRoot) : isSame(s, member);
 }
 
 /**
- * The recheck before SIGKILL: same start time, own user, and one rule that found it still holds.
+ * The recheck before SIGKILL, and before SIGTERM of a carried survivor: same start time, own user,
+ * and one rule that found it still holds.
  * For a member found by group or descent the start time is the whole check: descent cannot be read
  * again once the root has exited, and the group is not compared.
  */
 export function stillMember(member, { rootPid, procRoot = '/proc', uid = process.getuid?.() } = {}) {
   if (!isSame(procStat(member.pid, procRoot), member) || !ownedBy(member.pid, uid, procRoot)) return false;
   if (member.group || member.descent) return true;
-  if (member.marker && markerOf(member.pid, new Map([[`AM_LAUNCH=${member.marker}`, member.marker]]), procRoot)) return true;
+  if (member.marker && markerOf(member.pid, new Map([[`AM_LAUNCH=${member.marker}`, member.marker]]), uid, procRoot)) return true;
   return member.session && procStat(member.pid, procRoot)?.sid === rootPid;
 }

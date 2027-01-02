@@ -525,12 +525,12 @@ test('a listing that fails a moment is tried again, a bounded number of times', 
   assert.equal(calls, 3);
 });
 
-test('an entry of /proc that cannot be read is logged once, unless it ended or is not ours to read', async () => {
+test('an entry of /proc that cannot be read is logged once, unless it ended or may not be looked into', async () => {
   const { launchProcesses } = await import('../src/proc-launch.js');
   const proc = fakeProc({ 100001: marked, 100002: marked });
   const list = (code) => warnings(() => failing('readFileSync', code, (target) => target.startsWith(proc.dir) && target.endsWith('/environ'),
     async () => { for (let i = 0; i < 2; i++) launchProcesses({ runIds: [ID], procRoot: proc.dir }); }));
-  for (const code of ['ENOENT', 'ESRCH', 'EACCES']) assert.deepEqual(await list(code), [], code);
+  for (const code of ['ENOENT', 'ESRCH', 'EACCES', 'EPERM']) assert.deepEqual(await list(code), [], code);
   const lines = await list('EIO');
   assert.equal(lines.length, 1, lines.join('\n'));
   assert.match(lines[0], /EIO/);
@@ -683,6 +683,120 @@ test('a known member that a later listing spares is not killed', async () => {
   assert.deepEqual(got.signals, [[100001, 'SIGTERM']]);
 });
 
+/** Makes the fake /proc say that `pid` belongs to another user, while `body` runs. */
+async function foreignTo(proc, pid, body) {
+  const real = fs.statSync;
+  fs.statSync = (target, ...rest) => (String(target) === `${proc.dir}/${pid}` ? { uid: process.getuid() + 1 } : real(target, ...rest));
+  try { await body(); } finally { fs.statSync = real; }
+}
+
+for (const code of ['EPERM', 'EIO']) {
+  test(`another user's entry that always fails with ${code} does not keep the launch ids`, async () => {
+    const proc = fakeProc({ 100002: {} });
+    const port = fakeKill();
+    const s = session([ID]);
+    let got;
+    await foreignTo(proc, 100002, () => failing('readFileSync', code, STAT(proc, 100002), async () => { got = await sweptOver(proc, s, port); }));
+    assert.deepEqual([got.ids, got.signals, got.lines], [[], [], []]);
+    assert.equal(port.clock.now(), 0, 'nothing to wait for');
+  });
+}
+
+test('a known member whose pid now belongs to another user counts as ended, also when it cannot be read', async () => {
+  const { memberAlive } = await import('../src/proc-launch.js');
+  const proc = fakeProc({ 100002: {} });
+  const member = { pid: 100002, start: '500' };
+  await failing('readFileSync', 'EPERM', STAT(proc, 100002), async () => {
+    assert.equal(memberAlive(member, proc.dir), true, 'still ours: it cannot be told');
+    await foreignTo(proc, 100002, async () => assert.equal(memberAlive(member, proc.dir), false));
+  });
+});
+
+test('an entry of our own user that cannot be read keeps the ids while it lasts, and the warning names it', async () => {
+  const { launchProcesses } = await import('../src/proc-launch.js');
+  const proc = fakeProc({ 100002: {} });
+  const unsure = () => launchProcesses({ runIds: [ID], procRoot: proc.dir }).unsure;
+  await warnings(() => failing('readFileSync', 'EIO', STAT(proc, 100002), async () => assert.equal(unsure(), true)));
+  assert.equal(unsure(), false, 'a passing error leaves nothing behind');
+  // The owner cannot be read either: it may be ours.
+  await warnings(() => failing('statSync', 'EIO', (target) => target === `${proc.dir}/100002`,
+    () => failing('readFileSync', 'EIO', STAT(proc, 100002), async () => assert.equal(unsure(), true))));
+  let got;
+  await failing('readFileSync', 'EIO', STAT(proc, 100002), async () => { got = await sweptOver(proc, session([ID]), fakeKill()); });
+  assert.deepEqual(got.ids, [ID]);
+  assert.match(got.lines.join('\n'), /cannot tell.*pid 100002.*EIO/);
+});
+
+test('a member that is another user\'s by the time of the recheck is not killed', async () => {
+  const { stillMember } = await import('../src/proc-launch.js');
+  const proc = fakeProc({ 100001: marked });
+  assert.equal(stillMember({ pid: 100001, start: '500', descent: true }, { procRoot: proc.dir }), true);
+  const port = fakeKill();
+  const s = session([ID]);
+  const real = fs.statSync;
+  fs.statSync = (target, ...rest) => (port.sent.length && String(target) === `${proc.dir}/100001` ? { uid: process.getuid() + 1 } : real(target, ...rest));
+  try { await sweptOver(proc, s, port); } finally { fs.statSync = real; }
+  assert.deepEqual(port.sent.map((e) => e.signal), ['SIGTERM']);
+});
+
+// ---------- two sweeps of one session at a time (S3-01) ----------
+
+/** A fake kill whose waits do not pass until `release()`. */
+function gatedKill(onSignal) {
+  const port = fakeKill(onSignal);
+  const { sleep: tick } = port.clock;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  port.clock.sleep = async (ms) => { await gate; await tick(ms); };
+  return { ...port, release };
+}
+
+test('a second sweep that ends while another is pending does not clear the launch ids', async () => {
+  const { proc, root, s } = unmarkedSurvivor();
+  const first = gatedKill();
+  await warnings(async () => {
+    const pendingOne = runner.sweepLaunches(s, [ID], root, { procRoot: proc.dir, kill: first.kill, clock: first.clock });
+    // The second has no root, so it finds nothing of the unmarked process.
+    assert.deepEqual((await sweptOver(proc, s, fakeKill())).ids, [ID], 'the first is still pending');
+    first.release();
+    await pendingOne;
+  });
+  assert.deepEqual(idsOf(s), [ID]);
+});
+
+test('the last sweep does not clear the ids of a process another one gave up on', async () => {
+  const { proc, root, s } = unmarkedSurvivor();
+  proc.write(100005, marked);
+  const first = gatedKill();
+  const second = gatedKill((pid) => { if (pid === 100005) proc.remove(pid); });
+  await warnings(async () => {
+    const one = runner.sweepLaunches(s, [ID], root, { procRoot: proc.dir, kill: first.kill, clock: first.clock });
+    const two = runner.sweepLaunches(s, [ID], null, { procRoot: proc.dir, kill: second.kill, clock: second.clock });
+    first.release();
+    await one; // 100003 survived it
+    second.release();
+    await two; // which never saw 100003
+  });
+  assert.deepEqual(idsOf(s), [ID]);
+  proc.remove(100003);
+  proc.remove(100005);
+  assert.deepEqual((await sweptOver(proc, s, fakeKill())).ids, [], 'an ended survivor keeps nothing');
+});
+
+test('the last sweep also clears what an earlier one found ended while it was pending', async () => {
+  const later = '99999999-2222-4333-8444-555555555555';
+  const proc = fakeProc({ 100001: marked });
+  const s = session([ID]);
+  const first = gatedKill((pid) => proc.remove(pid));
+  const one = runner.sweepLaunches(s, [ID], null, { procRoot: proc.dir, kill: first.kill, clock: first.clock });
+  sessions.update(s.id, { lastRunIds: [ID, later] });
+  const second = fakeKill();
+  await runner.sweepLaunches(s, [ID, later], null, { procRoot: proc.dir, kill: second.kill, clock: second.clock });
+  first.release();
+  await one;
+  assert.deepEqual(idsOf(s), []);
+});
+
 // ---------- the server's own environment ----------
 
 test('a server started from a pane does not keep that pane\'s AM_LAUNCH, which its children would inherit', async () => {
@@ -819,6 +933,7 @@ async function withServer(records, body) {
     env: { ...env, PORT: String(port), DATA_DIR: dataDir, BIND_HOST: '127.0.0.1', AM_BASHRC: '/nonexistent', AM_ALLOW_MISSING_ORIGIN: '1', AM_CLAUDE_MODEL_PROBE: '0', AM_VIBE_SPAWN_GUARD: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  const exited = new Promise((resolve) => server.once('exit', resolve));
   let log = '';
   server.stdout.on('data', (d) => { log += d; });
   server.stderr.on('data', (d) => { log += d; });
@@ -840,6 +955,7 @@ async function withServer(records, body) {
     await body({ api, stored });
   } finally {
     server.kill('SIGKILL');
+    await exited;
   }
 }
 
@@ -885,8 +1001,10 @@ function reap() {
   for (const pid of [...marked, ...unmarked.filter((p) => stat(p.pid)?.start === p.start).map((p) => p.pid)]) {
     try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
   }
+  return marked;
 }
 let failed = 0;
+const reaped = [];
 const only = process.argv[2];
 if (!runner.ghosttyReady()) console.log('SKIP the runner tests (libghostty-vt unavailable)');
 for (const { name, fn } of tests.filter((t) => !only || t.name.includes(only))) {
@@ -897,9 +1015,11 @@ for (const { name, fn } of tests.filter((t) => !only || t.name.includes(only))) 
     failed++;
     console.log(`FAIL ${name}\n     ${String(e.stack || e).split('\n').slice(0, 5).join('\n     ')}`);
   }
-  reap();
+  reaped.push(...reap());
 }
+// A killed process may still be writing: the folder goes only once all have exited.
+await until(() => !reaped.some(alive), 'the processes of this file to exit');
 clearInterval(keepAlive);
-fs.rmSync(TMP, { recursive: true, force: true });
+fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10 });
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

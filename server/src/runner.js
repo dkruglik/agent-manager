@@ -4130,6 +4130,12 @@ function keepSurvivors(id, known, procRoot) {
   const alive = new Map([...(survivors.get(id) || []), ...known].filter(([, m]) => memberAlive(m, procRoot)));
   if (alive.size) survivors.set(id, alive); else survivors.delete(id);
 }
+const sweptClean = new Map(); // session id -> launch ids found ended while another sweep was pending
+/** Refuses while a process a sweep gave up on still runs; one that has ended no longer counts. */
+export function refuseWhileSurvivors(id, what) {
+  keepSurvivors(id, [], testPorts.procRoot);
+  if (survivors.has(id)) throw new ApiError(409, 'session-sweep-pending', `processes of this session may still be running; try the ${what} again`);
+}
 /** The sweeps of this session that have not finished; none of them rejects. */
 export function pendingSweeps(id) {
   return [...(pending.get(id) || [])];
@@ -4139,14 +4145,16 @@ export function pendingSweeps(id) {
 export function sweepLeftovers(id) {
   if (hosts.has(id)) return; // its stop() sweeps
   const ids = recordedRunIds(list().find((s) => s.id === id));
-  if (ids.length) runSweep({ id }, ids);
+  if (ids.length || survivors.has(id)) runSweep({ id }, ids);
 }
 
 /**
  * End every process of the launches `runIds`, and of the running pane `root` ({pid, start,
- * hangup}) when given. Lists, hangs up the root and sends SIGTERM before it returns; SIGKILL
- * follows after stopEscalateMs() for the pane's group and after the detached wait for the rest.
- * The swept ids leave the record only once nothing of them can still run. Never rejects.
+ * hangup}) when given. Lists, hangs up the root and sends SIGTERM before it returns (when that
+ * first listing fails, only a root with its own hangup is hung up by then, the rest follows a
+ * later try); SIGKILL follows after stopEscalateMs() for the pane's group and after the detached wait for the rest.
+ * The swept ids leave the record only once nothing of them can still run: of several sweeps of one
+ * session the last to finish decides. Never rejects.
  */
 export function sweepLaunches(session, runIds, root = null, {
   kill = (target, signal) => process.kill(target, signal), detachedFloorMs = DETACHED_KILL_FLOOR_MS,
@@ -4225,9 +4233,10 @@ export function sweepLaunches(session, runIds, root = null, {
   };
   const anyAlive = () => [...known.values()].some((m) => memberAlive(m, procRoot));
   // Pid and command name only: a command line may hold secrets.
-  const reportLeft = () => {
+  const reportLeft = (miss) => {
     const left = [...known].filter(([, m]) => memberAlive(m, procRoot));
-    if (!left.length) return failed('cannot tell that every process ended, keeping the launch ids');
+    const why = miss ? ` (pid ${miss.pid}: ${miss.code})` : '';
+    if (!left.length) return failed(`cannot tell that every process ended${why}, keeping the launch ids`);
     const names = left.map(([, m]) => `${m.pid} (${String(m.comm ?? '?').replace(/[\x00-\x1f\x7f]/g, '?')})`).join(', ');
     const after = left.every(([key]) => killed.has(key)) ? ' after SIGKILL' : '';
     failed(`processes still run${after}, keeping the launch ids: ${names}`);
@@ -4236,6 +4245,7 @@ export function sweepLaunches(session, runIds, root = null, {
   // A SIGKILL proves nothing: it may have failed, the process may sleep uninterruptibly, or it
   // forked just before. False when something may still run.
   const confirm = async () => {
+    let miss = null;
     for (const end = clock.now() + SWEEP_CONFIRM_MS; ;) {
       const last = clock.now() >= end;
       // While a known member runs it is enough to poll those: /proc is listed once they ended,
@@ -4244,11 +4254,12 @@ export function sweepLaunches(session, runIds, root = null, {
         const listing = await tryList();
         if (listing) merge(listing);
         if (nothingLeft(listing)) return true;
+        miss = listing?.miss;
         if (last) break;
       }
       await clock.sleep(SWEEP_POLL_MS);
     }
-    reportLeft();
+    reportLeft(miss);
     return false;
   };
   // Waits until `at` ms after the start. True when every process ended before that.
@@ -4291,9 +4302,16 @@ export function sweepLaunches(session, runIds, root = null, {
   };
   const done = run().then((gone) => {
     keepSurvivors(session.id, known, procRoot);
-    if (!gone) return;
+    const clean = sweptClean.get(session.id) || new Set();
+    if (gone) for (const id of ids) clean.add(id);
+    // One still pending may track a process this one never saw, so the last one decides.
+    const others = pending.get(session.id);
+    others?.delete(done);
+    if (others?.size) { sweptClean.set(session.id, clean); return; }
+    sweptClean.delete(session.id);
+    if (!gone || survivors.has(session.id)) return;
     const record = list().find((s) => s.id === session.id);
-    if (record) update(session.id, { lastRunIds: recordedRunIds(record).filter((id) => !ids.includes(id)) });
+    if (record) update(session.id, { lastRunIds: recordedRunIds(record).filter((id) => !clean.has(id)) });
   }).catch(failed);
   return track(session.id, done);
 }
@@ -4426,6 +4444,7 @@ export async function withDeletion(id, remove, {
     if (recordedRunIds(list().find((s) => s.id === id)).length && procListable()) {
       throw new ApiError(409, 'session-sweep-pending', 'processes of this session may still be running; try the delete again');
     }
+    refuseWhileSurvivors(id, 'delete');
     dropHistory(id); // a file that cannot be removed must not make the session undeletable
     if (host) host.deleted = true;
     historySettled(HISTORY_DIR, id).then(() => dropHistory(id));

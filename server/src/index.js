@@ -47,7 +47,7 @@ import { sourceKey } from './output-id.js';
 import * as crons from './crons.js';
 import { ensureClaudeDialogDefaults, trustWorkspacesRoot } from './first-run.js';
 import {
-  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, isDeleting, inputInFlight, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
+  attach, agentInfo, deriveState, stop, sweepLeftovers, stopAll, ensureRunning, withDeletion, refuseWhileDeleting, refuseWhileSurvivors, isDeleting, inputInFlight, sendInput, clearInput, busyLine, stateObservation, pasteInput, isRunning,
   waitForInputReady, waitForEmptyPrompt, INPUT_READY_TIMEOUT_MS, PROMPT_RETRY_SCHEDULE_MS, beginDeliveryRetry, endDeliveryRetry, clearUnsentLine,
   promptReady, hasPromptDetector, idlePane, paneResumes, paneNow, paneProcRoot, noteInput, runIdOf, spawnGuard, spawnGuardInstalled, spawnGuardDetail, capturePane, ghosttyReady, ghosttyError, startedAt, restart as restartSession,
   installClaudeRepinHook, installVibeSpawnGuardHook, installOpencodeRepinPlugin, refreshCursorPin, adoptCursorChat,
@@ -4364,6 +4364,8 @@ function archiveSession(s) {
   // running is how you end up paying for work behind a row you can no longer
   // see. A remote agent has no process here — its connection is a separate
   // control that stays where it is, so archiving one only files it away.
+  // Not while a process an earlier sweep gave up on still runs; it is swept again.
+  try { refuseWhileSurvivors(s.id, 'archive'); } catch (e) { sweepLeftovers(s.id); throw e; }
   if (!isRemote(s.cli) && !PASSIVE_CLIS.includes(s.cli)) stop(s.id);
   // A CLI that already exited may have left processes behind.
   sweepLeftovers(s.id);

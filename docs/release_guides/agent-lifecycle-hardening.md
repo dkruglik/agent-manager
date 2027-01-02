@@ -7,7 +7,7 @@ Placeholders used below: `<AM_URL>` is the base URL of your Agent Manager (loopb
 ## What changes for users
 
 - Stop, restart, archive and delete now end every process of the session, including background work an agent left running.
-- Delete returns only after those processes ended, up to about 12 seconds. The session shows "Deleting…" meanwhile. The saved terminal history is removed with it. While a process of the session could not be ended, the delete is refused (`409 session-sweep-pending`) and can be repeated.
+- Delete returns only after those processes ended, up to about 12 seconds. The session shows "Deleting…" meanwhile. The saved terminal history is removed with it. While a process of the session could not be ended, the delete is refused (`409 session-sweep-pending`) and can be repeated. Archive is refused the same way while a process that survived an earlier stop still runs.
 - Stop does nothing when the CLI has already exited (archive and delete still end what it left). Starting the session again does not end what an earlier launch left; stopping it afterwards does. Shared Codex tasks are not stopped.
 - On a host without `/proc` (macOS), stop ends only the pane, not the other processes it started.
 - A CLI that cannot be started gives an error (`503 launch-failed`) instead of a session that silently does nothing. The task is not run later.

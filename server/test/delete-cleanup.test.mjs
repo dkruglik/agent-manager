@@ -228,6 +228,59 @@ test('a host without /proc, where nothing can ever be listed, still deletes', as
   assert.equal(sessions.get(s.id), null);
 });
 
+// The real sweep over a made-up /proc that holds one entry of another user which can never be read.
+for (const code of ['EPERM', 'EIO']) {
+  test(`another user's /proc entry that always fails with ${code} does not keep a session from being deleted`, async () => {
+    const procRoot = fs.mkdtempSync(path.join(TMP, 'proc-'));
+    fs.mkdirSync(path.join(procRoot, '100002'));
+    const s = leftover(`foreign-${code}`);
+    const { readFileSync, statSync } = fs;
+    fs.readFileSync = (target, ...rest) => {
+      if (String(target) === `${procRoot}/100002/stat`) throw Object.assign(new Error(`synthetic ${code}`), { code });
+      return readFileSync(target, ...rest);
+    };
+    fs.statSync = (target, ...rest) => (String(target) === `${procRoot}/100002` ? { uid: process.getuid() + 1 } : statSync(target, ...rest));
+    let now = 0;
+    const clock = { now: () => now, sleep: async (ms) => { now += ms; } };
+    const { warn } = console;
+    console.warn = () => {};
+    runner.setTestPorts({ procRoot, sweepLaunches: (session, ids, root) => runner.sweepLaunches(session, ids, root, { procRoot, clock }) });
+    try { await runner.withDeletion(s.id, remove(s.id)); } finally {
+      Object.assign(fs, { readFileSync, statSync });
+      console.warn = warn;
+      runner.setTestPorts({ procRoot: undefined });
+    }
+    assert.equal(sessions.get(s.id), null);
+  });
+}
+
+test('a delete refuses a survivor whose launch id left the record, until it has ended', async () => {
+  const procRoot = fs.mkdtempSync(path.join(TMP, 'proc-'));
+  const s = leftover('dropped-id');
+  const dir = path.join(procRoot, '100002');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'stat'), `100002 (job) S 1 100002 100002 ${'0 '.repeat(15)}500 0\n`);
+  fs.writeFileSync(path.join(dir, 'environ'), `AM_LAUNCH=${s.lastRunIds[0]}\0`);
+  fs.writeFileSync(path.join(dir, 'cmdline'), 'job\0');
+  let now = 0;
+  const clock = { now: () => now, sleep: async (ms) => { now += ms; } };
+  const { warn } = console;
+  console.warn = () => {};
+  runner.setTestPorts({ procRoot, sweepLaunches: (session, ids, root) => runner.sweepLaunches(session, ids, root, { procRoot, clock, kill: () => {} }) });
+  try {
+    await assert.rejects(runner.withDeletion(s.id, remove(s.id)), { code: 'session-sweep-pending' });
+    // As a later launch does past its limit, for an id whose processes carry no marker.
+    sessions.update(s.id, { lastRunIds: [] });
+    await assert.rejects(runner.withDeletion(s.id, remove(s.id)), { code: 'session-sweep-pending', statusCode: 409 });
+    fs.rmSync(dir, { recursive: true });
+    await runner.withDeletion(s.id, remove(s.id));
+  } finally {
+    console.warn = warn;
+    runner.setTestPorts({ procRoot: undefined });
+  }
+  assert.equal(sessions.get(s.id), null);
+});
+
 // ---------- the server, with an injected sweep ----------
 
 // Loaded into the server with --import: the sweep ports, and a slow history write, both steered
@@ -235,7 +288,7 @@ test('a host without /proc, where nothing can ever be listed, still deletes', as
 const hookFile = path.join(TMP, 'hook.mjs');
 fs.writeFileSync(hookFile, `
   import fs from 'node:fs';
-  let hold = false, keep = false, slowMs = 0, launchedThisBoot;
+  let hold = false, keep = false, slowMs = 0, fake, launchedThisBoot;
   const held = [];
   // Installed on the first message, so the runner is not loaded ahead of the server's own graph:
   // libghostty's binding then aborts Node on the first terminal.
@@ -250,6 +303,11 @@ fs.writeFileSync(hookFile, `
     };
     runner.setTestPorts({ sweepLaunches: (session, ids, root) => {
       root?.hangup();
+      // The real sweep over a made-up /proc, with no signal sent and no real waiting.
+      if (fake) {
+        let now = 0;
+        return runner.sweepLaunches(session, ids, root, { procRoot: fake, kill: () => {}, clock: { now: () => now, sleep: async (ms) => { now += ms; } } });
+      }
       const done = hold ? new Promise((resolve) => held.push(resolve)) : Promise.resolve();
       const keeps = keep; // a sweep that could not finish leaves the ids
       return done.then(() => { if (!keeps) ended(session.id, ids); });
@@ -262,6 +320,10 @@ fs.writeFileSync(hookFile, `
   };
   process.on('message', async (m) => {
     if (m.install) await install();
+    if (m.fake !== undefined) {
+      fake = m.fake || undefined;
+      (await import(${JSON.stringify(new URL('../src/runner.js', import.meta.url).href)})).setTestPorts({ procRoot: fake });
+    }
     if (m.hold !== undefined) hold = m.hold;
     if (m.keep !== undefined) keep = m.keep;
     if (m.slowMs !== undefined) slowMs = m.slowMs;
@@ -340,7 +402,7 @@ async function startServer() {
 const withServer = (fn) => async () => {
   server ||= await startServer();
   rc();
-  await server.tell({ hold: false, keep: false, slowMs: 0, release: true });
+  await server.tell({ hold: false, keep: false, slowMs: 0, fake: '', release: true });
   await fn(server);
 };
 const settledFlag = (promise) => {
@@ -455,6 +517,27 @@ test('a delete waits for the sweep an earlier archive left pending', withServer(
   assert.equal(s.stored(id), undefined);
 }));
 
+test('archive and delete refuse while a process a sweep gave up on still runs, and not after it ended', withServer(async (s) => {
+  const id = await s.create('survivor');
+  await s.run(id);
+  const [runId] = s.stored(id).lastRunIds;
+  const procRoot = fs.mkdtempSync(path.join(TMP, 'proc-'));
+  fs.mkdirSync(path.join(procRoot, '100002'));
+  fs.writeFileSync(path.join(procRoot, '100002', 'stat'), `100002 (job) S 1 100002 100002 ${'0 '.repeat(15)}500 0\n`);
+  fs.writeFileSync(path.join(procRoot, '100002', 'environ'), `AM_LAUNCH=${runId}\0`);
+  fs.writeFileSync(path.join(procRoot, '100002', 'cmdline'), 'job\0');
+  await s.tell({ fake: procRoot });
+  await s.archive(id); // its sweep gives up on 100002
+  await until(() => s.log().includes('processes still run after SIGKILL, keeping the launch ids: 100002'), 'the sweep to give up');
+  for (const [method, route] of [['POST', `/api/sessions/${id}/archive`], ['DELETE', `/api/sessions/${id}`]]) {
+    const res = await s.api(method, route);
+    assert.deepEqual([res.status, res.body.code], [409, 'session-sweep-pending'], method);
+  }
+  fs.rmSync(path.join(procRoot, '100002'), { recursive: true });
+  await s.ok('POST', `/api/sessions/${id}/archive`);
+  await s.ok('DELETE', `/api/sessions/${id}`);
+}));
+
 // ---------- run ----------
 
 const keepAlive = setInterval(() => {}, 1000);
@@ -480,10 +563,15 @@ for (const { name, fn } of tests.filter((t) => !only || t.name.includes(only))) 
     if (server) console.log(server.log().slice(-6000));
   }
 }
-server?.child.kill('SIGKILL');
+// A killed process may still be writing: the folder goes only once all have exited.
+if (server) {
+  const exited = new Promise((resolve) => server.child.once('exit', resolve));
+  server.child.kill('SIGKILL');
+  await exited;
+}
 server = undefined;
 reap();
 clearInterval(keepAlive);
-fs.rmSync(TMP, { recursive: true, force: true });
+fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10 });
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);
